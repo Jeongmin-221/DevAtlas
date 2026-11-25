@@ -22,16 +22,21 @@ import {
   type PositionedNode,
 } from './layout';
 import { ThreeGraphCanvas } from './ThreeGraphCanvas';
+import { CodeWorldCanvas } from '../code-world/CodeWorldCanvas';
+import { buildCodeWorldModel } from '../code-world/world-model';
 
 interface GraphViewProps {
   projectSlug: string;
 }
 
-const DESIGN_VARIANTS: Array<{ id: GraphDesignVariant; label: string; desc: string }> = [
+type VisualizationStyle = GraphDesignVariant | 'code_world';
+
+const DESIGN_VARIANTS: Array<{ id: VisualizationStyle; label: string; desc: string }> = [
   { id: 'legacy', label: '기존 디자인', desc: '기본 다면체 + 참조 격자' },
   { id: 'cosmic', label: 'A안 · 우주형', desc: '단순 구체 + 별자리형 카테고리' },
   { id: 'architecture', label: 'B안 · 아키텍처형', desc: '직육면체 + 독립 공간 구획' },
   { id: 'cluster', label: 'C안 · 클러스터형', desc: '반투명 3D 영역 + 내/외부 관계 구분' },
+  { id: 'code_world', label: 'Code World', desc: 'MiniPoly 로우폴리 세계·국가·도시·건물 + 도서관' },
 ];
 
 const EDGE_KIND_OPTIONS: Array<{ kind: CodeEdgeKind; label: string; colorClass: string }> = [
@@ -53,9 +58,11 @@ export const GraphView: React.FC<GraphViewProps> = ({ projectSlug }) => {
   const setExpandedCategories = useWorkspaceStore((s) => s.setExpandedCategories);
   const toggleFile = useWorkspaceStore((s) => s.toggleFile);
   const setExpandedFiles = useWorkspaceStore((s) => s.setExpandedFiles);
+  const jumpToWikiPage = useWorkspaceStore((s) => s.jumpToWikiPage);
+  const startWikiForNode = useWorkspaceStore((s) => s.startWikiForNode);
 
   const [displayMode, setDisplayMode] = useState<'3d' | 'tree'>('3d');
-  const [designVariant, setDesignVariant] = useState<GraphDesignVariant>('legacy');
+  const [designVariant, setDesignVariant] = useState<VisualizationStyle>('legacy');
   const [showAuxiliary, setShowAuxiliary] = useState<boolean>(false);
   const [focusHops, setFocusHops] = useState<number>(1);
   const [allowedKinds, setAllowedKinds] = useState<CodeEdgeKind[]>([
@@ -69,6 +76,11 @@ export const GraphView: React.FC<GraphViewProps> = ({ projectSlug }) => {
   const { data, isLoading, error } = useQuery({
     queryKey: ['graph', projectSlug],
     queryFn: () => api.analysis.getGraph(projectSlug),
+  });
+
+  const { data: wikiData } = useQuery({
+    queryKey: ['wiki', projectSlug],
+    queryFn: () => api.wiki.list(projectSlug),
   });
 
   const analyzeMutation = useMutation({
@@ -89,10 +101,18 @@ export const GraphView: React.FC<GraphViewProps> = ({ projectSlug }) => {
       expandedCategories: new Set(expandedCategories),
       expandedFiles: new Set(expandedFiles),
       allowedEdgeKinds: new Set(allowedKinds),
-      designVariant,
+      designVariant: designVariant === 'code_world' ? 'legacy' : designVariant,
       showAuxiliary,
     });
   }, [graph, expandedCategories, expandedFiles, allowedKinds, designVariant, showAuxiliary]);
+
+  const codeWorld = useMemo(() => {
+    if (!graph || designVariant !== 'code_world') return null;
+    return buildCodeWorldModel(graph, wikiData?.pages ?? [], {
+      allowedEdgeKinds: new Set(allowedKinds),
+      showAuxiliary,
+    });
+  }, [graph, wikiData, allowedKinds, showAuxiliary, designVariant]);
 
   const categories = useMemo(() => {
     if (!graph) return [];
@@ -318,15 +338,25 @@ export const GraphView: React.FC<GraphViewProps> = ({ projectSlug }) => {
       {/* 메인 3D 캔버스 또는 모바일/저전력 경량 구조 트리 */}
       <div className="relative flex-1 overflow-hidden">
         {displayMode === '3d' ? (
-          <ThreeGraphCanvas
-            graph3d={graph3d}
-            designVariant={designVariant}
-            selectedNodeKey={selectedNodeKey}
-            focusedNodeKey={focusedNodeKey}
-            focusHops={focusHops}
-            onSelectNode={selectNode}
-            onToggleExpand={handleToggleExpandNode}
-          />
+          designVariant === 'code_world' && codeWorld ? (
+            <CodeWorldCanvas
+              world={codeWorld}
+              selectedNodeKey={selectedNodeKey}
+              onSelectNode={selectNode}
+              onOpenWikiPage={jumpToWikiPage}
+              onStartNewWiki={startWikiForNode}
+            />
+          ) : (
+            <ThreeGraphCanvas
+              graph3d={graph3d}
+              designVariant={designVariant === 'code_world' ? 'legacy' : designVariant}
+              selectedNodeKey={selectedNodeKey}
+              focusedNodeKey={focusedNodeKey}
+              focusHops={focusHops}
+              onSelectNode={selectNode}
+              onToggleExpand={handleToggleExpandNode}
+            />
+          )
         ) : (
           <div className="h-full overflow-y-auto p-4">
             <div className="mx-auto max-w-4xl space-y-3">
