@@ -1,0 +1,572 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  BookOpen,
+  Code2,
+  Edit3,
+  Lightbulb,
+  Paperclip,
+  Plus,
+  Search,
+  Tag,
+  Trash2,
+} from 'lucide-react';
+import type { KnowledgeItem, KnowledgeType } from '@devatlas/shared';
+import { api } from '../../api/client';
+import { EntityMarkdown } from '../../components/EntityMarkdown';
+import { useWorkspaceStore } from '../../stores/workspace';
+
+interface KnowledgeViewProps {
+  projectSlug: string;
+}
+
+const KNOWLEDGE_TYPES: Array<{ value: KnowledgeType; label: string; color: string }> = [
+  { value: 'decision', label: '기술 의사결정', color: 'border-sky-500/40 bg-sky-500/15 text-sky-200' },
+  { value: 'session', label: '작업 세션', color: 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200' },
+  { value: 'ai_result', label: 'AI 작업 결과', color: 'border-purple-500/40 bg-purple-500/15 text-purple-200' },
+  { value: 'experiment', label: '실험·임시 자료', color: 'border-amber-500/40 bg-amber-500/15 text-amber-200' },
+  { value: 'note', label: '개발 메모', color: 'border-slate-500/40 bg-slate-500/15 text-slate-200' },
+];
+
+function getTypeMeta(type: KnowledgeType) {
+  return KNOWLEDGE_TYPES.find((t) => t.value === type) ?? KNOWLEDGE_TYPES[4]!;
+}
+
+export const KnowledgeView: React.FC<KnowledgeViewProps> = ({ projectSlug }) => {
+  const queryClient = useQueryClient();
+  const selectedKnowledgeId = useWorkspaceStore((s) => s.selectedKnowledgeId);
+  const selectKnowledge = useWorkspaceStore((s) => s.selectKnowledge);
+  const jumpToCodeNode = useWorkspaceStore((s) => s.jumpToCodeNode);
+  const jumpToWikiPage = useWorkspaceStore((s) => s.jumpToWikiPage);
+  const pendingNewKnowledgeRef = useWorkspaceStore((s) => s.pendingNewKnowledgeRef);
+  const clearPendingRefs = useWorkspaceStore((s) => s.clearPendingRefs);
+
+  const [typeFilter, setTypeFilter] = useState<string>('');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [formMode, setFormMode] = useState<'none' | 'create' | 'edit'>('none');
+
+  const [title, setTitle] = useState('');
+  const [type, setType] = useState<KnowledgeType>('decision');
+  const [summary, setSummary] = useState('');
+  const [contentMd, setContentMd] = useState('');
+  const [tagsInput, setTagsInput] = useState('');
+  const [linkedCodeKey, setLinkedCodeKey] = useState('');
+
+  const { data: listData, isLoading } = useQuery({
+    queryKey: ['knowledge', projectSlug, typeFilter, searchQuery],
+    queryFn: () =>
+      api.knowledge.list(projectSlug, {
+        type: typeFilter || undefined,
+        q: searchQuery.trim() || undefined,
+      }),
+  });
+
+  const { data: graphData } = useQuery({
+    queryKey: ['graph', projectSlug],
+    queryFn: () => api.analysis.getGraph(projectSlug),
+  });
+
+  const categoryLookup = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const n of graphData?.graph?.nodes ?? []) {
+      map.set(n.canonicalKey, n.categoryKey);
+    }
+    return map;
+  }, [graphData]);
+
+  const items = listData?.items ?? [];
+  const activeId =
+    selectedKnowledgeId && items.some((i) => i.id === selectedKnowledgeId)
+      ? selectedKnowledgeId
+      : (items[0]?.id ?? null);
+
+  const { data: detailData } = useQuery({
+    queryKey: ['knowledge-detail', projectSlug, activeId],
+    queryFn: () => api.knowledge.get(projectSlug, activeId!),
+    enabled: Boolean(activeId),
+  });
+
+  useEffect(() => {
+    if (pendingNewKnowledgeRef) {
+      setFormMode('create');
+      setTitle('');
+      setType('decision');
+      setSummary('');
+      setContentMd(`관련 코드 노드: [[${pendingNewKnowledgeRef}]]\n\n### 배경 및 결정 사항\n- `);
+      setTagsInput('');
+      setLinkedCodeKey(pendingNewKnowledgeRef);
+      clearPendingRefs();
+    }
+  }, [pendingNewKnowledgeRef, clearPendingRefs]);
+
+  const createMutation = useMutation({
+    mutationFn: () => {
+      const tags = tagsInput
+        .split(',')
+        .map((t) => t.trim())
+        .filter(Boolean);
+      const linkedRefs = linkedCodeKey.trim()
+        ? [{ targetType: 'code_node' as const, targetId: linkedCodeKey.trim() }]
+        : undefined;
+      return api.knowledge.create(projectSlug, {
+        type,
+        title: title.trim(),
+        summary: summary.trim(),
+        contentMd,
+        status: 'active',
+        tags,
+        sourceTool: 'web',
+        linkedRefs,
+      });
+    },
+    onSuccess: (res) => {
+      void queryClient.invalidateQueries({ queryKey: ['knowledge', projectSlug] });
+      selectKnowledge(res.item.id);
+      setFormMode('none');
+    },
+  });
+
+  const updateMutation = useMutation({
+    mutationFn: (id: string) => {
+      const tags = tagsInput
+        .split(',')
+        .map((t) => t.trim())
+        .filter(Boolean);
+      return api.knowledge.update(projectSlug, id, {
+        type,
+        title: title.trim(),
+        summary: summary.trim(),
+        contentMd,
+        tags,
+      });
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['knowledge', projectSlug] });
+      void queryClient.invalidateQueries({ queryKey: ['knowledge-detail', projectSlug] });
+      setFormMode('none');
+    },
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: (id: string) => api.knowledge.delete(projectSlug, id),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['knowledge', projectSlug] });
+      selectKnowledge(null);
+    },
+  });
+
+  const attachMutation = useMutation({
+    mutationFn: async (params: { id: string; file: File }) => {
+      const arrayBuf = await params.file.arrayBuffer();
+      const bytes = new Uint8Array(arrayBuf);
+      let binary = '';
+      for (let i = 0; i < bytes.length; i += 1) {
+        binary += String.fromCharCode(bytes[i]!);
+      }
+      const base64 = btoa(binary);
+      return api.knowledge.attachArtifact(
+        projectSlug,
+        params.id,
+        params.file.name,
+        base64,
+        params.file.type || 'application/octet-stream',
+      );
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['knowledge-detail', projectSlug] });
+    },
+  });
+
+  const startEdit = (item: KnowledgeItem) => {
+    setFormMode('edit');
+    setTitle(item.title);
+    setType(item.type);
+    setSummary(item.summary);
+    setContentMd(item.contentMd);
+    setTagsInput(item.tags.join(', '));
+    setLinkedCodeKey('');
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!title.trim()) return;
+    if (formMode === 'edit' && detailData?.item) {
+      updateMutation.mutate(detailData.item.id);
+    } else {
+      createMutation.mutate();
+    }
+  };
+
+  return (
+    <div className="flex h-full flex-col md:flex-row">
+      {/* 좌측 목록 + 필터 */}
+      <div className="flex w-full shrink-0 flex-col border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] md:w-80 md:border-b-0 md:border-r">
+        <div className="space-y-2 border-b border-[var(--border-subtle)] p-3">
+          <div className="flex items-center justify-between">
+            <h2 className="flex items-center gap-1.5 text-sm font-semibold">
+              <Lightbulb className="h-4 w-4 text-amber-400" /> 개발 지식 저장소
+            </h2>
+            <button
+              type="button"
+              onClick={() => {
+                setFormMode('create');
+                setTitle('');
+                setType('decision');
+                setSummary('');
+                setContentMd('');
+                setTagsInput('');
+                setLinkedCodeKey('');
+              }}
+              className="inline-flex items-center gap-1 rounded bg-amber-600 px-2 py-1 text-xs font-medium text-white hover:bg-amber-500 cursor-pointer"
+            >
+              <Plus className="h-3.5 w-3.5" /> 새 지식
+            </button>
+          </div>
+
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-[var(--text-muted)]" />
+            <input
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="지식 검색..."
+              className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] py-1.5 pl-8 pr-2.5 text-xs outline-none focus:border-amber-400"
+            />
+          </div>
+
+          <div className="flex flex-wrap gap-1">
+            <button
+              type="button"
+              onClick={() => setTypeFilter('')}
+              className={`rounded px-2 py-0.5 text-[11px] cursor-pointer ${
+                typeFilter === ''
+                  ? 'bg-[var(--bg-elevated)] text-white'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text-secondary)]'
+              }`}
+            >
+              전체
+            </button>
+            {KNOWLEDGE_TYPES.map((t) => (
+              <button
+                key={t.value}
+                type="button"
+                onClick={() => setTypeFilter(t.value)}
+                className={`rounded px-2 py-0.5 text-[11px] cursor-pointer ${
+                  typeFilter === t.value
+                    ? 'bg-[var(--bg-elevated)] text-amber-200'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-secondary)]'
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="max-h-52 overflow-y-auto p-2 md:max-h-none md:flex-1">
+          {isLoading && <p className="p-2 text-xs text-[var(--text-muted)]">불러오는 중...</p>}
+          {!isLoading && items.length === 0 && (
+            <p className="p-2 text-xs text-[var(--text-muted)]">저장된 개발 지식이 없습니다.</p>
+          )}
+          <div className="space-y-1.5">
+            {items.map((item) => {
+              const meta = getTypeMeta(item.type);
+              const isSelected = activeId === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    setFormMode('none');
+                    selectKnowledge(item.id);
+                  }}
+                  className={`w-full rounded-lg border p-2.5 text-left transition cursor-pointer ${
+                    isSelected
+                      ? 'border-amber-500/50 bg-[var(--bg-elevated)]'
+                      : 'border-transparent bg-[var(--bg-app)]/50 hover:bg-[var(--bg-hover)]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className={`rounded border px-1.5 py-0.5 text-[10px] ${meta.color}`}>
+                      {meta.label}
+                    </span>
+                    <span className="text-[10px] text-[var(--text-muted)]">{item.sourceTool}</span>
+                  </div>
+                  <div className="mt-1 truncate text-xs font-semibold text-[var(--text-primary)]">
+                    {item.title}
+                  </div>
+                  {item.summary && (
+                    <div className="mt-0.5 line-clamp-2 text-[11px] text-[var(--text-secondary)]">
+                      {item.summary}
+                    </div>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+
+      {/* 우측 상세 또는 에디터 */}
+      <div className="flex-1 overflow-y-auto p-4 md:p-6">
+        {formMode !== 'none' ? (
+          <form onSubmit={handleSubmit} className="mx-auto max-w-3xl space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-semibold">
+                {formMode === 'create' ? '새 개발 지식 저장 (Git 저장소 외부 보관)' : '개발 지식 수정'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setFormMode('none')}
+                className="text-xs text-[var(--text-secondary)] hover:text-white cursor-pointer"
+              >
+                취소
+              </button>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-3">
+              <div className="sm:col-span-2">
+                <label className="mb-1 block text-xs text-[var(--text-secondary)]">제목</label>
+                <input
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  required
+                  placeholder="예: 정적 호출 분석 범위 결정"
+                  className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-sm outline-none focus:border-amber-400"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs text-[var(--text-secondary)]">유형</label>
+                <select
+                  value={type}
+                  onChange={(e) => setType(e.target.value as KnowledgeType)}
+                  className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-sm outline-none focus:border-amber-400"
+                >
+                  {KNOWLEDGE_TYPES.map((t) => (
+                    <option key={t.value} value={t.value}>
+                      {t.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs text-[var(--text-secondary)]">한 줄 요약</label>
+              <input
+                value={summary}
+                onChange={(e) => setSummary(e.target.value)}
+                placeholder="핵심 결론이나 실험 결과 요약"
+                className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-sm outline-none focus:border-amber-400"
+              />
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-xs text-[var(--text-secondary)]">태그 (쉼표 구분)</label>
+                <input
+                  value={tagsInput}
+                  onChange={(e) => setTagsInput(e.target.value)}
+                  placeholder="architecture, sqlite, performance"
+                  className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-xs outline-none focus:border-amber-400"
+                />
+              </div>
+              {formMode === 'create' && (
+                <div>
+                  <label className="mb-1 block text-xs text-[var(--text-secondary)]">
+                    연결 코드 키 (선택)
+                  </label>
+                  <input
+                    value={linkedCodeKey}
+                    onChange={(e) => setLinkedCodeKey(e.target.value)}
+                    placeholder="file:packages/core/src/storage/db.ts"
+                    className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 font-mono text-xs outline-none focus:border-amber-400"
+                  />
+                </div>
+              )}
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs text-[var(--text-secondary)]">
+                내용 Markdown (<code>[[file:경로]]</code>, <code>[[wiki:slug]]</code> 링크 자동 연결)
+              </label>
+              <textarea
+                value={contentMd}
+                onChange={(e) => setContentMd(e.target.value)}
+                rows={11}
+                className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 font-mono text-xs outline-none focus:border-amber-400"
+              />
+            </div>
+
+            <div className="flex justify-end">
+              <button
+                type="submit"
+                disabled={createMutation.isPending || updateMutation.isPending}
+                className="rounded-md bg-amber-600 px-4 py-2 text-sm font-medium text-white hover:bg-amber-500 disabled:opacity-50 cursor-pointer"
+              >
+                저장
+              </button>
+            </div>
+          </form>
+        ) : detailData?.item ? (
+          <div className="mx-auto max-w-4xl space-y-5">
+            <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--border-subtle)] pb-4">
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span
+                    className={`rounded border px-2 py-0.5 text-xs ${getTypeMeta(detailData.item.type).color}`}
+                  >
+                    {getTypeMeta(detailData.item.type).label}
+                  </span>
+                  <span className="font-mono text-xs text-[var(--text-muted)]">
+                    {detailData.item.id}
+                  </span>
+                  <span className="text-xs text-[var(--text-muted)]">
+                    출처: {detailData.item.sourceTool}
+                  </span>
+                </div>
+                <h1 className="mt-1.5 text-xl font-bold">{detailData.item.title}</h1>
+                {detailData.item.summary && (
+                  <p className="mt-1 text-sm text-[var(--text-secondary)]">{detailData.item.summary}</p>
+                )}
+                {detailData.item.tags.length > 0 && (
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    {detailData.item.tags.map((tag) => (
+                      <span
+                        key={tag}
+                        className="inline-flex items-center gap-1 rounded-full bg-[var(--bg-elevated)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)]"
+                      >
+                        <Tag className="h-2.5 w-2.5" /> {tag}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => startEdit(detailData.item)}
+                  className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] px-2.5 py-1.5 text-xs hover:bg-[var(--bg-hover)] cursor-pointer"
+                >
+                  <Edit3 className="h-3.5 w-3.5" /> 수정
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (window.confirm('이 개발 지식을 삭제할까요?')) {
+                      deleteMutation.mutate(detailData.item.id);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 rounded-md border border-rose-500/40 px-2.5 py-1.5 text-xs text-rose-300 hover:bg-rose-500/15 cursor-pointer"
+                >
+                  <Trash2 className="h-3.5 w-3.5" /> 삭제
+                </button>
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
+              <EntityMarkdown content={detailData.item.contentMd || '_내용 없음_'} categoryLookup={categoryLookup} />
+            </div>
+
+            {/* 실험·임시 첨부 자료 (Git 외부 저장소 보관) */}
+            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
+              <div className="mb-2.5 flex items-center justify-between">
+                <h3 className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-secondary)]">
+                  <Paperclip className="h-3.5 w-3.5" /> 실험·첨부 자료 ({detailData.item.artifacts.length})
+                </h3>
+                <label className="inline-flex cursor-pointer items-center gap-1 rounded border border-[var(--border-subtle)] px-2 py-1 text-xs hover:bg-[var(--bg-hover)]">
+                  <Plus className="h-3 w-3" /> 파일 첨부
+                  <input
+                    type="file"
+                    className="hidden"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (file) {
+                        attachMutation.mutate({ id: detailData.item.id, file });
+                      }
+                      e.target.value = '';
+                    }}
+                  />
+                </label>
+              </div>
+
+              {detailData.item.artifacts.length === 0 ? (
+                <p className="text-xs text-[var(--text-muted)]">
+                  첨부된 실험 로그나 임시 자료가 없습니다. (첨부 파일은 대상 Git 저장소 외부에 안전하게 보관됩니다)
+                </p>
+              ) : (
+                <div className="space-y-1.5">
+                  {detailData.item.artifacts.map((art) => (
+                    <a
+                      key={art.relativePath}
+                      href={`/api/v1/projects/${encodeURIComponent(projectSlug)}/knowledge/${encodeURIComponent(detailData.item.id)}/artifacts/${encodeURIComponent(art.relativePath)}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="flex items-center justify-between rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-3 py-2 text-xs hover:border-sky-500/50"
+                    >
+                      <span className="truncate font-mono text-sky-200">{art.name}</span>
+                      <span className="text-[11px] text-[var(--text-muted)]">
+                        {(art.sizeBytes / 1024).toFixed(1)} KB
+                      </span>
+                    </a>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* 연결된 코드 노드 및 위키 문서 */}
+            {(detailData.related.codeNodeKeys.length > 0 || detailData.related.wikiPages.length > 0) && (
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
+                  <h3 className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-sky-300">
+                    <Code2 className="h-3.5 w-3.5" /> 연결된 코드 구조
+                  </h3>
+                  <div className="flex flex-wrap gap-1.5">
+                    {detailData.related.codeNodeKeys.map((key) => (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() => jumpToCodeNode(key, categoryLookup.get(key))}
+                        className="rounded border border-sky-500/30 bg-sky-500/10 px-2 py-1 font-mono text-[11px] text-sky-200 hover:bg-sky-500/20 cursor-pointer"
+                      >
+                        {key}
+                      </button>
+                    ))}
+                    {detailData.related.codeNodeKeys.length === 0 && (
+                      <p className="text-xs text-[var(--text-muted)]">연결된 코드가 없습니다.</p>
+                    )}
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
+                  <h3 className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-purple-300">
+                    <BookOpen className="h-3.5 w-3.5" /> 연결된 LLM 위키
+                  </h3>
+                  <div className="flex flex-wrap gap-1.5">
+                    {detailData.related.wikiPages.map((w) => (
+                      <button
+                        key={w.id}
+                        type="button"
+                        onClick={() => jumpToWikiPage(w.slug)}
+                        className="rounded border border-purple-500/30 bg-purple-500/10 px-2 py-1 text-xs text-purple-200 hover:bg-purple-500/20 cursor-pointer"
+                      >
+                        {w.title}
+                      </button>
+                    ))}
+                    {detailData.related.wikiPages.length === 0 && (
+                      <p className="text-xs text-[var(--text-muted)]">연결된 위키가 없습니다.</p>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="flex h-full items-center justify-center text-sm text-[var(--text-muted)]">
+            좌측에서 지식 항목을 선택하거나 새 지식을 기록하세요.
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};

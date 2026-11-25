@@ -1,0 +1,10 @@
+{
+  "name": "DevAtlas",
+  "short_name": "DevAtlas",
+  "description": "프로젝트 코드베이스 시각화, 개발 지식 저장소, LLM 위키 통합 워크스페이스",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0b1020",
+  "theme_color": "#0b1020",
+  "lang": "ko"
+}

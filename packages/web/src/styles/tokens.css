@@ -1,0 +1,54 @@
+@import "tailwindcss";
+
+/* 추후 Claude Design UI 시스템 적용 시 이 토큰 계층만 교체할 수 있도록 분리 */
+:root {
+  --bg-app: #0b1020;
+  --bg-surface: #12192d;
+  --bg-elevated: #1a2440;
+  --bg-hover: #223055;
+  --border-subtle: #253252;
+  --border-strong: #354772;
+  --text-primary: #eef2ff;
+  --text-secondary: #9fb0d3;
+  --text-muted: #6c7ea3;
+  --accent: #38bdf8;
+  --accent-strong: #0284c7;
+  --fact-bg: rgba(16, 185, 129, 0.14);
+  --fact-border: rgba(16, 185, 129, 0.45);
+  --fact-text: #6ee7b7;
+  --infer-bg: rgba(168, 85, 247, 0.14);
+  --infer-border: rgba(168, 85, 247, 0.45);
+  --infer-text: #d8b4fe;
+  --warn-bg: rgba(245, 158, 11, 0.16);
+  --warn-border: rgba(245, 158, 11, 0.5);
+  --warn-text: #fcd34d;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  background-color: var(--bg-app);
+  color: var(--text-primary);
+  font-family: 'Inter', 'Pretendard', system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--bg-app);
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-subtle);
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--border-strong);
+}

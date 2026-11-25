@@ -1,0 +1,238 @@
+import type {
+  AnalysisSnapshot,
+  ApiTokenSummary,
+  CodeEdge,
+  CodeGraph,
+  CodeNode,
+  CreateEntityLinkInput,
+  CreateKnowledgeInput,
+  CreateProjectInput,
+  EntityLink,
+  EntityType,
+  Job,
+  KnowledgeItem,
+  Project,
+  SearchResult,
+  TokenScope,
+  UpdateKnowledgeInput,
+  UpsertWikiPageInput,
+  WikiPage,
+} from '@devatlas/shared';
+
+export interface AuthMeResponse {
+  authMode: 'token' | 'disabled';
+  authenticated: boolean;
+  principal: {
+    tokenId: string;
+    name: string;
+    scopes: TokenScope[];
+    authType: 'token' | 'session' | 'disabled';
+  } | null;
+}
+
+export interface ProjectWithSnapshot extends Project {
+  latestSnapshot: AnalysisSnapshot | null;
+}
+
+export interface RelatedEntitiesSummary {
+  links: EntityLink[];
+  codeNodeKeys: string[];
+  knowledgeItems: Array<{ id: string; title: string; type: string; status: string; updatedAt: string }>;
+  wikiPages: Array<{ id: string; slug: string; title: string; category: string; status: string }>;
+}
+
+export interface NodeInspectionResponse {
+  node: CodeNode;
+  incomingEdges: CodeEdge[];
+  outgoingEdges: CodeEdge[];
+  related: RelatedEntitiesSummary;
+}
+
+export interface FilePreviewResponse {
+  filePath: string;
+  content: string;
+  truncated: boolean;
+  totalLines: number;
+  sizeBytes: number;
+}
+
+class ApiError extends Error {
+  constructor(
+    public readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+async function request<T>(url: string, init?: RequestInit): Promise<T> {
+  const headers: Record<string, string> = {};
+  if (init?.body && !(init.body instanceof FormData)) {
+    headers['Content-Type'] = 'application/json';
+  }
+  const res = await fetch(url, {
+    credentials: 'include',
+    ...init,
+    headers: {
+      ...headers,
+      ...(init?.headers as Record<string, string> | undefined),
+    },
+  });
+
+  if (!res.ok) {
+    let msg = `HTTP ${res.status}`;
+    try {
+      const data = (await res.json()) as { error?: unknown };
+      if (typeof data.error === 'string') msg = data.error;
+      else if (data.error) msg = JSON.stringify(data.error);
+    } catch {
+      // ignore parse failure
+    }
+    throw new ApiError(res.status, msg);
+  }
+  return (await res.json()) as T;
+}
+
+// 모든 요청은 상대 경로 사용 (로컬 / Tailnet IP / MagicDNS / HTTPS 자동 호환)
+export const api = {
+  auth: {
+    me: () => request<AuthMeResponse>('/api/v1/auth/me'),
+    login: (token: string) =>
+      request<{ authenticated: boolean }>('/api/v1/auth/login', {
+        method: 'POST',
+        body: JSON.stringify({ token }),
+      }),
+    logout: () => request<{ ok: boolean }>('/api/v1/auth/logout', { method: 'POST' }),
+    listTokens: () => request<{ tokens: ApiTokenSummary[] }>('/api/v1/auth/tokens'),
+    createToken: (name: string, scopes: TokenScope[]) =>
+      request<{ token: string; summary: ApiTokenSummary }>('/api/v1/auth/tokens', {
+        method: 'POST',
+        body: JSON.stringify({ name, scopes }),
+      }),
+    revokeToken: (tokenId: string) =>
+      request<{ revoked: boolean }>(`/api/v1/auth/tokens/${encodeURIComponent(tokenId)}`, {
+        method: 'DELETE',
+      }),
+  },
+
+  projects: {
+    list: () => request<{ projects: ProjectWithSnapshot[] }>('/api/v1/projects'),
+    create: (input: CreateProjectInput) =>
+      request<{ project: Project }>('/api/v1/projects', {
+        method: 'POST',
+        body: JSON.stringify(input),
+      }),
+    delete: (projectRef: string) =>
+      request<{ deleted: boolean }>(`/api/v1/projects/${encodeURIComponent(projectRef)}`, {
+        method: 'DELETE',
+      }),
+    previewFile: (projectRef: string, filePath: string) =>
+      request<FilePreviewResponse>(
+        `/api/v1/projects/${encodeURIComponent(projectRef)}/files/preview?path=${encodeURIComponent(filePath)}`,
+      ),
+  },
+
+  analysis: {
+    triggerSync: (projectRef: string) =>
+      request<{ snapshot: AnalysisSnapshot; wikiSync: { updatedPages: number; staleBlocksCount: number } }>(
+        `/api/v1/projects/${encodeURIComponent(projectRef)}/analyze?sync=true`,
+        { method: 'POST' },
+      ),
+    triggerAsync: (projectRef: string) =>
+      request<{ job: Job }>(`/api/v1/projects/${encodeURIComponent(projectRef)}/analyze`, {
+        method: 'POST',
+      }),
+    getGraph: (projectRef: string) =>
+      request<{ graph: CodeGraph | null }>(`/api/v1/projects/${encodeURIComponent(projectRef)}/graph`),
+    inspectNode: (projectRef: string, canonicalKey: string) =>
+      request<NodeInspectionResponse>(
+        `/api/v1/projects/${encodeURIComponent(projectRef)}/nodes/inspect?key=${encodeURIComponent(canonicalKey)}`,
+      ),
+    traceNode: (projectRef: string, canonicalKey: string, depth = 2, direction: 'both' | 'upstream' | 'downstream' = 'both') =>
+      request<{ rootKey: string; nodes: CodeNode[]; edges: CodeEdge[] }>(
+        `/api/v1/projects/${encodeURIComponent(projectRef)}/nodes/trace?key=${encodeURIComponent(canonicalKey)}&depth=${depth}&direction=${direction}`,
+      ),
+  },
+
+  knowledge: {
+    list: (projectRef: string, params?: { type?: string; q?: string; tag?: string }) => {
+      const qs = new URLSearchParams();
+      if (params?.type) qs.set('type', params.type);
+      if (params?.q) qs.set('q', params.q);
+      if (params?.tag) qs.set('tag', params.tag);
+      const qStr = qs.toString() ? `?${qs.toString()}` : '';
+      return request<{ items: KnowledgeItem[] }>(
+        `/api/v1/projects/${encodeURIComponent(projectRef)}/knowledge${qStr}`,
+      );
+    },
+    get: (projectRef: string, id: string) =>
+      request<{ item: KnowledgeItem; related: RelatedEntitiesSummary }>(
+        `/api/v1/projects/${encodeURIComponent(projectRef)}/knowledge/${encodeURIComponent(id)}`,
+      ),
+    create: (projectRef: string, input: CreateKnowledgeInput) =>
+      request<{ item: KnowledgeItem }>(
+        `/api/v1/projects/${encodeURIComponent(projectRef)}/knowledge`,
+        { method: 'POST', body: JSON.stringify(input) },
+      ),
+    update: (projectRef: string, id: string, input: UpdateKnowledgeInput) =>
+      request<{ item: KnowledgeItem }>(
+        `/api/v1/projects/${encodeURIComponent(projectRef)}/knowledge/${encodeURIComponent(id)}`,
+        { method: 'PATCH', body: JSON.stringify(input) },
+      ),
+    delete: (projectRef: string, id: string) =>
+      request<{ deleted: boolean }>(
+        `/api/v1/projects/${encodeURIComponent(projectRef)}/knowledge/${encodeURIComponent(id)}`,
+        { method: 'DELETE' },
+      ),
+    attachArtifact: (projectRef: string, id: string, fileName: string, contentBase64: string, mimeType: string) =>
+      request<{ item: KnowledgeItem }>(
+        `/api/v1/projects/${encodeURIComponent(projectRef)}/knowledge/${encodeURIComponent(id)}/artifacts`,
+        { method: 'POST', body: JSON.stringify({ fileName, contentBase64, mimeType }) },
+      ),
+  },
+
+  wiki: {
+    list: (projectRef: string) =>
+      request<{ pages: WikiPage[] }>(`/api/v1/projects/${encodeURIComponent(projectRef)}/wiki`),
+    get: (projectRef: string, pageRef: string) =>
+      request<{ page: WikiPage; related: RelatedEntitiesSummary }>(
+        `/api/v1/projects/${encodeURIComponent(projectRef)}/wiki/${encodeURIComponent(pageRef)}`,
+      ),
+    upsert: (projectRef: string, input: UpsertWikiPageInput) =>
+      request<{ page: WikiPage }>(`/api/v1/projects/${encodeURIComponent(projectRef)}/wiki`, {
+        method: 'POST',
+        body: JSON.stringify(input),
+      }),
+    delete: (projectRef: string, pageRef: string) =>
+      request<{ deleted: boolean }>(
+        `/api/v1/projects/${encodeURIComponent(projectRef)}/wiki/${encodeURIComponent(pageRef)}`,
+        { method: 'DELETE' },
+      ),
+    syncFacts: (projectRef: string) =>
+      request<{ updatedPages: number; staleBlocksCount: number }>(
+        `/api/v1/projects/${encodeURIComponent(projectRef)}/wiki/sync-facts`,
+        { method: 'POST' },
+      ),
+  },
+
+  links: {
+    create: (projectRef: string, input: CreateEntityLinkInput) =>
+      request<{ link: EntityLink }>(`/api/v1/projects/${encodeURIComponent(projectRef)}/links`, {
+        method: 'POST',
+        body: JSON.stringify(input),
+      }),
+    delete: (projectRef: string, linkId: string) =>
+      request<{ deleted: boolean }>(
+        `/api/v1/projects/${encodeURIComponent(projectRef)}/links/${encodeURIComponent(linkId)}`,
+        { method: 'DELETE' },
+      ),
+  },
+
+  search: (projectRef: string, q: string, types?: EntityType[]) => {
+    const qs = new URLSearchParams({ q });
+    if (types?.length) qs.set('types', types.join(','));
+    return request<{ query: string; results: SearchResult[] }>(
+      `/api/v1/projects/${encodeURIComponent(projectRef)}/search?${qs.toString()}`,
+    );
+  },
+};
