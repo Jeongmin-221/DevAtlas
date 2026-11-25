@@ -23,7 +23,7 @@ import {
 } from './layout';
 import { ThreeGraphCanvas } from './ThreeGraphCanvas';
 import { CodeWorldCanvas } from '../code-world/CodeWorldCanvas';
-import { buildCodeWorldModel } from '../code-world/world-model';
+import { buildCodeWorldModel, hydratePersistedCodeWorld } from '../code-world/world-model';
 
 interface GraphViewProps {
   projectSlug: string;
@@ -83,10 +83,24 @@ export const GraphView: React.FC<GraphViewProps> = ({ projectSlug }) => {
     queryFn: () => api.wiki.list(projectSlug),
   });
 
+  const { data: persistedWorldData } = useQuery({
+    queryKey: ['code-world', projectSlug],
+    queryFn: () => api.analysis.getCodeWorld(projectSlug),
+    enabled: designVariant === 'code_world',
+  });
+
+  const regenerateWorldMutation = useMutation({
+    mutationFn: () => api.analysis.regenerateCodeWorld(projectSlug),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['code-world', projectSlug] });
+    },
+  });
+
   const analyzeMutation = useMutation({
     mutationFn: () => api.analysis.triggerSync(projectSlug),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['graph', projectSlug] });
+      void queryClient.invalidateQueries({ queryKey: ['code-world', projectSlug] });
       void queryClient.invalidateQueries({ queryKey: ['wiki', projectSlug] });
       void queryClient.invalidateQueries({ queryKey: ['knowledge', projectSlug] });
       void queryClient.invalidateQueries({ queryKey: ['projects'] });
@@ -108,11 +122,17 @@ export const GraphView: React.FC<GraphViewProps> = ({ projectSlug }) => {
 
   const codeWorld = useMemo(() => {
     if (!graph || designVariant !== 'code_world') return null;
+    if (persistedWorldData?.world) {
+      return hydratePersistedCodeWorld(persistedWorldData.world, graph, wikiData?.pages ?? [], {
+        allowedEdgeKinds: new Set(allowedKinds),
+        showAuxiliary,
+      });
+    }
     return buildCodeWorldModel(graph, wikiData?.pages ?? [], {
       allowedEdgeKinds: new Set(allowedKinds),
       showAuxiliary,
     });
-  }, [graph, wikiData, allowedKinds, showAuxiliary, designVariant]);
+  }, [graph, persistedWorldData, wikiData, allowedKinds, showAuxiliary, designVariant]);
 
   const categories = useMemo(() => {
     if (!graph) return [];
@@ -345,6 +365,8 @@ export const GraphView: React.FC<GraphViewProps> = ({ projectSlug }) => {
               onSelectNode={selectNode}
               onOpenWikiPage={jumpToWikiPage}
               onStartNewWiki={startWikiForNode}
+              onRegenerateWorld={() => regenerateWorldMutation.mutate()}
+              isRegenerating={regenerateWorldMutation.isPending}
             />
           ) : (
             <ThreeGraphCanvas

@@ -1,7 +1,21 @@
-import type { CodeEdgeKind, CodeGraph, CodeNode, WikiPage } from '@devatlas/shared';
+import type {
+  BuildingZone,
+  CityDecorationTile,
+  CityStage,
+  CodeEdgeKind,
+  CodeGraph,
+  CodeNode,
+  PersistedCodeWorld,
+  RoadTile,
+  TileCoord,
+  WikiPage,
+  WorldGrowthEvent,
+} from '@devatlas/shared';
 import { isAuxiliaryNode } from '../graph/layout';
 
 export type CodeWorldLevel = 'world' | 'country' | 'city';
+
+export const WORLD_TILE_SCALE = 3.6;
 
 export interface WorldBuilding {
   id: string;
@@ -24,6 +38,9 @@ export interface WorldBuilding {
   depth: number;
   height: number;
   styleVariant: number;
+  level: 1 | 2 | 3;
+  zone: BuildingZone;
+  entranceRoad?: TileCoord;
   wallColor: string;
   roofColor: string;
 }
@@ -70,6 +87,7 @@ export interface WorldCity {
   id: string;
   name: string;
   countryKey: string;
+  stage?: CityStage;
   /** 국가 로컬 좌표 */
   x: number;
   z: number;
@@ -78,6 +96,9 @@ export interface WorldCity {
   worldZ: number;
   radius: number;
   streetGrid: CityStreetGrid;
+  /** MiniPoly 영속 도로 타일 맵 (존재 시 직교 격자 대신 실제 유기적 도로망 렌더링) */
+  roadTiles?: RoadTile[];
+  decorations?: CityDecorationTile[];
   buildings: WorldBuilding[];
   library: CityLibrary;
   busRoutes: TransportRoute[];
@@ -87,6 +108,7 @@ export interface WorldCity {
 export interface WorldCountry {
   key: string;
   name: string;
+  seed?: number;
   /** 세계 지도 절대 좌표 */
   x: number;
   z: number;
@@ -100,6 +122,9 @@ export interface WorldCountry {
 }
 
 export interface CodeWorldModel {
+  worldSeed?: number;
+  generationCount?: number;
+  latestGrowth?: WorldGrowthEvent | null;
   countries: WorldCountry[];
   countryByKey: Map<string, WorldCountry>;
   cityById: Map<string, WorldCity>;
@@ -401,6 +426,8 @@ export function buildCodeWorldModel(
           depth: aux ? 1.65 : 2.0 + ((seed >> 2) % 3) * 0.2,
           height,
           styleVariant: seed % 6,
+          level: symCount >= 11 || lineCount >= 260 ? 3 : symCount >= 4 || lineCount >= 85 ? 2 : 1,
+          zone: aux ? 'industrial' : 'commercial',
           wallColor: aux ? '#c8d0d6' : WALL_PALETTE[seed % WALL_PALETTE.length]!,
           roofColor: aux ? '#7a8a96' : ROOF_PALETTE[(seed >> 3) % ROOF_PALETTE.length]!,
         };
@@ -663,6 +690,388 @@ export function buildCodeWorldModel(
     cityById,
     buildingByKey,
     flightRoutes,
+    auxiliaryHiddenCount,
+  };
+}
+
+/**
+ * MiniPoly navigation/network.ts의 도로 그래프 BFS 최단경로 탐색 이식.
+ * 건물 A의 진입 도로 타일에서 건물 B의 진입 도로 타일까지 실제 생성된 도로망 타일 위만 따라 주행한다.
+ */
+export function routeRoadPathBFS(
+  roads: Record<string, RoadTile>,
+  fromTile: TileCoord,
+  toTile: TileCoord,
+): TileCoord[] {
+  const startKey = `${fromTile.x},${fromTile.z}`;
+  const endKey = `${toTile.x},${toTile.z}`;
+  if (!roads[startKey] || !roads[endKey]) {
+    return [fromTile, toTile];
+  }
+  if (startKey === endKey) return [fromTile];
+
+  const queue: string[] = [startKey];
+  const prev = new Map<string, string | null>([[startKey, null]]);
+
+  for (let i = 0; i < queue.length; i += 1) {
+    const curKey = queue[i]!;
+    if (curKey === endKey) break;
+    const cur = roads[curKey]!;
+    const neighbors: TileCoord[] = [
+      { x: cur.x + 1, z: cur.z },
+      { x: cur.x - 1, z: cur.z },
+      { x: cur.x, z: cur.z + 1 },
+      { x: cur.x, z: cur.z - 1 },
+    ];
+    for (const n of neighbors) {
+      const nk = `${n.x},${n.z}`;
+      if (roads[nk] && !prev.has(nk)) {
+        prev.set(nk, curKey);
+        queue.push(nk);
+      }
+    }
+  }
+
+  if (!prev.has(endKey)) {
+    return [fromTile, toTile];
+  }
+
+  const out: TileCoord[] = [];
+  let cur: string | null = endKey;
+  while (cur) {
+    const rt = roads[cur]!;
+    out.push({ x: rt.x, z: rt.z });
+    cur = prev.get(cur) ?? null;
+  }
+  out.reverse();
+  return out;
+}
+
+/**
+ * 서버 SQLite에 영속 저장된 PersistedCodeWorld 상태와 최신 CodeGraph 엣지·WikiPage를 결합하여
+ * 3D 렌더러용 CodeWorldModel을 복원한다. (도로·건물 좌표·레벨·시드 100% 보존 + 도로망 BFS 버스 경로)
+ */
+export function hydratePersistedCodeWorld(
+  persisted: PersistedCodeWorld,
+  graph: CodeGraph,
+  wikiPages: WikiPage[],
+  options: {
+    allowedEdgeKinds: Set<CodeEdgeKind>;
+    showAuxiliary?: boolean;
+  },
+): CodeWorldModel {
+  const showAuxiliary = options.showAuxiliary ?? false;
+  const countries: WorldCountry[] = [];
+  const countryByKey = new Map<string, WorldCountry>();
+  const cityById = new Map<string, WorldCity>();
+  const buildingByKey = new Map<string, WorldBuilding>();
+  const fileKeyToCityId = new Map<string, string>();
+  const fileKeyToCountryKey = new Map<string, string>();
+  const cityRoadLookup = new Map<string, Record<string, RoadTile>>();
+
+  const nodeKeyToFileKey = new Map<string, string>();
+  for (const n of graph.nodes) {
+    if (n.kind === 'file') nodeKeyToFileKey.set(n.canonicalKey, n.canonicalKey);
+    else if (n.filePath) nodeKeyToFileKey.set(n.canonicalKey, `file:${n.filePath}`);
+  }
+
+  let auxiliaryHiddenCount = 0;
+
+  for (const pCountry of Object.values(persisted.countries).sort((a, b) => a.key.localeCompare(b.key))) {
+    const biome = COUNTRY_BIOMES[pCountry.biomeIndex % COUNTRY_BIOMES.length]!;
+    const cities: WorldCity[] = [];
+    let countryFileCount = 0;
+    let countrySymbolCount = 0;
+
+    for (const pCity of Object.values(pCountry.cities).sort((a, b) => a.id.localeCompare(b.id))) {
+      const worldX = pCountry.center.x + pCity.center.x;
+      const worldZ = pCountry.center.z + pCity.center.z;
+      const buildings: WorldBuilding[] = [];
+      const cityFileKeys = new Set<string>();
+
+      for (const pb of Object.values(pCity.buildings)) {
+        if (pb.isAuxiliary && !showAuxiliary) {
+          auxiliaryHiddenCount += 1;
+          continue;
+        }
+        const bx = pb.tile.x * WORLD_TILE_SCALE;
+        const bz = pb.tile.z * WORLD_TILE_SCALE;
+        const height =
+          pb.level === 3
+            ? Math.min(6.4, 4.1 + Math.log2(pb.symbolCount + 2) * 0.45)
+            : pb.level === 2
+              ? Math.min(3.8, 2.35 + Math.log2(pb.symbolCount + 2) * 0.32)
+              : Math.min(2.1, 1.15 + Math.log2(pb.lineCount + 8) * 0.14);
+
+        const wallColor = pb.isAuxiliary
+          ? '#c8d0d6'
+          : pb.zone === 'downtown'
+            ? '#d9e4ea'
+            : WALL_PALETTE[pb.variant % WALL_PALETTE.length]!;
+        const roofColor = pb.isAuxiliary
+          ? '#7a8a96'
+          : pb.zone === 'downtown'
+            ? '#5e7e94'
+            : ROOF_PALETTE[pb.variant % ROOF_PALETTE.length]!;
+
+        const b: WorldBuilding = {
+          id: pb.id,
+          canonicalKey: pb.canonicalKey,
+          name: pb.name,
+          filePath: pb.filePath,
+          language: pb.language,
+          categoryKey: pCountry.key,
+          cityId: pCity.id,
+          symbolCount: pb.symbolCount,
+          lineCount: pb.lineCount,
+          isAuxiliary: pb.isAuxiliary,
+          x: bx,
+          z: bz,
+          worldX: worldX + bx,
+          worldZ: worldZ + bz,
+          width: pb.level === 3 ? 2.45 : pb.level === 2 ? 2.15 : 1.8,
+          depth: pb.level === 3 ? 2.35 : pb.level === 2 ? 2.05 : 1.7,
+          height,
+          styleVariant: pb.variant,
+          level: pb.level,
+          zone: pb.zone,
+          entranceRoad: pb.entranceRoad,
+          wallColor,
+          roofColor,
+        };
+        buildings.push(b);
+        buildingByKey.set(b.canonicalKey, b);
+        fileKeyToCityId.set(b.canonicalKey, pCity.id);
+        fileKeyToCountryKey.set(b.canonicalKey, pCountry.key);
+        cityFileKeys.add(b.canonicalKey);
+        countryFileCount += 1;
+        countrySymbolCount += pb.symbolCount;
+      }
+
+      if (buildings.length === 0) continue;
+
+      const matchedWiki = wikiPages
+        .filter((page) => {
+          const slugLower = page.slug.toLowerCase();
+          const titleLower = page.title.toLowerCase();
+          const cityLower = pCity.name.toLowerCase();
+          const countryLower = pCountry.name.toLowerCase();
+          const refsCity = page.blocks.some((bl) =>
+            bl.sourceKeys.some((k) => {
+              if (cityFileKeys.has(k)) return true;
+              if (k === pCountry.key && pCity.name === 'core') return true;
+              if (k.startsWith('symbol:')) {
+                const fk = nodeKeyToFileKey.get(k);
+                return Boolean(fk && cityFileKeys.has(fk));
+              }
+              return false;
+            }),
+          );
+          if (refsCity) return true;
+          if (cityLower !== 'core' && (slugLower.includes(cityLower) || titleLower.includes(cityLower))) {
+            return true;
+          }
+          if (pCity.name === 'core' && (slugLower === countryLower || slugLower === 'architecture')) {
+            return true;
+          }
+          return false;
+        })
+        .map((p) => ({
+          id: p.id,
+          slug: p.slug,
+          title: p.title,
+          category: p.category,
+          hasStale: p.blocks.some((b) => b.isStale),
+        }));
+
+      const libX = pCity.libraryTile.x * WORLD_TILE_SCALE;
+      const libZ = pCity.libraryTile.z * WORLD_TILE_SCALE;
+      const cityRadius = (pCity.gridRadius + 2.2) * WORLD_TILE_SCALE;
+
+      const city: WorldCity = {
+        id: pCity.id,
+        name: pCity.name,
+        countryKey: pCountry.key,
+        stage: pCity.stage,
+        x: pCity.center.x,
+        z: pCity.center.z,
+        worldX,
+        worldZ,
+        radius: cityRadius,
+        streetGrid: { roadXs: [], roadZs: [], halfW: cityRadius, halfD: cityRadius, blockStep: WORLD_TILE_SCALE },
+        roadTiles: Object.values(pCity.roads),
+        decorations: Object.values(pCity.decorations),
+        buildings,
+        library: {
+          id: `library:${pCity.id}`,
+          cityId: pCity.id,
+          cityName: pCity.name,
+          countryKey: pCountry.key,
+          x: libX,
+          z: libZ,
+          worldX: worldX + libX,
+          worldZ: worldZ + libZ,
+          wikiPages: matchedWiki,
+          hasWiki: matchedWiki.length > 0,
+        },
+        busRoutes: [],
+        externalConnections: 0,
+      };
+      cities.push(city);
+      cityById.set(city.id, city);
+      cityRoadLookup.set(city.id, pCity.roads);
+    }
+
+    if (cities.length === 0) continue;
+
+    const country: WorldCountry = {
+      key: pCountry.key,
+      name: pCountry.name,
+      seed: pCountry.seed,
+      x: pCountry.center.x,
+      z: pCountry.center.z,
+      radius: pCountry.radius,
+      groundColor: biome.ground,
+      accentColor: biome.accent,
+      cities,
+      railRoutes: [],
+      fileCount: countryFileCount,
+      symbolCount: countrySymbolCount,
+    };
+    countries.push(country);
+    countryByKey.set(country.key, country);
+  }
+
+  // 실제 정적 분석 엣지 -> 비행기(국가 간) / 기차(도시 간) / BFS 도로망 버스(파일 간)
+  const flightAcc = new Map<string, TransportRoute>();
+  const railAccByCountry = new Map<string, Map<string, TransportRoute>>();
+  const busAccByCity = new Map<string, Map<string, TransportRoute>>();
+
+  for (const edge of graph.edges) {
+    if (edge.kind === 'contains') continue;
+    if (!options.allowedEdgeKinds.has(edge.kind)) continue;
+
+    const srcFileKey = nodeKeyToFileKey.get(edge.sourceKey);
+    const dstFileKey = nodeKeyToFileKey.get(edge.targetKey);
+    if (!srcFileKey || !dstFileKey || srcFileKey === dstFileKey) continue;
+
+    const srcBuilding = buildingByKey.get(srcFileKey);
+    const dstBuilding = buildingByKey.get(dstFileKey);
+    if (!srcBuilding || !dstBuilding) continue;
+
+    const srcCountryKey = fileKeyToCountryKey.get(srcFileKey)!;
+    const dstCountryKey = fileKeyToCountryKey.get(dstFileKey)!;
+    const srcCityId = fileKeyToCityId.get(srcFileKey)!;
+    const dstCityId = fileKeyToCityId.get(dstFileKey)!;
+
+    if (srcCountryKey !== dstCountryKey) {
+      const srcCountry = countryByKey.get(srcCountryKey)!;
+      const dstCountry = countryByKey.get(dstCountryKey)!;
+      const fKey = `${srcCountryKey}=>${dstCountryKey}::${edge.kind}`;
+      const existing = flightAcc.get(fKey);
+      if (existing) existing.weight += edge.weight;
+      else {
+        const start: [number, number, number] = [srcCountry.x, 9, srcCountry.z];
+        const end: [number, number, number] = [dstCountry.x, 9, dstCountry.z];
+        flightAcc.set(fKey, {
+          id: `flight:${fKey}`,
+          mode: 'airplane',
+          sourceId: srcCountryKey,
+          targetId: dstCountryKey,
+          sourceLabel: srcCountry.name,
+          targetLabel: dstCountry.name,
+          kind: edge.kind,
+          weight: edge.weight,
+          start,
+          end,
+          waypoints: [start, end],
+        });
+      }
+      cityById.get(srcCityId)!.externalConnections += 1;
+      cityById.get(dstCityId)!.externalConnections += 1;
+    } else if (srcCityId !== dstCityId) {
+      const srcCity = cityById.get(srcCityId)!;
+      const dstCity = cityById.get(dstCityId)!;
+      const countryRailMap = railAccByCountry.get(srcCountryKey) ?? new Map<string, TransportRoute>();
+      railAccByCountry.set(srcCountryKey, countryRailMap);
+      const rKey = `${srcCityId}=>${dstCityId}::${edge.kind}`;
+      const existing = countryRailMap.get(rKey);
+      if (existing) existing.weight += edge.weight;
+      else {
+        const start: [number, number, number] = [srcCity.worldX, 0.55, srcCity.worldZ];
+        const end: [number, number, number] = [dstCity.worldX, 0.55, dstCity.worldZ];
+        countryRailMap.set(rKey, {
+          id: `rail:${rKey}`,
+          mode: 'train',
+          sourceId: srcCityId,
+          targetId: dstCityId,
+          sourceLabel: srcCity.name,
+          targetLabel: dstCity.name,
+          kind: edge.kind,
+          weight: edge.weight,
+          start,
+          end,
+          waypoints: [start, end],
+        });
+      }
+    } else {
+      const city = cityById.get(srcCityId)!;
+      const cityBusMap = busAccByCity.get(srcCityId) ?? new Map<string, TransportRoute>();
+      busAccByCity.set(srcCityId, cityBusMap);
+      const bKey = `${srcFileKey}=>${dstFileKey}::${edge.kind}`;
+      const existing = cityBusMap.get(bKey);
+      if (existing) existing.weight += edge.weight;
+      else {
+        const roads = cityRoadLookup.get(srcCityId) ?? {};
+        const fromRoad = srcBuilding.entranceRoad ?? { x: 0, z: 0 };
+        const toRoad = dstBuilding.entranceRoad ?? { x: 0, z: 0 };
+        const tilePath = routeRoadPathBFS(roads, fromRoad, toRoad);
+        const waypoints: Array<[number, number, number]> = tilePath.map((t) => [
+          city.worldX + t.x * WORLD_TILE_SCALE,
+          0.48,
+          city.worldZ + t.z * WORLD_TILE_SCALE,
+        ]);
+        if (waypoints.length < 2) {
+          waypoints.push([dstBuilding.worldX, 0.48, dstBuilding.worldZ]);
+        }
+        cityBusMap.set(bKey, {
+          id: `bus:${bKey}`,
+          mode: 'bus',
+          sourceId: srcFileKey,
+          targetId: dstFileKey,
+          sourceLabel: srcBuilding.name,
+          targetLabel: dstBuilding.name,
+          kind: edge.kind,
+          weight: edge.weight,
+          start: waypoints[0]!,
+          end: waypoints[waypoints.length - 1]!,
+          waypoints,
+        });
+      }
+    }
+  }
+
+  for (const country of countries) {
+    const railMap = railAccByCountry.get(country.key);
+    country.railRoutes = railMap ? Array.from(railMap.values()).sort((a, b) => b.weight - a.weight) : [];
+    for (const city of country.cities) {
+      const busMap = busAccByCity.get(city.id);
+      city.busRoutes = busMap ? Array.from(busMap.values()).sort((a, b) => b.weight - a.weight) : [];
+    }
+  }
+
+  const latestGrowth =
+    persisted.growthLog.length > 0 ? persisted.growthLog[persisted.growthLog.length - 1]! : null;
+
+  return {
+    worldSeed: persisted.worldSeed,
+    generationCount: persisted.generationCount,
+    latestGrowth,
+    countries,
+    countryByKey,
+    cityById,
+    buildingByKey,
+    flightRoutes: Array.from(flightAcc.values()).sort((a, b) => b.weight - a.weight),
     auxiliaryHiddenCount,
   };
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { CodeGraph, KnowledgeItem, WikiPage } from '@devatlas/shared';
-import { buildCodeWorldModel } from '../src/features/code-world/world-model.js';
+import { buildCodeWorldModel, routeRoadPathBFS } from '../src/features/code-world/world-model.js';
 import { populateKnowledgeLibrary } from '../src/features/knowledge/knowledge-library-model.js';
 
 const sampleGraph: CodeGraph = {
@@ -288,5 +288,23 @@ describe('Phase 1.2 Code World & Knowledge Library models', () => {
     expect(floors[4]!.totalCount).toBe(2); // 5F 연구 및 기타
     const totalMapped = floors.reduce((sum, f) => sum + f.totalCount, 0);
     expect(totalMapped).toBe(items.length);
+  });
+
+  it('routes buses strictly along connected MiniPoly road tiles using BFS', () => {
+    const roads = {
+      '0,0': { x: 0, z: 0, role: 'arterial' as const },
+      '1,0': { x: 1, z: 0, role: 'arterial' as const },
+      '2,0': { x: 2, z: 0, role: 'arterial' as const },
+      '2,1': { x: 2, z: 1, role: 'collector' as const },
+      '2,2': { x: 2, z: 2, role: 'local' as const },
+    };
+    const path = routeRoadPathBFS(roads, { x: 0, z: 0 }, { x: 2, z: 2 });
+    expect(path).toEqual([
+      { x: 0, z: 0 },
+      { x: 1, z: 0 },
+      { x: 2, z: 0 },
+      { x: 2, z: 1 },
+      { x: 2, z: 2 },
+    ]);
   });
 });

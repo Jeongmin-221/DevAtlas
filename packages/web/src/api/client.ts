@@ -11,12 +11,14 @@ import type {
   EntityType,
   Job,
   KnowledgeItem,
+  PersistedCodeWorld,
   Project,
   SearchResult,
   TokenScope,
   UpdateKnowledgeInput,
   UpsertWikiPageInput,
   WikiPage,
+  WorldGrowthEvent,
 } from '@devatlas/shared';
 
 export interface AuthMeResponse {
@@ -144,6 +146,15 @@ export const api = {
       }),
     getGraph: (projectRef: string) =>
       request<{ graph: CodeGraph | null }>(`/api/v1/projects/${encodeURIComponent(projectRef)}/graph`),
+    getCodeWorld: (projectRef: string) =>
+      request<{ world: PersistedCodeWorld | null }>(
+        `/api/v1/projects/${encodeURIComponent(projectRef)}/code-world`,
+      ),
+    regenerateCodeWorld: (projectRef: string) =>
+      request<{ world: PersistedCodeWorld; growth: WorldGrowthEvent }>(
+        `/api/v1/projects/${encodeURIComponent(projectRef)}/code-world/regenerate`,
+        { method: 'POST', body: '{}' },
+      ),
     inspectNode: (projectRef: string, canonicalKey: string) =>
       request<NodeInspectionResponse>(
         `/api/v1/projects/${encodeURIComponent(projectRef)}/nodes/inspect?key=${encodeURIComponent(canonicalKey)}`,

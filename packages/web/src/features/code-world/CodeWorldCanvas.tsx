@@ -10,6 +10,7 @@ import {
   Play,
   Plus,
   Plane,
+  RefreshCw,
   TrainFront,
   Bus,
   X,
@@ -26,11 +27,12 @@ import {
   createLowPolyTrainMesh,
   LowPolyBatch,
 } from './lowpoly-models';
-import type {
-  CityLibrary,
-  CodeWorldLevel,
-  CodeWorldModel,
-  TransportRoute,
+import {
+  WORLD_TILE_SCALE,
+  type CityLibrary,
+  type CodeWorldLevel,
+  type CodeWorldModel,
+  type TransportRoute,
 } from './world-model';
 
 interface CodeWorldCanvasProps {
@@ -39,6 +41,8 @@ interface CodeWorldCanvasProps {
   onSelectNode: (key: string | null) => void;
   onOpenWikiPage: (slug: string) => void;
   onStartNewWiki: (canonicalKey: string) => void;
+  onRegenerateWorld?: () => void;
+  isRegenerating?: boolean;
 }
 
 interface ProjectedWorldLabel {
@@ -141,6 +145,8 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
   onSelectNode,
   onOpenWikiPage,
   onStartNewWiki,
+  onRegenerateWorld,
+  isRegenerating = false,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
 
@@ -547,30 +553,63 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
     }
 
     for (const country of world.countries) {
-      // 국가 대륙 섬 (모래 해안 + 넓은 초원 대륙)
-      const shore = new THREE.Mesh(
-        new THREE.CylinderGeometry(country.radius * 1.03, country.radius * 1.09, 0.55, 14),
-        new THREE.MeshStandardMaterial({ color: '#d9d7b1', roughness: 0.9, flatShading: true }),
-      );
-      shore.position.set(country.x, -0.22, country.z);
-      shore.receiveShadow = true;
-      worldGroup.add(shore);
+      // 자연스러운 다엽 대륙 지형 (단순 원형 섬 대신 주 대륙 + 보조 반도/언덕 로브)
+      const seedVal = country.seed ?? Math.abs(Math.round(country.x * 13 + country.z * 7));
+      const lobes: Array<{ dx: number; dz: number; r: number }> = [
+        { dx: 0, dz: 0, r: country.radius },
+        {
+          dx: Math.cos(seedVal) * country.radius * 0.36,
+          dz: Math.sin(seedVal) * country.radius * 0.36,
+          r: country.radius * 0.68,
+        },
+        {
+          dx: Math.cos(seedVal + 2.2) * country.radius * 0.38,
+          dz: Math.sin(seedVal + 2.2) * country.radius * 0.38,
+          r: country.radius * 0.62,
+        },
+      ];
 
-      const land = new THREE.Mesh(
-        new THREE.CylinderGeometry(country.radius, country.radius * 1.02, 0.45, 14),
-        new THREE.MeshStandardMaterial({ color: country.groundColor, roughness: 0.88, flatShading: true }),
-      );
-      land.position.set(country.x, 0.08, country.z);
-      land.receiveShadow = true;
-      land.userData = { pickType: 'country', countryKey: country.key };
-      worldGroup.add(land);
-      pickables.push(land);
+      lobes.forEach((lobe, lIdx) => {
+        const shore = new THREE.Mesh(
+          new THREE.CylinderGeometry(lobe.r * 1.03, lobe.r * 1.1, 0.55, 9),
+          new THREE.MeshStandardMaterial({ color: '#d9d7b1', roughness: 0.9, flatShading: true }),
+        );
+        shore.position.set(country.x + lobe.dx, -0.22, country.z + lobe.dz);
+        shore.rotation.y = seedVal * 0.3 + lIdx;
+        shore.receiveShadow = true;
+        worldGroup.add(shore);
 
-      // 대륙 외곽 로우폴리 언덕 & 숲 (MiniPoly 자연 풍경)
-      const treeRing = Math.min(18, Math.max(8, Math.floor(country.radius * 0.35)));
+        const land = new THREE.Mesh(
+          new THREE.CylinderGeometry(lobe.r, lobe.r * 1.03, 0.45, 9),
+          new THREE.MeshStandardMaterial({ color: country.groundColor, roughness: 0.88, flatShading: true }),
+        );
+        land.position.set(country.x + lobe.dx, 0.08, country.z + lobe.dz);
+        land.rotation.y = seedVal * 0.3 + lIdx;
+        land.receiveShadow = true;
+        land.userData = { pickType: 'country', countryKey: country.key };
+        worldGroup.add(land);
+        pickables.push(land);
+      });
+
+      // MiniPoly 외곽 완만한 언덕 + 침엽수 숲
+      for (let hIdx = 0; hIdx < 4; hIdx += 1) {
+        const ha = seedVal * 0.2 + (hIdx / 4) * Math.PI * 2;
+        const hr = country.radius * 0.86;
+        batch.addLeaf(
+          country.x + Math.cos(ha) * hr,
+          0.35,
+          country.z + Math.sin(ha) * hr,
+          6.5,
+          2.6,
+          5.8,
+          '#89ad7a',
+        );
+      }
+
+      const treeRing = Math.min(20, Math.max(8, Math.floor(country.radius * 0.34)));
       for (let t = 0; t < treeRing; t += 1) {
         const a = (t / treeRing) * Math.PI * 2 + country.x * 0.03;
-        const r = country.radius * 0.88;
+        const r = country.radius * 0.9;
         addLowPolyTree(batch, country.x + Math.cos(a) * r, 0.3, country.z + Math.sin(a) * r, 1.35, t);
       }
 
@@ -584,72 +623,88 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
         highlighted: selectedNodeKey === country.key,
       });
 
-      // 국가 내부의 모든 도시를 실제 좌표에 연속 렌더링 (외딴섬 없음!)
+      // 국가 내부의 모든 도시를 실제 좌표에 연속 렌더링
       for (const city of country.cities) {
-        const { roadXs, roadZs, halfW, halfD } = city.streetGrid;
         const isCurrentCity = activeCityId === city.id;
 
-        // 도시 보도(Sidewalk) 기반 블록
-        const sidewalk = new THREE.Mesh(
-          new THREE.BoxGeometry(halfW * 2, 0.22, halfD * 2),
-          new THREE.MeshStandardMaterial({ color: '#ddd6c6', roughness: 0.92, flatShading: true }),
-        );
-        sidewalk.position.set(city.worldX, 0.32, city.worldZ);
-        sidewalk.receiveShadow = true;
-        sidewalk.userData = { pickType: 'city', cityId: city.id, countryKey: country.key };
-        worldGroup.add(sidewalk);
-        pickables.push(sidewalk);
+        if (city.roadTiles && city.roadTiles.length > 0) {
+          // --- MiniPoly 실제 유기적 도로망 타일(arterial / collector / local) + 장식 타일 렌더링 ---
+          const roadSet = new Set(city.roadTiles.map((rt) => `${rt.x},${rt.z}`));
 
-        // MiniPoly 스타일 직교 아스팔트 도로망 (남북 + 동서 도로 + 중앙 차선)
-        for (const rx of roadXs) {
-          batch.addBox(city.worldX + rx, 0.44, city.worldZ, 1.55, 0.05, halfD * 2, '#525a63');
-          const dashCount = Math.max(2, Math.floor((halfD * 2) / 2.4));
-          for (let di = 0; di < dashCount; di += 1) {
-            const dz = -halfD + 1.2 + di * 2.4;
-            batch.addBox(city.worldX + rx, 0.47, city.worldZ + dz, 0.1, 0.02, 0.9, '#e8e4d5');
-          }
-        }
-        for (const rz of roadZs) {
-          batch.addBox(city.worldX, 0.445, city.worldZ + rz, halfW * 2, 0.05, 1.55, '#525a63');
-          const dashCount = Math.max(2, Math.floor((halfW * 2) / 2.4));
-          for (let di = 0; di < dashCount; di += 1) {
-            const dx = -halfW + 1.2 + di * 2.4;
-            batch.addBox(city.worldX + dx, 0.475, city.worldZ + rz, 0.9, 0.02, 0.1, '#e8e4d5');
-          }
-        }
+          // 도시 클릭 진입용 투명 영역 패드
+          const cityHit = new THREE.Mesh(
+            new THREE.CylinderGeometry(city.radius * 0.92, city.radius * 0.95, 0.18, 10),
+            new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false }),
+          );
+          cityHit.position.set(city.worldX, 0.33, city.worldZ);
+          cityHit.userData = { pickType: 'city', cityId: city.id, countryKey: country.key };
+          worldGroup.add(cityHit);
+          pickables.push(cityHit);
 
-        // 도시 내 공원 배치 (비어있는 블록 슬롯에 MiniPoly 공원 조성)
-        const occupiedSlots = new Set<string>([
-          `${Math.round(city.library.x)},${Math.round(city.library.z)}`,
-          ...city.buildings.map((b) => `${Math.round(b.x)},${Math.round(b.z)}`),
-        ]);
-        const step = city.streetGrid.blockStep;
-        let parkIdx = 0;
-        for (let ri = 0; ri < roadZs.length - 1; ri += 1) {
-          for (let ci = 0; ci < roadXs.length - 1; ci += 1) {
-            const sx = (roadXs[ci]! + roadXs[ci + 1]!) / 2;
-            const sz = (roadZs[ri]! + roadZs[ri + 1]!) / 2;
-            const key = `${Math.round(sx)},${Math.round(sz)}`;
-            if (!occupiedSlots.has(key)) {
-              addMiniPolyPark(batch, city.worldX + sx, 0.43, city.worldZ + sz, parkIdx++);
+          for (const rt of city.roadTiles) {
+            const rx = city.worldX + rt.x * WORLD_TILE_SCALE;
+            const rz = city.worldZ + rt.z * WORLD_TILE_SCALE;
+            const hasE = roadSet.has(`${rt.x + 1},${rt.z}`);
+            const hasW = roadSet.has(`${rt.x - 1},${rt.z}`);
+            const hasN = roadSet.has(`${rt.x},${rt.z - 1}`);
+            const hasS = roadSet.has(`${rt.x},${rt.z + 1}`);
+
+            // 보도 기단
+            batch.addBox(rx, 0.34, rz, WORLD_TILE_SCALE + 0.18, 0.14, WORLD_TILE_SCALE + 0.18, '#dcd5c5');
+
+            // 역할별 도로 폭 & 색상 (arterial 간선 > collector 집산 > local 국지)
+            const roadW = rt.role === 'arterial' ? 2.15 : rt.role === 'collector' ? 1.65 : 1.25;
+            const roadColor = rt.role === 'arterial' ? '#49525c' : rt.role === 'collector' ? '#58626d' : '#66707a';
+
+            // 교차점 코어
+            batch.addBox(rx, 0.43, rz, roadW, 0.06, roadW, roadColor);
+            // 인접 도로 방향 암 연결
+            if (hasE) batch.addBox(rx + WORLD_TILE_SCALE * 0.25, 0.43, rz, WORLD_TILE_SCALE * 0.52, 0.06, roadW, roadColor);
+            if (hasW) batch.addBox(rx - WORLD_TILE_SCALE * 0.25, 0.43, rz, WORLD_TILE_SCALE * 0.52, 0.06, roadW, roadColor);
+            if (hasS) batch.addBox(rx, 0.43, rz + WORLD_TILE_SCALE * 0.25, roadW, 0.06, WORLD_TILE_SCALE * 0.52, roadColor);
+            if (hasN) batch.addBox(rx, 0.43, rz - WORLD_TILE_SCALE * 0.25, roadW, 0.06, WORLD_TILE_SCALE * 0.52, roadColor);
+
+            // 간선/집산도로 중앙선 포인트
+            if (rt.role !== 'local') {
+              if (hasE || hasW) batch.addBox(rx, 0.47, rz, 0.85, 0.02, 0.1, '#ebe6d8');
+              if (hasN || hasS) batch.addBox(rx, 0.47, rz, 0.1, 0.02, 0.85, '#ebe6d8');
             }
           }
-        }
-        // 빈 슬롯이 없어도 도시 입구 쪽에 미니 공원 1개 배치
-        if (parkIdx === 0) {
-          addMiniPolyPark(batch, city.worldX + halfW + 2.6, 0.25, city.worldZ, 7);
-        }
 
-        // 도시 외곽 아기자기한 주거 구역 (장식용 소형 주택 + 가로수, 코드 건물과 명확히 구분)
-        const cottageRingOffset = 2.6;
-        const cottageCountX = Math.max(2, Math.min(5, Math.floor((halfW * 2) / step)));
-        for (let ci = 0; ci < cottageCountX; ci += 1) {
-          const cx = city.worldX - halfW + 2.2 + ci * (step * 0.85);
-          addAmbientCottage(batch, cx, 0.28, city.worldZ - halfD - cottageRingOffset, ci + 1);
-          addAmbientCottage(batch, cx + 1.2, 0.28, city.worldZ + halfD + cottageRingOffset, ci + 5);
+          // MiniPoly zoneAndLandscape 장식(공원, 광장, 숲, 정원, 소형 주거 주택)
+          for (const dec of city.decorations ?? []) {
+            const dx = city.worldX + dec.x * WORLD_TILE_SCALE;
+            const dz = city.worldZ + dec.z * WORLD_TILE_SCALE;
+            const dSeed = Math.abs(dec.x * 31 + dec.z * 17);
+            if (dec.kind === 'park') {
+              addMiniPolyPark(batch, dx, 0.34, dz, dSeed);
+            } else if (dec.kind === 'plaza') {
+              batch.addBox(dx, 0.36, dz, WORLD_TILE_SCALE * 0.86, 0.12, WORLD_TILE_SCALE * 0.86, '#e5dcc8');
+              batch.addCylinder(dx, 0.46, dz, 0.65, 0.14, 0.65, '#69b9c4');
+            } else if (dec.kind === 'cottage') {
+              addAmbientCottage(batch, dx, 0.34, dz, dSeed);
+            } else if (dec.kind === 'trees') {
+              addLowPolyTree(batch, dx - 0.5, 0.32, dz - 0.4, 0.85, dSeed);
+              addLowPolyTree(batch, dx + 0.6, 0.32, dz + 0.5, 0.72, dSeed + 1);
+            } else {
+              batch.addBox(dx, 0.35, dz, WORLD_TILE_SCALE * 0.8, 0.08, WORLD_TILE_SCALE * 0.8, '#9ec488');
+            }
+          }
+        } else {
+          // 폴백: 기존 직교 블록 렌더링
+          const { roadXs, roadZs, halfW, halfD } = city.streetGrid;
+          const sidewalk = new THREE.Mesh(
+            new THREE.BoxGeometry(halfW * 2, 0.22, halfD * 2),
+            new THREE.MeshStandardMaterial({ color: '#ddd6c6', roughness: 0.92, flatShading: true }),
+          );
+          sidewalk.position.set(city.worldX, 0.32, city.worldZ);
+          sidewalk.receiveShadow = true;
+          sidewalk.userData = { pickType: 'city', cityId: city.id, countryKey: country.key };
+          worldGroup.add(sidewalk);
+          pickables.push(sidewalk);
+          for (const rx of roadXs) batch.addBox(city.worldX + rx, 0.44, city.worldZ, 1.55, 0.05, halfD * 2, '#525a63');
+          for (const rz of roadZs) batch.addBox(city.worldX, 0.445, city.worldZ + rz, halfW * 2, 0.05, 1.55, '#525a63');
         }
-        addAmbientCottage(batch, city.worldX - halfW - cottageRingOffset, 0.28, city.worldZ - 1.8, 9);
-        addAmbientCottage(batch, city.worldX - halfW - cottageRingOffset, 0.28, city.worldZ + 1.8, 11);
 
         // 도시 내 LLM 위키 도서관 (중앙 광장)
         addCityWikiLibrary(batch, {
@@ -708,6 +763,8 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
             wallColor: b.wallColor,
             roofColor: b.roofColor,
             variant: b.styleVariant,
+            level: b.level,
+            zone: b.zone,
           });
 
           if (isSel || isConn) {
@@ -1018,6 +1075,27 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
           {animateTraffic ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
           교통 {animateTraffic ? '이동 중' : '정지'}
         </button>
+
+        {onRegenerateWorld && (
+          <button
+            type="button"
+            disabled={isRegenerating}
+            onClick={() => {
+              if (
+                window.confirm(
+                  '현재 보존된 도시 배치를 새 시드로 완전히 재생성할까요? (일반 재분석에서는 기존 도시가 유지·성장합니다)',
+                )
+              ) {
+                onRegenerateWorld();
+              }
+            }}
+            className="inline-flex items-center gap-1 rounded-md bg-amber-100 px-2 py-1 font-medium text-amber-900 hover:bg-amber-200 disabled:opacity-50 cursor-pointer"
+            title="명시적 전체 세계 재생성"
+          >
+            <RefreshCw className={`h-3 w-3 ${isRegenerating ? 'animate-spin' : ''}`} />
+            세계 재생성
+          </button>
+        )}
       </div>
 
       {/* 국가 보기에서 타 국가 연결 항공편 빠른 이동 바 */}

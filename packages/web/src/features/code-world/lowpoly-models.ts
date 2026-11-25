@@ -129,7 +129,7 @@ export function addLowPolyTree(batch: LowPolyBatch, x: number, y: number, z: num
   }
 }
 
-/** MiniPoly 스타일 소스코드 건물 (잔디 대지 + 파스텔 본체 + 창문 밴드 + 박공/테라스 지붕) */
+/** MiniPoly 스타일 소스코드 건물 (레벨 1~3 및 구역별 건축 변형 반영: 저층 주택/상가 -> 중층 아파트/오피스 -> 도심 스텝 타워) */
 export function addCodeBuilding(
   batch: LowPolyBatch,
   params: {
@@ -142,34 +142,40 @@ export function addCodeBuilding(
     wallColor: string;
     roofColor: string;
     variant: number;
+    level?: 1 | 2 | 3;
+    zone?: 'downtown' | 'commercial' | 'residential' | 'industrial';
   },
 ): void {
-  const { x, y, z, width: w, depth: d, height: h, wallColor, roofColor, variant } = params;
+  const { x, y, z, width: w, depth: d, height: h, wallColor, roofColor, variant, level = 1, zone = 'commercial' } = params;
 
-  // 잔디/보도 대지
-  batch.addBox(x, y + 0.05, z, w + 0.5, 0.1, d + 0.5, '#a7c48c');
+  // 잔디/보도 대지 (주거는 잔디, 도심/상업은 석재 포디움)
+  batch.addBox(x, y + 0.05, z, w + 0.55, 0.1, d + 0.55, zone === 'residential' ? '#a7c48c' : '#d8d2c3');
 
-  // 건물 본체
-  const stepped = h > 2.6 && variant % 2 === 1;
-  const mainH = stepped ? h * 0.72 : h;
+  // 건물 본체 (레벨 3 또는 스텝 변형은 포디움 + 상부 타워)
+  const stepped = level === 3 || (level === 2 && variant % 2 === 1);
+  const mainH = stepped ? h * 0.66 : h;
   batch.addBox(x, y + 0.1 + mainH / 2, z, w, mainH, d, wallColor);
 
   if (stepped) {
     const topH = h - mainH;
-    batch.addBox(x, y + 0.1 + mainH + topH / 2, z, w * 0.68, topH, d * 0.68, wallColor);
+    const topScale = level === 3 ? 0.66 : 0.74;
+    batch.addBox(x, y + 0.1 + mainH + topH / 2, z, w * topScale, topH, d * topScale, zone === 'downtown' ? '#d9e4ea' : wallColor);
+    // 옥상 테라스 녹지
+    batch.addLeaf(x + w * 0.28, y + 0.1 + mainH + 0.18, z + d * 0.25, 0.26, 0.22, 0.26, '#76a782');
   }
 
-  // MiniPoly 유리 창문 밴드
-  const rows = Math.min(5, Math.max(1, Math.floor(mainH / 0.72)));
+  // MiniPoly 유리 창문 밴드 (레벨에 비례한 층수)
+  const rows = Math.min(7, Math.max(1, level === 1 ? 1 : level === 2 ? Math.max(2, Math.floor(mainH / 0.75)) : Math.max(3, Math.floor(mainH / 0.7))));
+  const glassColor = zone === 'downtown' ? '#9bc5d4' : '#b7d3df';
   for (let r = 0; r < rows; r += 1) {
     const wy = y + 0.1 + ((r + 0.55) * mainH) / rows;
-    batch.addBox(x, wy, z + d / 2 + 0.02, w * 0.78, 0.14, 0.03, '#b7d3df');
-    batch.addBox(x, wy, z - d / 2 - 0.02, w * 0.78, 0.14, 0.03, '#a9c8cf');
-    batch.addBox(x + w / 2 + 0.02, wy, z, 0.03, 0.14, d * 0.78, '#c5dde4');
+    batch.addBox(x, wy, z + d / 2 + 0.02, w * 0.78, 0.15, 0.03, glassColor);
+    batch.addBox(x, wy, z - d / 2 - 0.02, w * 0.78, 0.15, 0.03, '#a9c8cf');
+    batch.addBox(x + w / 2 + 0.02, wy, z, 0.03, 0.15, d * 0.78, '#c5dde4');
   }
 
-  // 지붕 (박공 지붕 / 코니스 평지붕)
-  if (variant % 3 === 0 && !stepped) {
+  // 지붕 (레벨 1 주거/상가는 박공지붕, 레벨 2~3은 코니스 평지붕 또는 첨탑 포인트)
+  if ((level === 1 || variant % 3 === 0) && !stepped && zone !== 'industrial') {
     for (const side of [-1, 1]) {
       batch.addBox(
         x + side * w * 0.24,
@@ -183,13 +189,16 @@ export function addCodeBuilding(
       );
     }
   } else {
-    const roofW = stepped ? w * 0.74 : w + 0.12;
-    const roofD = stepped ? d * 0.74 : d + 0.12;
+    const roofW = stepped ? w * (level === 3 ? 0.72 : 0.78) : w + 0.12;
+    const roofD = stepped ? d * (level === 3 ? 0.72 : 0.78) : d + 0.12;
     batch.addBox(x, y + 0.1 + h + 0.08, z, roofW, 0.16, roofD, roofColor);
+    if (level === 3) {
+      batch.addBox(x, y + 0.1 + h + 0.3, z, roofW * 0.42, 0.28, roofD * 0.42, '#ece3cf');
+    }
   }
 
   // 출입구
-  batch.addBox(x, y + 0.3, z + d / 2 + 0.025, Math.min(0.32, w * 0.24), 0.4, 0.04, '#8d7f69');
+  batch.addBox(x, y + 0.3, z + d / 2 + 0.025, Math.min(0.36, w * 0.26), 0.44, 0.04, '#8d7f69');
 }
 
 /** MiniPoly 스타일 도시 공원 블록 (잔디 + 산책로 + 연못/분수 + 벤치 + 나무) */
