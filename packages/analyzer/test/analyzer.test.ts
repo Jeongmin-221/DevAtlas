@@ -33,6 +33,11 @@ describe('@devatlas/analyzer static analysis', () => {
     const root = createFixture({
       '.gitignore': 'ignored_dir/\n*.tmp\n',
       'ignored_dir/skip.ts': 'export const skip = 1;',
+      '.claude/settings.json': '{"mode":"auto"}',
+      '.agents/skills/helper/SKILL.md': '# skill',
+      'docs/architecture.md': '# docs',
+      'AGENTS.md': '# agent instructions',
+      'CLAUDE.md': '# claude instructions',
       'src/core/base.ts': [
         'export interface Runnable { run(): void; }',
         'export class BaseEngine {',
@@ -56,8 +61,13 @@ describe('@devatlas/analyzer static analysis', () => {
 
     const result = await analyzeCodebase(root);
 
-    // .gitignore 준수 확인
+    // .gitignore 및 개발 문서는 기본 코드 그래프에서 제외되되, 문서는 별도 수집되어야 함
     expect(result.nodes.some((n) => n.filePath?.includes('ignored_dir'))).toBe(false);
+    expect(result.nodes.some((n) => n.filePath === 'docs/architecture.md')).toBe(false);
+    expect(result.nodes.some((n) => n.filePath === 'AGENTS.md' || n.filePath === 'CLAUDE.md')).toBe(false);
+    expect(result.documents.some((d) => d.sourcePath === 'docs/architecture.md')).toBe(true);
+    expect(result.documents.some((d) => d.sourcePath === 'AGENTS.md' && d.docCategory === 'dev_rules')).toBe(true);
+    expect(result.documents.some((d) => d.sourcePath === 'CLAUDE.md' && d.docCategory === 'dev_rules')).toBe(true);
 
     // POSIX 경로 정규화 확인
     for (const node of result.nodes) {
@@ -185,5 +195,58 @@ describe('@devatlas/analyzer static analysis', () => {
         ),
       ).toBe(true);
     }
+  });
+
+  it('classifies executable code, auxiliary code, development docs, resources, sensitive files, and docs code examples', async () => {
+    const root = createFixture({
+      'src/app/main.ts': 'export function startApp() { return true; }',
+      'src/app/main.test.ts': 'export const testCase = 1;',
+      'scripts/deploy.ts': 'export const deploy = () => {};',
+      'package.json': '{"name":"sample"}',
+      '.env': 'SECRET_TOKEN=super-secret',
+      'assets/hero.png': 'fake-png-bytes',
+      'assets/tower.glb': 'fake-glb-bytes',
+      'README.md': '# Sample Project\n프로젝트 개요 설명입니다.',
+      'docs/prd-v1.md': '# Phase 1 기획 및 요구사항\n핵심 기능 명세입니다.',
+      'docs/system-architecture.md': '# 시스템 아키텍처 설계\n모듈 구조입니다.',
+      'docs/adr/001-sqlite.md': '# ADR-001 SQLite 채택\n기술적 의사결정 기록입니다.',
+      'docs/qa-checklist.md': '# QA 테스트 결과\n검증 기록입니다.',
+      'docs/work-report-2026.md': '# 작업 결과 보고서\n완료 요약입니다.',
+      'docs/misc-memo.md': '# 잡담\n분류 불확실 메모입니다.',
+      'docs/examples/demo.ts': 'export function runDemoExample() { return 123; }',
+    });
+
+    const result = await analyzeCodebase(root);
+    const nodeByKey = new Map(result.nodes.map((n) => [n.canonicalKey, n]));
+    const docByPath = new Map(result.documents.map((d) => [d.sourcePath, d]));
+
+    // 실행 코드
+    expect(nodeByKey.get('file:src/app/main.ts')?.metadata?.fileClass).toBe('executable_code');
+    // docs 내부의 실행 가능한 예제 코드는 폴더명만으로 문서 취급하지 않고 실행 코드로 분류
+    expect(nodeByKey.get('file:docs/examples/demo.ts')?.metadata?.fileClass).toBe('executable_code');
+    expect(docByPath.has('docs/examples/demo.ts')).toBe(false);
+
+    // 보조 코드 및 설정
+    expect(nodeByKey.get('file:src/app/main.test.ts')?.metadata?.fileClass).toBe('auxiliary_code');
+    expect(nodeByKey.get('file:scripts/deploy.ts')?.metadata?.fileClass).toBe('auxiliary_code');
+    expect(nodeByKey.get('file:package.json')?.metadata?.fileClass).toBe('auxiliary_code');
+
+    // 민감 파일 및 리소스는 그래프·문서 양쪽 모두 제외
+    expect(nodeByKey.has('file:.env')).toBe(false);
+    expect(docByPath.has('.env')).toBe(false);
+    expect(nodeByKey.has('file:assets/hero.png')).toBe(false);
+    expect(nodeByKey.has('file:assets/tower.glb')).toBe(false);
+    expect(result.stats.classification.resourcesSkipped).toBeGreaterThanOrEqual(2);
+
+    // 개발 문서는 코드 그래프에서 제외되고 8개 분류로 자동 수집
+    expect(nodeByKey.has('file:README.md')).toBe(false);
+    expect(nodeByKey.has('file:docs/prd-v1.md')).toBe(false);
+    expect(docByPath.get('README.md')?.docCategory).toBe('project_overview');
+    expect(docByPath.get('docs/prd-v1.md')?.docCategory).toBe('planning_requirements');
+    expect(docByPath.get('docs/system-architecture.md')?.docCategory).toBe('technical_design');
+    expect(docByPath.get('docs/adr/001-sqlite.md')?.docCategory).toBe('technical_decision');
+    expect(docByPath.get('docs/qa-checklist.md')?.docCategory).toBe('qa_test_record');
+    expect(docByPath.get('docs/work-report-2026.md')?.docCategory).toBe('work_report');
+    expect(docByPath.get('docs/misc-memo.md')?.docCategory).toBe('other_doc');
   });
 });

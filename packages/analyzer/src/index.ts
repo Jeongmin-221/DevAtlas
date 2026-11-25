@@ -3,7 +3,7 @@ import { makeDirKey } from '@devatlas/shared';
 import { FallbackFileAnalyzer } from './languages/fallback-analyzer.js';
 import { PythonAnalyzer } from './languages/python-analyzer.js';
 import { TypeScriptAnalyzer } from './languages/typescript-analyzer.js';
-import { scanProjectFiles } from './scanner.js';
+import { scanProjectWorkspace } from './scanner.js';
 import type {
   AnalyzedEdge,
   AnalyzedNode,
@@ -16,6 +16,7 @@ import type {
 
 export * from './types.js';
 export * from './categorizer.js';
+export * from './classifier.js';
 export * from './scanner.js';
 
 export function createDefaultAnalyzers(): LanguageAnalyzer[] {
@@ -27,9 +28,10 @@ export async function analyzeCodebase(
   options?: AnalyzeOptions,
 ): Promise<AnalyzerResult> {
   const report = options?.onProgress ?? (() => {});
-  report(10, '프로젝트 파일 스캔 중...');
+  report(10, '프로젝트 파일 스캔 및 코드/문서 분류 중...');
 
-  const allFiles = scanProjectFiles(rootPath, options?.maxFileSizeBytes);
+  const scanResult = scanProjectWorkspace(rootPath, options?.maxFileSizeBytes);
+  const allFiles = scanResult.codeFiles;
   const fileByPath = new Map<string, ScannedFile>(allFiles.map((f) => [f.relativePath, f]));
 
   const context: AnalyzerContext = {
@@ -43,7 +45,13 @@ export async function analyzeCodebase(
   const warnings: string[] = [];
 
   // 1. 카테고리 및 디렉터리 계층 노드 생성
+  const categoryStats = new Map<string, { executable: number; auxiliary: number }>();
   for (const file of allFiles) {
+    const cs = categoryStats.get(file.categoryKey) ?? { executable: 0, auxiliary: 0 };
+    if (file.fileClass === 'auxiliary_code') cs.auxiliary += 1;
+    else cs.executable += 1;
+    categoryStats.set(file.categoryKey, cs);
+
     if (!nodeMap.has(file.categoryKey)) {
       nodeMap.set(file.categoryKey, {
         canonicalKey: file.categoryKey,
@@ -58,6 +66,7 @@ export async function analyzeCodebase(
         signature: null,
         exported: false,
         contentHash: null,
+        metadata: {},
       });
     }
 
@@ -116,11 +125,22 @@ export async function analyzeCodebase(
     try {
       const res = await analyzer.analyze(bucket, context);
       for (const n of res.nodes) {
-        nodeMap.set(n.canonicalKey, n);
-        if (n.kind === 'file' && n.parentKey) {
+        const scanned = n.filePath ? fileByPath.get(n.filePath) : undefined;
+        const enrichedNode: AnalyzedNode = scanned
+          ? {
+              ...n,
+              metadata: {
+                ...(n.metadata ?? {}),
+                fileClass: scanned.fileClass,
+                isAuxiliary: scanned.fileClass === 'auxiliary_code',
+              },
+            }
+          : n;
+        nodeMap.set(enrichedNode.canonicalKey, enrichedNode);
+        if (enrichedNode.kind === 'file' && enrichedNode.parentKey) {
           rawEdges.push({
-            sourceKey: n.parentKey,
-            targetKey: n.canonicalKey,
+            sourceKey: enrichedNode.parentKey,
+            targetKey: enrichedNode.canonicalKey,
             kind: 'contains',
             resolution: 'exact',
           });
@@ -153,12 +173,30 @@ export async function analyzeCodebase(
     }
   }
 
+  for (const [catKey, cs] of categoryStats.entries()) {
+    const catNode = nodeMap.get(catKey);
+    if (catNode) {
+      catNode.metadata = {
+        ...(catNode.metadata ?? {}),
+        executableFileCount: cs.executable,
+        auxiliaryFileCount: cs.auxiliary,
+        hasExecutableCode: cs.executable > 0,
+        hasAuxiliaryCode: cs.auxiliary > 0,
+        isAuxiliaryOnly: cs.executable === 0 && cs.auxiliary > 0,
+      };
+    }
+  }
+
   const nodes = Array.from(nodeMap.values());
   const edges = Array.from(edgeMap.values());
 
   const languages: Record<string, number> = {};
+  let executableCodeCount = 0;
+  let auxiliaryCodeCount = 0;
   for (const f of allFiles) {
     languages[f.language] = (languages[f.language] ?? 0) + 1;
+    if (f.fileClass === 'auxiliary_code') auxiliaryCodeCount += 1;
+    else executableCodeCount += 1;
   }
 
   const stats = {
@@ -168,6 +206,12 @@ export async function analyzeCodebase(
     imports: edges.filter((e) => e.kind === 'imports').length,
     calls: edges.filter((e) => e.kind === 'calls').length,
     warnings,
+    classification: {
+      executableCode: executableCodeCount,
+      auxiliaryCode: auxiliaryCodeCount,
+      developmentDocs: scanResult.documents.length,
+      resourcesSkipped: scanResult.resourcesSkipped,
+    },
   };
 
   report(98, '정적 분석 완료');
@@ -175,6 +219,7 @@ export async function analyzeCodebase(
     fileCount: allFiles.length,
     nodes,
     edges,
+    documents: scanResult.documents,
     stats,
   };
 }

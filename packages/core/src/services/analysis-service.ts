@@ -2,12 +2,14 @@ import { analyzeCodebase } from '@devatlas/analyzer';
 import type { AnalysisSnapshot, Job } from '@devatlas/shared';
 import type { CodeGraphService } from './code-graph-service.js';
 import type { JobRunner } from './job-runner.js';
+import type { DocumentSyncSummary, KnowledgeService } from './knowledge-service.js';
 import type { ProjectService } from './project-service.js';
 import type { WikiService } from './wiki-service.js';
 
 export interface RunAnalysisResult {
   snapshot: AnalysisSnapshot;
   wikiSync: { updatedPages: number; staleBlocksCount: number };
+  docSync: DocumentSyncSummary;
 }
 
 export class AnalysisService {
@@ -16,6 +18,7 @@ export class AnalysisService {
   constructor(
     private readonly projects: ProjectService,
     private readonly codeGraph: CodeGraphService,
+    private readonly knowledge: KnowledgeService,
     private readonly wiki: WikiService,
     private readonly jobs: JobRunner,
   ) {
@@ -27,6 +30,7 @@ export class AnalysisService {
         nodeCount: res.snapshot.nodeCount,
         edgeCount: res.snapshot.edgeCount,
         wikiSync: res.wikiSync,
+        docSync: res.docSync,
       };
     });
   }
@@ -74,6 +78,13 @@ export class AnalysisService {
         updatedPages: 0,
         staleBlocksCount: 0,
       },
+      docSync: (job.result?.docSync as DocumentSyncSummary) ?? {
+        totalScanned: 0,
+        createdCount: 0,
+        updatedCount: 0,
+        unchangedCount: 0,
+        missingCount: 0,
+      },
     };
   }
 
@@ -105,10 +116,13 @@ export class AnalysisService {
         stats: result.stats,
       });
 
-      reportProgress(95, 'LLM 위키 Fact 블록 동기화 및 변경 감지 중...');
+      reportProgress(92, `개발 문서 자동 수집·동기화 중 (${result.documents.length}건)...`);
+      const docSync = this.knowledge.syncCollectedDocuments(project.id, result.documents);
+
+      reportProgress(96, 'LLM 위키 Fact 블록 동기화 및 변경 감지 중...');
       const wikiSync = this.wiki.syncFactsFromSnapshot(project.id, completed.id);
 
-      return { snapshot: completed, wikiSync };
+      return { snapshot: completed, wikiSync, docSync };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       this.codeGraph.failSnapshot(runningSnapshot.id, msg);

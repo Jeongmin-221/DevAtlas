@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import {
   CreateKnowledgeInputSchema,
+  DocumentCategorySchema,
   KnowledgeStatusSchema,
   KnowledgeTypeSchema,
   UpdateKnowledgeInputSchema,
@@ -18,7 +19,16 @@ const AttachArtifactBodySchema = z.object({
 export function registerKnowledgeRoutes(app: FastifyInstance, core: CoreContext): void {
   app.get<{
     Params: { projectId: string };
-    Querystring: { type?: string; status?: string; tag?: string; q?: string; limit?: string };
+    Querystring: {
+      type?: string;
+      status?: string;
+      docCategory?: string;
+      autoCollected?: string;
+      sourceExists?: string;
+      tag?: string;
+      q?: string;
+      limit?: string;
+    };
   }>(
     '/api/v1/projects/:projectId/knowledge',
     { preHandler: requireScope(core, 'read') },
@@ -28,11 +38,29 @@ export function registerKnowledgeRoutes(app: FastifyInstance, core: CoreContext)
 
       const type = req.query.type ? KnowledgeTypeSchema.safeParse(req.query.type) : null;
       const status = req.query.status ? KnowledgeStatusSchema.safeParse(req.query.status) : null;
+      const docCategory = req.query.docCategory
+        ? DocumentCategorySchema.safeParse(req.query.docCategory)
+        : null;
       const limit = req.query.limit ? Number.parseInt(req.query.limit, 10) : undefined;
+      const isAutoCollected =
+        req.query.autoCollected === 'true'
+          ? true
+          : req.query.autoCollected === 'false'
+            ? false
+            : undefined;
+      const sourceExists =
+        req.query.sourceExists === 'true'
+          ? true
+          : req.query.sourceExists === 'false'
+            ? false
+            : undefined;
 
       const items = core.knowledge.list(project.id, {
         type: type?.success ? type.data : undefined,
         status: status?.success ? status.data : undefined,
+        docCategory: docCategory?.success ? docCategory.data : undefined,
+        isAutoCollected,
+        sourceExists,
         tag: req.query.tag?.trim() || undefined,
         query: req.query.q?.trim() || undefined,
         limit: limit && Number.isFinite(limit) ? limit : undefined,

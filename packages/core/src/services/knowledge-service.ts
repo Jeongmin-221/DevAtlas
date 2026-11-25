@@ -1,11 +1,13 @@
 import type {
   CreateKnowledgeInput,
+  DocumentCategory,
   KnowledgeArtifact,
   KnowledgeItem,
   KnowledgeStatus,
   KnowledgeType,
   UpdateKnowledgeInput,
 } from '@devatlas/shared';
+import type { CollectedDocument } from '@devatlas/analyzer';
 import type { ArtifactStore } from '../storage/artifacts.js';
 import type { DevAtlasDatabase } from '../storage/db.js';
 import { newId, nowIso } from '../utils/id.js';
@@ -19,9 +21,19 @@ interface KnowledgeRow {
   title: string;
   summary: string;
   content_md: string;
+  user_notes_md: string;
   status: KnowledgeStatus;
   tags_json: string;
   source_tool: string;
+  source_path: string | null;
+  doc_category: DocumentCategory | null;
+  doc_category_locked: number;
+  content_hash: string | null;
+  source_modified_at: string | null;
+  first_collected_at: string | null;
+  last_synced_at: string | null;
+  is_auto_collected: number;
+  source_exists: number;
   artifacts_json: string;
   created_at: string;
   updated_at: string;
@@ -30,9 +42,20 @@ interface KnowledgeRow {
 export interface ListKnowledgeFilter {
   type?: KnowledgeType;
   status?: KnowledgeStatus;
+  docCategory?: DocumentCategory;
+  isAutoCollected?: boolean;
+  sourceExists?: boolean;
   tag?: string;
   query?: string;
   limit?: number;
+}
+
+export interface DocumentSyncSummary {
+  totalScanned: number;
+  createdCount: number;
+  updatedCount: number;
+  unchangedCount: number;
+  missingCount: number;
 }
 
 export class KnowledgeService {
@@ -50,13 +73,17 @@ export class KnowledgeService {
     const sourceTool = input.sourceTool ?? 'web';
     const summary = input.summary ?? '';
     const contentMd = input.contentMd ?? '';
+    const userNotesMd = input.userNotesMd ?? '';
+    const docCategory = input.docCategory ?? null;
 
     this.database.db
       .prepare(
         `INSERT INTO knowledge_items (
-          id, project_id, type, title, summary, content_md, status,
-          tags_json, source_tool, artifacts_json, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?)`,
+          id, project_id, type, title, summary, content_md, user_notes_md, status,
+          tags_json, source_tool, source_path, doc_category, doc_category_locked,
+          content_hash, source_modified_at, first_collected_at, last_synced_at,
+          is_auto_collected, source_exists, artifacts_json, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL, NULL, NULL, NULL, 0, 1, '[]', ?, ?)`,
       )
       .run(
         id,
@@ -65,21 +92,26 @@ export class KnowledgeService {
         input.title.trim(),
         summary,
         contentMd,
+        userNotesMd,
         input.status ?? 'active',
         JSON.stringify(tags),
         sourceTool,
+        docCategory,
+        docCategory ? 1 : 0,
         now,
         now,
       );
 
-    this.search.indexEntry(
-      projectId,
-      'knowledge',
-      id,
-      input.title.trim(),
-      `${summary}\n${contentMd}`,
-      `${input.type} ${tags.join(' ')}`,
-    );
+    this.indexKnowledgeSearch(projectId, id, {
+      title: input.title.trim(),
+      summary,
+      contentMd,
+      userNotesMd,
+      type: input.type,
+      docCategory,
+      tags,
+      sourcePath: null,
+    });
 
     if (input.linkedRefs) {
       for (const ref of input.linkedRefs) {
@@ -94,9 +126,210 @@ export class KnowledgeService {
       }
     }
 
-    this.links.syncInlineLinks(projectId, 'knowledge', id, contentMd, sourceTool);
+    this.links.syncInlineLinks(projectId, 'knowledge', id, `${contentMd}\n${userNotesMd}`, sourceTool);
 
     return this.getById(projectId, id)!;
+  }
+
+  /**
+   * 프로젝트 스캔 결과에서 분류된 개발 문서를 지식 저장소에 안전하게 자동 수집·동기화한다.
+   * - 동일 경로 중복 등록 방지 (project_id + source_path 기준)
+   * - contentHash 변경 시에만 본문 갱신
+   * - 원본 삭제 시 영구 삭제하지 않고 source_exists = 0 으로 표시
+   * - 사용자가 직접 작성한 지식(is_auto_collected = 0) 절대 건드리지 않음
+   * - 사용자가 수동 지정한 docCategory(doc_category_locked = 1) 및 userNotesMd, 기존 ID·링크 보존
+   */
+  public syncCollectedDocuments(
+    projectId: string,
+    documents: CollectedDocument[],
+  ): DocumentSyncSummary {
+    const now = nowIso();
+    const existingRows = this.database.db
+      .prepare(
+        `SELECT * FROM knowledge_items
+         WHERE project_id = ? AND is_auto_collected = 1 AND source_path IS NOT NULL`,
+      )
+      .all(projectId) as unknown as KnowledgeRow[];
+
+    const existingByPath = new Map<string, KnowledgeItem>();
+    for (const row of existingRows) {
+      const item = this.mapRow(row);
+      if (item.sourcePath) {
+        existingByPath.set(item.sourcePath, item);
+      }
+    }
+
+    const seenPaths = new Set<string>();
+    let createdCount = 0;
+    let updatedCount = 0;
+    let unchangedCount = 0;
+    let missingCount = 0;
+
+    const toReindex: Array<{
+      id: string;
+      title: string;
+      summary: string;
+      contentMd: string;
+      userNotesMd: string;
+      docCategory: DocumentCategory;
+      tags: string[];
+      sourcePath: string;
+      syncLinks: boolean;
+    }> = [];
+
+    this.database.transaction(() => {
+      const insertStmt = this.database.db.prepare(
+        `INSERT INTO knowledge_items (
+          id, project_id, type, title, summary, content_md, user_notes_md, status,
+          tags_json, source_tool, source_path, doc_category, doc_category_locked,
+          content_hash, source_modified_at, first_collected_at, last_synced_at,
+          is_auto_collected, source_exists, artifacts_json, created_at, updated_at
+        ) VALUES (?, ?, 'document', ?, ?, ?, '', 'active', ?, 'auto_collector', ?, ?, 0, ?, ?, ?, ?, 1, 1, '[]', ?, ?)`,
+      );
+
+      const updateContentStmt = this.database.db.prepare(
+        `UPDATE knowledge_items
+         SET title = ?, summary = ?, content_md = ?, doc_category = ?,
+             content_hash = ?, source_modified_at = ?, last_synced_at = ?,
+             source_exists = 1, updated_at = ?
+         WHERE project_id = ? AND id = ?`,
+      );
+
+      const touchSyncStmt = this.database.db.prepare(
+        `UPDATE knowledge_items
+         SET doc_category = ?, source_modified_at = ?, last_synced_at = ?, source_exists = 1
+         WHERE project_id = ? AND id = ?`,
+      );
+
+      const markMissingStmt = this.database.db.prepare(
+        `UPDATE knowledge_items
+         SET source_exists = 0, last_synced_at = ?, updated_at = ?
+         WHERE project_id = ? AND id = ?`,
+      );
+
+      for (const doc of documents) {
+        if (seenPaths.has(doc.sourcePath)) continue;
+        seenPaths.add(doc.sourcePath);
+
+        const existing = existingByPath.get(doc.sourcePath);
+        if (!existing) {
+          const id = newId('kn');
+          const autoTags = Array.from(new Set(['auto-doc', doc.docCategory]));
+          insertStmt.run(
+            id,
+            projectId,
+            doc.title,
+            doc.summary,
+            doc.contentMd,
+            JSON.stringify(autoTags),
+            doc.sourcePath,
+            doc.docCategory,
+            doc.contentHash,
+            doc.sourceModifiedAt,
+            now,
+            now,
+            now,
+            now,
+          );
+          createdCount += 1;
+          toReindex.push({
+            id,
+            title: doc.title,
+            summary: doc.summary,
+            contentMd: doc.contentMd,
+            userNotesMd: '',
+            docCategory: doc.docCategory,
+            tags: autoTags,
+            sourcePath: doc.sourcePath,
+            syncLinks: true,
+          });
+          continue;
+        }
+
+        const effectiveCategory: DocumentCategory = existing.docCategoryLocked
+          ? (existing.docCategory ?? doc.docCategory)
+          : doc.docCategory;
+
+        const hashChanged = existing.contentHash !== doc.contentHash;
+        const restoredFromMissing = !existing.sourceExists;
+
+        if (hashChanged || restoredFromMissing) {
+          updateContentStmt.run(
+            doc.title,
+            doc.summary,
+            doc.contentMd,
+            effectiveCategory,
+            doc.contentHash,
+            doc.sourceModifiedAt,
+            now,
+            now,
+            projectId,
+            existing.id,
+          );
+          updatedCount += 1;
+          toReindex.push({
+            id: existing.id,
+            title: doc.title,
+            summary: doc.summary,
+            contentMd: doc.contentMd,
+            userNotesMd: existing.userNotesMd,
+            docCategory: effectiveCategory,
+            tags: existing.tags,
+            sourcePath: doc.sourcePath,
+            syncLinks: true,
+          });
+        } else {
+          touchSyncStmt.run(
+            effectiveCategory,
+            doc.sourceModifiedAt,
+            now,
+            projectId,
+            existing.id,
+          );
+          unchangedCount += 1;
+        }
+      }
+
+      // 원본이 삭제된 자동 수집 문서는 영구 삭제하지 않고 source_exists = 0 으로 표시
+      for (const [sourcePath, existing] of existingByPath.entries()) {
+        if (!seenPaths.has(sourcePath)) {
+          if (existing.sourceExists) {
+            markMissingStmt.run(now, now, projectId, existing.id);
+          }
+          missingCount += 1;
+        }
+      }
+    });
+
+    for (const entry of toReindex) {
+      this.indexKnowledgeSearch(projectId, entry.id, {
+        title: entry.title,
+        summary: entry.summary,
+        contentMd: entry.contentMd,
+        userNotesMd: entry.userNotesMd,
+        type: 'document',
+        docCategory: entry.docCategory,
+        tags: entry.tags,
+        sourcePath: entry.sourcePath,
+      });
+      if (entry.syncLinks) {
+        this.links.syncInlineLinks(
+          projectId,
+          'knowledge',
+          entry.id,
+          `${entry.contentMd}\n${entry.userNotesMd}`,
+          'auto_collector',
+        );
+      }
+    }
+
+    return {
+      totalScanned: seenPaths.size,
+      createdCount,
+      updatedCount,
+      unchangedCount,
+      missingCount,
+    };
   }
 
   public list(projectId: string, filter?: ListKnowledgeFilter): KnowledgeItem[] {
@@ -111,14 +344,28 @@ export class KnowledgeService {
       clauses.push('status = ?');
       params.push(filter.status);
     }
+    if (filter?.docCategory) {
+      clauses.push('doc_category = ?');
+      params.push(filter.docCategory);
+    }
+    if (filter?.isAutoCollected !== undefined) {
+      clauses.push('is_auto_collected = ?');
+      params.push(filter.isAutoCollected ? 1 : 0);
+    }
+    if (filter?.sourceExists !== undefined) {
+      clauses.push('source_exists = ?');
+      params.push(filter.sourceExists ? 1 : 0);
+    }
     if (filter?.tag) {
       clauses.push('tags_json LIKE ?');
       params.push(`%"${filter.tag}"%`);
     }
     if (filter?.query?.trim()) {
       const pat = `%${filter.query.trim()}%`;
-      clauses.push('(title LIKE ? OR summary LIKE ? OR content_md LIKE ? OR tags_json LIKE ?)');
-      params.push(pat, pat, pat, pat);
+      clauses.push(
+        '(title LIKE ? OR summary LIKE ? OR content_md LIKE ? OR user_notes_md LIKE ? OR source_path LIKE ? OR tags_json LIKE ?)',
+      );
+      params.push(pat, pat, pat, pat, pat, pat);
     }
 
     const limit = Math.min(Math.max(filter?.limit ?? 100, 1), 500);
@@ -151,7 +398,11 @@ export class KnowledgeService {
     const nextTitle = input.title !== undefined ? input.title.trim() : existing.title;
     const nextSummary = input.summary !== undefined ? input.summary : existing.summary;
     const nextContent = input.contentMd !== undefined ? input.contentMd : existing.contentMd;
+    const nextUserNotes = input.userNotesMd !== undefined ? input.userNotesMd : existing.userNotesMd;
     const nextStatus = input.status ?? existing.status;
+    const nextDocCategory = input.docCategory !== undefined ? input.docCategory : existing.docCategory;
+    const nextDocCategoryLocked =
+      input.docCategory !== undefined ? (input.docCategory !== null ? 1 : 0) : existing.docCategoryLocked ? 1 : 0;
     const nextTags =
       input.tags !== undefined
         ? Array.from(new Set(input.tags.map((t) => t.trim()).filter(Boolean)))
@@ -161,8 +412,8 @@ export class KnowledgeService {
     this.database.db
       .prepare(
         `UPDATE knowledge_items
-         SET type = ?, title = ?, summary = ?, content_md = ?,
-             status = ?, tags_json = ?, updated_at = ?
+         SET type = ?, title = ?, summary = ?, content_md = ?, user_notes_md = ?,
+             status = ?, doc_category = ?, doc_category_locked = ?, tags_json = ?, updated_at = ?
          WHERE project_id = ? AND id = ?`,
       )
       .run(
@@ -170,22 +421,33 @@ export class KnowledgeService {
         nextTitle,
         nextSummary,
         nextContent,
+        nextUserNotes,
         nextStatus,
+        nextDocCategory,
+        nextDocCategoryLocked,
         JSON.stringify(nextTags),
         updatedAt,
         projectId,
         id,
       );
 
-    this.search.indexEntry(
+    this.indexKnowledgeSearch(projectId, id, {
+      title: nextTitle,
+      summary: nextSummary,
+      contentMd: nextContent,
+      userNotesMd: nextUserNotes,
+      type: nextType,
+      docCategory: nextDocCategory,
+      tags: nextTags,
+      sourcePath: existing.sourcePath,
+    });
+    this.links.syncInlineLinks(
       projectId,
       'knowledge',
       id,
-      nextTitle,
-      `${nextSummary}\n${nextContent}`,
-      `${nextType} ${nextTags.join(' ')}`,
+      `${nextContent}\n${nextUserNotes}`,
+      existing.sourceTool,
     );
-    this.links.syncInlineLinks(projectId, 'knowledge', id, nextContent, existing.sourceTool);
 
     return this.getById(projectId, id);
   }
@@ -231,13 +493,38 @@ export class KnowledgeService {
     return this.getById(projectId, id);
   }
 
-  public readArtifact(projectId: string, id: string, relativePath: string): { artifact: KnowledgeArtifact; data: Buffer } | null {
+  public readArtifact(
+    projectId: string,
+    id: string,
+    relativePath: string,
+  ): { artifact: KnowledgeArtifact; data: Buffer } | null {
     const existing = this.getById(projectId, id);
     if (!existing) return null;
     const found = existing.artifacts.find((a) => a.relativePath === relativePath);
     if (!found) return null;
     const data = this.artifacts.readArtifact(projectId, found.relativePath);
     return { artifact: found, data };
+  }
+
+  private indexKnowledgeSearch(
+    projectId: string,
+    id: string,
+    fields: {
+      title: string;
+      summary: string;
+      contentMd: string;
+      userNotesMd: string;
+      type: KnowledgeType;
+      docCategory: DocumentCategory | null;
+      tags: string[];
+      sourcePath: string | null;
+    },
+  ): void {
+    const body = [fields.sourcePath ?? '', fields.summary, fields.contentMd, fields.userNotesMd]
+      .filter(Boolean)
+      .join('\n');
+    const tagStr = [fields.type, fields.docCategory ?? '', ...fields.tags].filter(Boolean).join(' ');
+    this.search.indexEntry(projectId, 'knowledge', id, fields.title, body, tagStr);
   }
 
   private mapRow(row: KnowledgeRow): KnowledgeItem {
@@ -248,9 +535,19 @@ export class KnowledgeService {
       title: row.title,
       summary: row.summary,
       contentMd: row.content_md,
+      userNotesMd: row.user_notes_md ?? '',
       status: row.status,
       tags: JSON.parse(row.tags_json) as string[],
       sourceTool: row.source_tool,
+      sourcePath: row.source_path ?? null,
+      docCategory: row.doc_category ?? null,
+      docCategoryLocked: row.doc_category_locked === 1,
+      contentHash: row.content_hash ?? null,
+      sourceModifiedAt: row.source_modified_at ?? null,
+      firstCollectedAt: row.first_collected_at ?? null,
+      lastSyncedAt: row.last_synced_at ?? null,
+      isAutoCollected: row.is_auto_collected === 1,
+      sourceExists: row.source_exists !== 0,
       artifacts: JSON.parse(row.artifacts_json) as KnowledgeArtifact[],
       createdAt: row.created_at,
       updatedAt: row.updated_at,

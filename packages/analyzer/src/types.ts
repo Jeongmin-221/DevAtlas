@@ -1,15 +1,34 @@
-import type { CodeEdgeKind, CodeNodeKind, EdgeResolution } from '@devatlas/shared';
+import type { CodeEdgeKind, CodeNodeKind, DocumentCategory, EdgeResolution, FileClass } from '@devatlas/shared';
 
 export interface ScannedFile {
   relativePath: string; // 항상 POSIX 경로 (예: packages/core/src/db.ts)
   fullPath: string;
   extension: string;
   language: string;
+  fileClass: FileClass;
   sizeBytes: number;
+  modifiedAt: string;
   contentHash: string;
   categoryKey: string;
   categoryName: string;
   content: string;
+}
+
+export interface CollectedDocument {
+  sourcePath: string; // 항상 POSIX 상대 경로
+  title: string;
+  summary: string;
+  docCategory: DocumentCategory;
+  contentMd: string;
+  contentHash: string;
+  sourceModifiedAt: string;
+  sizeBytes: number;
+}
+
+export interface ScanWorkspaceResult {
+  codeFiles: ScannedFile[];
+  documents: CollectedDocument[];
+  resourcesSkipped: number;
 }
 
 export interface AnalyzedNode {
@@ -61,6 +80,7 @@ export interface AnalyzerResult {
   fileCount: number;
   nodes: AnalyzedNode[];
   edges: AnalyzedEdge[];
+  documents: CollectedDocument[];
   stats: {
     languages: Record<string, number>;
     categories: number;
@@ -68,5 +88,11 @@ export interface AnalyzerResult {
     imports: number;
     calls: number;
     warnings: string[];
+    classification: {
+      executableCode: number;
+      auxiliaryCode: number;
+      developmentDocs: number;
+      resourcesSkipped: number;
+    };
   };
 }

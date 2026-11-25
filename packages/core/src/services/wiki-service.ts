@@ -105,21 +105,29 @@ export class WikiService {
 
     const pageId = existing?.id ?? newId('wk');
 
-    // 보호 모드일 경우 기존 static_analysis 블록을 보존하고 AI 입력 블록은 ai_inferred로 강제 태깅
+    // 보호 모드일 경우 기존 static_analysis 블록을 보존하고 AI 입력 블록은 ai_inferred 또는 development_doc로 태깅
     const normalizedInputBlocks: WikiBlockInput[] = input.blocks
       .filter((b) => !(options?.protectFactBlocks && b.provenance === 'static_analysis'))
-      .map((b) => ({
-        ...b,
-        blockType:
-          options?.forceProvenance === 'ai_inferred' && b.blockType === 'fact'
-            ? 'inference'
-            : b.blockType,
-        provenance: options?.forceProvenance ?? b.provenance ?? 'human_verified',
-        confidence:
-          (options?.forceProvenance ?? b.provenance) === 'ai_inferred'
-            ? (b.confidence ?? 'medium')
-            : (b.confidence ?? null),
-      }));
+      .map((b) => {
+        const resolvedProvenance: WikiProvenance =
+          options?.forceProvenance === 'ai_inferred'
+            ? b.provenance === 'development_doc'
+              ? 'development_doc'
+              : 'ai_inferred'
+            : (options?.forceProvenance ?? b.provenance ?? 'human_verified');
+        return {
+          ...b,
+          blockType:
+            options?.forceProvenance === 'ai_inferred' && b.blockType === 'fact'
+              ? 'inference'
+              : b.blockType,
+          provenance: resolvedProvenance,
+          confidence:
+            resolvedProvenance === 'ai_inferred'
+              ? (b.confidence ?? 'medium')
+              : (b.confidence ?? null),
+        };
+      });
 
     const preservedFactBlocks = options?.protectFactBlocks && existing
       ? existing.blocks.filter((b) => b.provenance === 'static_analysis')

@@ -2,6 +2,7 @@ import { McpServer, ResourceTemplate } from '@modelcontextprotocol/sdk/server/mc
 import { z } from 'zod';
 import {
   CodeEdgeKindSchema,
+  DocumentCategorySchema,
   EntityTypeSchema,
   KnowledgeStatusSchema,
   KnowledgeTypeSchema,
@@ -99,11 +100,16 @@ export function createDevAtlasMcpServer(core: CoreContext, options?: McpServerOp
       const recentKnowledge = core.knowledge.list(project.id, { limit: 15 }).map((k) => ({
         id: k.id,
         type: k.type,
+        docCategory: k.docCategory,
+        isAutoCollected: k.isAutoCollected,
+        sourcePath: k.sourcePath,
+        sourceExists: k.sourceExists,
         title: k.title,
         summary: k.summary,
         tags: k.tags,
         updatedAt: k.updatedAt,
       }));
+      const collectedDocs = core.knowledge.list(project.id, { isAutoCollected: true, limit: 200 });
       const categories = graph
         ? graph.nodes
             .filter((n) => n.kind === 'category')
@@ -126,6 +132,8 @@ export function createDevAtlasMcpServer(core: CoreContext, options?: McpServerOp
         topDependencies: graph?.aggregatedEdges.slice(0, 15) ?? [],
         wikiPages,
         recentKnowledge,
+        collectedDocsCount: collectedDocs.length,
+        missingSourceDocsCount: collectedDocs.filter((d) => !d.sourceExists).length,
       });
     },
   );
@@ -242,19 +250,31 @@ export function createDevAtlasMcpServer(core: CoreContext, options?: McpServerOp
   // --- Knowledge Store Tools ---
   server.tool(
     'list_knowledge',
-    '프로젝트의 개발 지식(세션, AI 결과, 의사결정, 실험, 메모) 목록을 조회합니다.',
+    '프로젝트의 개발 지식(자동 수집된 개발 문서, 세션, AI 결과, 의사결정, 실험, 메모) 목록을 조회합니다.',
     {
       project: z.string().describe('프로젝트 ID 또는 slug'),
       type: KnowledgeTypeSchema.optional(),
       status: KnowledgeStatusSchema.optional(),
+      docCategory: DocumentCategorySchema.optional().describe('자동 수집 문서 분류 필터'),
+      isAutoCollected: z.boolean().optional().describe('자동 수집 문서 여부 필터'),
+      sourceExists: z.boolean().optional().describe('원본 파일 존재 여부 필터'),
       tag: z.string().optional(),
       query: z.string().optional(),
       limit: z.number().int().min(1).max(100).optional().default(30),
     },
-    async ({ project: projectRef, type, status, tag, query, limit }) => {
+    async ({ project: projectRef, type, status, docCategory, isAutoCollected, sourceExists, tag, query, limit }) => {
       assertScope('read');
       const project = resolveProjectOrThrow(projectRef);
-      const items = core.knowledge.list(project.id, { type, status, tag, query, limit });
+      const items = core.knowledge.list(project.id, {
+        type,
+        status,
+        docCategory,
+        isAutoCollected,
+        sourceExists,
+        tag,
+        query,
+        limit,
+      });
       return asText({ count: items.length, items });
     },
   );
@@ -315,7 +335,7 @@ export function createDevAtlasMcpServer(core: CoreContext, options?: McpServerOp
 
   server.tool(
     'update_knowledge',
-    '기존 개발 지식 항목을 수정합니다.',
+    '기존 개발 지식 항목을 수정합니다. 자동 수집 문서의 분류(docCategory) 변경 및 사용자 메모(userNotesMd) 기록도 지원합니다.',
     {
       project: z.string().describe('프로젝트 ID 또는 slug'),
       id: z.string(),
@@ -323,6 +343,8 @@ export function createDevAtlasMcpServer(core: CoreContext, options?: McpServerOp
       title: z.string().optional(),
       summary: z.string().optional(),
       contentMd: z.string().optional(),
+      userNotesMd: z.string().optional(),
+      docCategory: DocumentCategorySchema.nullable().optional(),
       status: KnowledgeStatusSchema.optional(),
       tags: z.array(z.string()).optional(),
     },
@@ -394,7 +416,7 @@ export function createDevAtlasMcpServer(core: CoreContext, options?: McpServerOp
 
   server.tool(
     'upsert_wiki_page',
-    'AI가 LLM 위키 문서를 생성하거나 추론 블록을 갱신합니다. 정적 분석 Fact 블록은 자동 보호되며 AI 작성 블록은 ai_inferred로 구분 저장됩니다.',
+    'AI가 LLM 위키 문서를 생성하거나 추론/기획문서 블록을 갱신합니다. 정적 분석 Fact 블록(static_analysis)은 자동 보호되며, 기획·설계 문서 기반 내용은 development_doc, AI 추론은 ai_inferred로 구분 저장됩니다.',
     {
       project: z.string().describe('프로젝트 ID 또는 slug'),
       slug: z.string().optional(),
@@ -574,10 +596,11 @@ export function createDevAtlasMcpServer(core: CoreContext, options?: McpServerOp
 
       const md = [
         `# ${item.title}`,
-        `> id: ${item.id} | type: ${item.type} | status: ${item.status} | tags: ${item.tags.join(', ')}`,
+        `> id: ${item.id} | type: ${item.type} | status: ${item.status} | autoCollected: ${item.isAutoCollected} | docCategory: ${item.docCategory ?? 'n/a'} | sourcePath: ${item.sourcePath ?? 'n/a'} | sourceExists: ${item.sourceExists} | tags: ${item.tags.join(', ')}`,
         '',
         item.summary ? `**요약**: ${item.summary}\n` : '',
         item.contentMd,
+        item.userNotesMd ? `\n---\n## 사용자 메모\n\n${item.userNotesMd}` : '',
       ].join('\n');
 
       return {

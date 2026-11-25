@@ -138,8 +138,36 @@ export const CodeGraphSchema = z.object({
 });
 export type CodeGraph = z.infer<typeof CodeGraphSchema>;
 
+// --- File & Document Classification ---
+export const FileClassSchema = z.enum([
+  'executable_code',
+  'development_doc',
+  'auxiliary_code',
+  'resource',
+]);
+export type FileClass = z.infer<typeof FileClassSchema>;
+
+export const DocumentCategorySchema = z.enum([
+  'project_overview',
+  'planning_requirements',
+  'technical_design',
+  'dev_rules',
+  'technical_decision',
+  'work_report',
+  'qa_test_record',
+  'other_doc',
+]);
+export type DocumentCategory = z.infer<typeof DocumentCategorySchema>;
+
 // --- Knowledge Store ---
-export const KnowledgeTypeSchema = z.enum(['session', 'ai_result', 'decision', 'experiment', 'note']);
+export const KnowledgeTypeSchema = z.enum([
+  'session',
+  'ai_result',
+  'decision',
+  'experiment',
+  'note',
+  'document',
+]);
 export type KnowledgeType = z.infer<typeof KnowledgeTypeSchema>;
 
 export const KnowledgeStatusSchema = z.enum(['active', 'archived', 'superseded']);
@@ -161,9 +189,19 @@ export const KnowledgeItemSchema = z.object({
   title: z.string(),
   summary: z.string(),
   contentMd: z.string(),
+  userNotesMd: z.string().default(''),
   status: KnowledgeStatusSchema,
   tags: z.array(z.string()),
   sourceTool: z.string(),
+  sourcePath: z.string().nullable().default(null),
+  docCategory: DocumentCategorySchema.nullable().default(null),
+  docCategoryLocked: z.boolean().default(false),
+  contentHash: z.string().nullable().default(null),
+  sourceModifiedAt: z.string().nullable().default(null),
+  firstCollectedAt: z.string().nullable().default(null),
+  lastSyncedAt: z.string().nullable().default(null),
+  isAutoCollected: z.boolean().default(false),
+  sourceExists: z.boolean().default(true),
   artifacts: z.array(KnowledgeArtifactSchema),
   createdAt: z.string(),
   updatedAt: z.string(),
@@ -175,9 +213,11 @@ export const CreateKnowledgeInputSchema = z.object({
   title: z.string().min(1).max(200),
   summary: z.string().max(1000).optional().default(''),
   contentMd: z.string().optional().default(''),
+  userNotesMd: z.string().optional(),
   status: KnowledgeStatusSchema.optional().default('active'),
   tags: z.array(z.string().min(1).max(50)).optional().default([]),
   sourceTool: z.string().max(80).optional().default('web'),
+  docCategory: DocumentCategorySchema.nullable().optional(),
   linkedRefs: z
     .array(
       z.object({
@@ -195,8 +235,10 @@ export const UpdateKnowledgeInputSchema = z.object({
   title: z.string().min(1).max(200).optional(),
   summary: z.string().max(1000).optional(),
   contentMd: z.string().optional(),
+  userNotesMd: z.string().optional(),
   status: KnowledgeStatusSchema.optional(),
   tags: z.array(z.string().min(1).max(50)).optional(),
+  docCategory: DocumentCategorySchema.nullable().optional(),
 });
 export type UpdateKnowledgeInput = z.infer<typeof UpdateKnowledgeInputSchema>;
 
@@ -224,7 +266,12 @@ export const WikiBlockTypeSchema = z.enum([
 ]);
 export type WikiBlockType = z.infer<typeof WikiBlockTypeSchema>;
 
-export const WikiProvenanceSchema = z.enum(['static_analysis', 'ai_inferred', 'human_verified']);
+export const WikiProvenanceSchema = z.enum([
+  'static_analysis',
+  'development_doc',
+  'ai_inferred',
+  'human_verified',
+]);
 export type WikiProvenance = z.infer<typeof WikiProvenanceSchema>;
 
 export const WikiConfidenceSchema = z.enum(['high', 'medium', 'low']);

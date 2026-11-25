@@ -200,4 +200,28 @@ export const MIGRATIONS: Migration[] = [
       );
     `,
   },
+  {
+    version: 2,
+    name: 'knowledge_auto_collection_metadata',
+    sql: `
+      ALTER TABLE knowledge_items ADD COLUMN source_path TEXT;
+      ALTER TABLE knowledge_items ADD COLUMN doc_category TEXT;
+      ALTER TABLE knowledge_items ADD COLUMN doc_category_locked INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE knowledge_items ADD COLUMN content_hash TEXT;
+      ALTER TABLE knowledge_items ADD COLUMN source_modified_at TEXT;
+      ALTER TABLE knowledge_items ADD COLUMN first_collected_at TEXT;
+      ALTER TABLE knowledge_items ADD COLUMN last_synced_at TEXT;
+      ALTER TABLE knowledge_items ADD COLUMN is_auto_collected INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE knowledge_items ADD COLUMN source_exists INTEGER NOT NULL DEFAULT 1;
+      ALTER TABLE knowledge_items ADD COLUMN user_notes_md TEXT NOT NULL DEFAULT '';
+
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_knowledge_project_source_path
+        ON knowledge_items(project_id, source_path)
+        WHERE source_path IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS idx_knowledge_project_doc_category
+        ON knowledge_items(project_id, doc_category);
+      CREATE INDEX IF NOT EXISTS idx_knowledge_project_auto
+        ON knowledge_items(project_id, is_auto_collected, source_exists);
+    `,
+  },
 ];

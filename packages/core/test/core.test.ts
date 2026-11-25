@@ -305,4 +305,122 @@ describe('@devatlas/core unified services', () => {
       ctx.close();
     }
   });
+
+  it('auto-collects dev docs on analysis, avoids duplicates, updates changed hashes, marks missing sources, and preserves user knowledge/locks/notes', async () => {
+    const dataDir = makeTempDir('devatlas-doc-sync-data-');
+    const repoDir = makeTempDir('devatlas-doc-sync-repo-');
+
+    fs.mkdirSync(path.join(repoDir, 'src'), { recursive: true });
+    fs.mkdirSync(path.join(repoDir, 'docs'), { recursive: true });
+    fs.writeFileSync(path.join(repoDir, 'src', 'app.ts'), 'export const app = 1;\n', 'utf8');
+    fs.writeFileSync(path.join(repoDir, 'README.md'), '# Demo App\n초기 개요입니다.\n', 'utf8');
+    fs.writeFileSync(path.join(repoDir, 'docs', 'plan.md'), '# 기획서\n요구사항 v1\n', 'utf8');
+    fs.writeFileSync(path.join(repoDir, 'docs', 'temp-note.md'), '# 임시 문서\n곧 삭제될 문서\n', 'utf8');
+
+    const ctx = createCoreContext({
+      host: '127.0.0.1',
+      port: 3000,
+      dataDir,
+      dbPath: path.join(dataDir, 'devatlas.db'),
+      artifactsDir: path.join(dataDir, 'projects'),
+      projectsBaseDir: null,
+      authMode: 'token',
+      bootstrapToken: 'dat_doc_sync_test',
+    });
+
+    try {
+      const project = ctx.projects.create({
+        name: 'DocSync Test',
+        rootPath: repoDir,
+        sourceType: 'local',
+      });
+
+      const manualKn = ctx.knowledge.create(project.id, {
+        type: 'note',
+        title: '사용자 수동 메모',
+        summary: '절대 덮어쓰면 안 되는 수동 지식',
+        contentMd: '직접 작성한 메모 본문',
+        tags: ['manual'],
+        sourceTool: 'web',
+      });
+
+      const run1 = await ctx.analysis.runAnalysisSync(project.id, 'test');
+      expect(run1.docSync.createdCount).toBe(3);
+      expect(run1.docSync.updatedCount).toBe(0);
+
+      const docsAfterRun1 = ctx.knowledge.list(project.id, { isAutoCollected: true });
+      expect(docsAfterRun1).toHaveLength(3);
+      const planDoc1 = docsAfterRun1.find((d) => d.sourcePath === 'docs/plan.md')!;
+      const tempDoc1 = docsAfterRun1.find((d) => d.sourcePath === 'docs/temp-note.md')!;
+      expect(planDoc1.docCategory).toBe('planning_requirements');
+      expect(planDoc1.sourceExists).toBe(true);
+
+      ctx.knowledge.update(project.id, planDoc1.id, {
+        docCategory: 'technical_design',
+        userNotesMd: '실제 구현은 아직 50% 진행됨',
+      });
+      ctx.links.createLink(project.id, {
+        sourceType: 'knowledge',
+        sourceId: planDoc1.id,
+        targetType: 'code_node',
+        targetId: 'file:src/app.ts',
+        relation: 'documents',
+        createdBy: 'web',
+      });
+
+      const run2 = await ctx.analysis.runAnalysisSync(project.id, 'test');
+      expect(run2.docSync.createdCount).toBe(0);
+      expect(run2.docSync.updatedCount).toBe(0);
+      expect(run2.docSync.unchangedCount).toBe(3);
+
+      fs.writeFileSync(path.join(repoDir, 'docs', 'plan.md'), '# 기획서\n요구사항 v2 업데이트\n', 'utf8');
+      fs.unlinkSync(path.join(repoDir, 'docs', 'temp-note.md'));
+
+      const run3 = await ctx.analysis.runAnalysisSync(project.id, 'test');
+      expect(run3.docSync.updatedCount).toBe(1);
+      expect(run3.docSync.missingCount).toBe(1);
+
+      const planDoc3 = ctx.knowledge.getById(project.id, planDoc1.id)!;
+      expect(planDoc3.id).toBe(planDoc1.id);
+      expect(planDoc3.contentMd).toContain('요구사항 v2 업데이트');
+      expect(planDoc3.docCategory).toBe('technical_design');
+      expect(planDoc3.docCategoryLocked).toBe(true);
+      expect(planDoc3.userNotesMd).toBe('실제 구현은 아직 50% 진행됨');
+      expect(ctx.links.getRelatedSummary(project.id, 'knowledge', planDoc1.id).codeNodeKeys).toContain(
+        'file:src/app.ts',
+      );
+
+      const tempDoc3 = ctx.knowledge.getById(project.id, tempDoc1.id)!;
+      expect(tempDoc3).not.toBeNull();
+      expect(tempDoc3.sourceExists).toBe(false);
+
+      const manualAfter = ctx.knowledge.getById(project.id, manualKn.id)!;
+      expect(manualAfter.contentMd).toBe('직접 작성한 메모 본문');
+      expect(manualAfter.isAutoCollected).toBe(false);
+
+      const wikiPage = ctx.wiki.upsertPage(
+        project.id,
+        {
+          slug: 'planning-spec',
+          category: 'feature',
+          title: '기획 명세 요약',
+          status: 'draft',
+          blocks: [
+            {
+              blockType: 'inference',
+              heading: '기획 문서 요약',
+              contentMd: '기획서 v2 요구사항 요약',
+              provenance: 'development_doc',
+              confidence: null,
+              sourceKeys: [],
+            },
+          ],
+        },
+        { actor: 'mcp:test', protectFactBlocks: true, forceProvenance: 'ai_inferred' },
+      );
+      expect(wikiPage.blocks[0]?.provenance).toBe('development_doc');
+    } finally {
+      ctx.close();
+    }
+  });
 });
