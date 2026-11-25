@@ -423,4 +423,134 @@ describe('@devatlas/core unified services', () => {
       ctx.close();
     }
   });
+
+  it('persists Code World, grows incrementally on code changes, evolves building levels, handles deletions, and restores identically after restart', async () => {
+    const dataDir = makeTempDir('devatlas-cw-data-');
+    const repoDir = makeTempDir('devatlas-cw-repo-');
+    const dbPath = path.join(dataDir, 'devatlas.db');
+
+    fs.mkdirSync(path.join(repoDir, 'src', 'core'), { recursive: true });
+    fs.writeFileSync(
+      path.join(repoDir, 'src', 'core', 'alpha.ts'),
+      'export function alphaInit() { return 1; }\n',
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(repoDir, 'src', 'core', 'beta.ts'),
+      "import { alphaInit } from './alpha.js';\nexport function betaRun() { return alphaInit() + 1; }\n",
+      'utf8',
+    );
+
+    const makeCtx = () =>
+      createCoreContext({
+        host: '127.0.0.1',
+        port: 3000,
+        dataDir,
+        dbPath,
+        artifactsDir: path.join(dataDir, 'projects'),
+        projectsBaseDir: null,
+        authMode: 'token',
+        bootstrapToken: 'dat_cw_persist_test',
+      });
+
+    let projectId = '';
+    let initialAlphaTile = { x: 0, z: 0 };
+    let initialAlphaId = '';
+    let initialRoadKeys: string[] = [];
+    let savedWorldSnapshotJson = '';
+
+    // --- 1~5단계: 최초 생성 -> 신규 파일 추가 -> 기존 파일 규모 증가(발전) -> 파일 삭제 ---
+    const ctx1 = makeCtx();
+    try {
+      const project = ctx1.projects.create({
+        name: 'GrowCity Repo',
+        rootPath: repoDir,
+        sourceType: 'local',
+      });
+      projectId = project.id;
+
+      // 1. 최초 프로젝트 등록 및 도시 생성
+      const run1 = await ctx1.analysis.runAnalysisSync(projectId, 'test');
+      expect(run1.worldGrowth?.addedCountries).toBe(1);
+      expect(run1.worldGrowth?.addedCities).toBe(1);
+      expect(run1.worldGrowth?.addedBuildings).toBe(2);
+
+      const world1 = ctx1.codeWorld.getWorld(projectId)!;
+      const country1 = world1.countries['category:src/core']!;
+      const city1 = Object.values(country1.cities)[0]!;
+      const alpha1 = city1.buildings['file:src/core/alpha.ts']!;
+      expect(alpha1).toBeDefined();
+      expect(alpha1.level).toBe(1);
+      initialAlphaTile = { ...alpha1.tile };
+      initialAlphaId = alpha1.id;
+      initialRoadKeys = Object.keys(city1.roads);
+      expect(initialRoadKeys.length).toBeGreaterThan(4);
+
+      // 2. 신규 코드 파일 추가 후 재분석 -> 기존 건물 위치·ID·도로 유지 + 신규 건물 건설
+      fs.writeFileSync(
+        path.join(repoDir, 'src', 'core', 'gamma.ts'),
+        "import { alphaInit } from './alpha.js';\nexport function gammaCalc() { return alphaInit() * 2; }\n",
+        'utf8',
+      );
+      const run2 = await ctx1.analysis.runAnalysisSync(projectId, 'test');
+      expect(run2.worldGrowth?.addedBuildings).toBe(1);
+      expect(run2.worldGrowth?.addedCities).toBe(0);
+
+      const world2 = ctx1.codeWorld.getWorld(projectId)!;
+      const city2 = Object.values(world2.countries['category:src/core']!.cities)[0]!;
+      expect(city2.buildings['file:src/core/alpha.ts']?.id).toBe(initialAlphaId);
+      expect(city2.buildings['file:src/core/alpha.ts']?.tile).toEqual(initialAlphaTile);
+      expect(city2.buildings['file:src/core/gamma.ts']).toBeDefined();
+      for (const rk of initialRoadKeys) {
+        expect(city2.roads[rk]).toBeDefined();
+      }
+
+      // 3. 기존 파일(alpha.ts) 코드 규모 대폭 증가 -> 동일 위치에서 건물 레벨 발전(1 -> 2 이상)
+      const expandedAlpha = [
+        'export function alphaInit() { return 1; }',
+        'export function alphaStep1() { return 2; }',
+        'export function alphaStep2() { return 3; }',
+        'export function alphaStep3() { return 4; }',
+        'export function alphaStep4() { return 5; }',
+        'export class AlphaEngine {',
+        '  run() { return alphaInit(); }',
+        '  stop() { return 0; }',
+        '}',
+      ].join('\n');
+      fs.writeFileSync(path.join(repoDir, 'src', 'core', 'alpha.ts'), expandedAlpha, 'utf8');
+
+      const run3 = await ctx1.analysis.runAnalysisSync(projectId, 'test');
+      expect(run3.worldGrowth?.evolvedBuildings).toBe(1);
+      const world3 = ctx1.codeWorld.getWorld(projectId)!;
+      const city3 = Object.values(world3.countries['category:src/core']!.cities)[0]!;
+      expect(city3.buildings['file:src/core/alpha.ts']?.tile).toEqual(initialAlphaTile);
+      expect(city3.buildings['file:src/core/alpha.ts']?.level).toBeGreaterThanOrEqual(2);
+
+      // 4. 파일 삭제(beta.ts) 및 재분석 -> 해당 건물 제거, 도로 및 기존 건물 보존
+      fs.unlinkSync(path.join(repoDir, 'src', 'core', 'beta.ts'));
+      const run4 = await ctx1.analysis.runAnalysisSync(projectId, 'test');
+      expect(run4.worldGrowth?.removedBuildings).toBe(1);
+      const world4 = ctx1.codeWorld.getWorld(projectId)!;
+      const city4 = Object.values(world4.countries['category:src/core']!.cities)[0]!;
+      expect(city4.buildings['file:src/core/beta.ts']).toBeUndefined();
+      expect(city4.buildings['file:src/core/alpha.ts']?.tile).toEqual(initialAlphaTile);
+
+      savedWorldSnapshotJson = JSON.stringify(world4);
+    } finally {
+      ctx1.close();
+    }
+
+    // --- 6단계: 서버 재시작(새 CoreContext) 후 동일한 도시 상태 완벽 복원 ---
+    const ctx2 = makeCtx();
+    try {
+      const restored = ctx2.codeWorld.getWorld(projectId)!;
+      expect(JSON.stringify(restored)).toBe(savedWorldSnapshotJson);
+      const restoredCity = Object.values(restored.countries['category:src/core']!.cities)[0]!;
+      expect(restoredCity.buildings['file:src/core/alpha.ts']?.id).toBe(initialAlphaId);
+      expect(restoredCity.buildings['file:src/core/alpha.ts']?.tile).toEqual(initialAlphaTile);
+      expect(restoredCity.buildings['file:src/core/alpha.ts']?.level).toBeGreaterThanOrEqual(2);
+    } finally {
+      ctx2.close();
+    }
+  });
 });

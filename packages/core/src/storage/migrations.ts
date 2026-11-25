@@ -224,4 +224,18 @@ export const MIGRATIONS: Migration[] = [
         ON knowledge_items(project_id, is_auto_collected, source_exists);
     `,
   },
+  {
+    version: 3,
+    name: 'code_world_persistent_state',
+    sql: `
+      CREATE TABLE IF NOT EXISTS code_world_states (
+        project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+        world_seed INTEGER NOT NULL,
+        last_snapshot_id TEXT,
+        state_json TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+    `,
+  },
 ];

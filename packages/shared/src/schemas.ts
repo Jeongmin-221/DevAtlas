@@ -423,3 +423,108 @@ export const SearchResultSchema = z.object({
   score: z.number(),
 });
 export type SearchResult = z.infer<typeof SearchResultSchema>;
+
+// --- Persistent Code World (MiniPoly-based City Generation & Growth) ---
+export const RoadRoleSchema = z.enum(['arterial', 'collector', 'local']);
+export type RoadRole = z.infer<typeof RoadRoleSchema>;
+
+export const CityStageSchema = z.enum(['village', 'town', 'city', 'metropolis']);
+export type CityStage = z.infer<typeof CityStageSchema>;
+
+export const BuildingZoneSchema = z.enum(['downtown', 'commercial', 'residential', 'industrial']);
+export type BuildingZone = z.infer<typeof BuildingZoneSchema>;
+
+export const CityDecorationKindSchema = z.enum(['park', 'plaza', 'trees', 'garden', 'cottage']);
+export type CityDecorationKind = z.infer<typeof CityDecorationKindSchema>;
+
+export const TileCoordSchema = z.object({
+  x: z.number().int(),
+  z: z.number().int(),
+});
+export type TileCoord = z.infer<typeof TileCoordSchema>;
+
+export const RoadTileSchema = z.object({
+  x: z.number().int(),
+  z: z.number().int(),
+  role: RoadRoleSchema,
+});
+export type RoadTile = z.infer<typeof RoadTileSchema>;
+
+export const CityDecorationTileSchema = z.object({
+  x: z.number().int(),
+  z: z.number().int(),
+  kind: CityDecorationKindSchema,
+});
+export type CityDecorationTile = z.infer<typeof CityDecorationTileSchema>;
+
+export const PersistedBuildingSchema = z.object({
+  id: z.string(),
+  canonicalKey: z.string(),
+  filePath: z.string(),
+  name: z.string(),
+  language: z.string(),
+  contentHash: z.string().nullable(),
+  isAuxiliary: z.boolean(),
+  tile: TileCoordSchema,
+  entranceRoad: TileCoordSchema,
+  zone: BuildingZoneSchema,
+  level: z.union([z.literal(1), z.literal(2), z.literal(3)]),
+  variant: z.number().int().min(0).max(5),
+  symbolCount: z.number().int().nonnegative(),
+  lineCount: z.number().int().nonnegative(),
+  createdSnapshotId: z.string(),
+  updatedSnapshotId: z.string(),
+});
+export type PersistedBuilding = z.infer<typeof PersistedBuildingSchema>;
+
+export const PersistedCitySchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  countryKey: z.string(),
+  seed: z.number().int(),
+  stage: CityStageSchema,
+  center: z.object({ x: z.number(), z: z.number() }),
+  gridRadius: z.number().int().min(3),
+  libraryTile: TileCoordSchema,
+  roads: z.record(RoadTileSchema),
+  decorations: z.record(CityDecorationTileSchema),
+  buildings: z.record(PersistedBuildingSchema),
+});
+export type PersistedCity = z.infer<typeof PersistedCitySchema>;
+
+export const PersistedCountrySchema = z.object({
+  key: z.string(),
+  name: z.string(),
+  seed: z.number().int(),
+  center: z.object({ x: z.number(), z: z.number() }),
+  radius: z.number(),
+  biomeIndex: z.number().int().min(0),
+  cities: z.record(PersistedCitySchema),
+});
+export type PersistedCountry = z.infer<typeof PersistedCountrySchema>;
+
+export const WorldGrowthEventSchema = z.object({
+  snapshotId: z.string(),
+  timestamp: z.string(),
+  addedCountries: z.number().int(),
+  addedCities: z.number().int(),
+  addedBuildings: z.number().int(),
+  evolvedBuildings: z.number().int(),
+  renamedBuildings: z.number().int(),
+  removedBuildings: z.number().int(),
+  expandedRoads: z.number().int(),
+});
+export type WorldGrowthEvent = z.infer<typeof WorldGrowthEventSchema>;
+
+export const PersistedCodeWorldSchema = z.object({
+  version: z.literal(1),
+  projectId: z.string(),
+  worldSeed: z.number().int(),
+  lastSnapshotId: z.string().nullable(),
+  generationCount: z.number().int().min(1),
+  countries: z.record(PersistedCountrySchema),
+  growthLog: z.array(WorldGrowthEventSchema),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type PersistedCodeWorld = z.infer<typeof PersistedCodeWorldSchema>;

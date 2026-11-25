@@ -2,6 +2,7 @@ import { loadAppConfig, type AppConfig } from './config.js';
 import { AnalysisService } from './services/analysis-service.js';
 import { AuthService } from './services/auth-service.js';
 import { CodeGraphService } from './services/code-graph-service.js';
+import { CodeWorldService } from './services/code-world-service.js';
 import { JobRunner } from './services/job-runner.js';
 import { KnowledgeService } from './services/knowledge-service.js';
 import { LinkService } from './services/link-service.js';
@@ -20,6 +21,7 @@ export interface CoreContext {
   search: SearchService;
   links: LinkService;
   codeGraph: CodeGraphService;
+  codeWorld: CodeWorldService;
   knowledge: KnowledgeService;
   wiki: WikiService;
   jobs: JobRunner;
@@ -47,10 +49,11 @@ export function createCoreContext(
   const search = new SearchService(database);
   const links = new LinkService(database);
   const codeGraph = new CodeGraphService(database, search, links);
+  const codeWorld = new CodeWorldService(database, codeGraph);
   const knowledge = new KnowledgeService(database, artifacts, links, search);
   const wiki = new WikiService(database, projects, codeGraph, links, search);
   const jobs = new JobRunner(database);
-  const analysis = new AnalysisService(projects, codeGraph, knowledge, wiki, jobs);
+  const analysis = new AnalysisService(projects, codeGraph, codeWorld, knowledge, wiki, jobs);
 
   let bootstrapTokenGenerated: string | null = null;
   if (config.bootstrapToken) {
@@ -70,6 +73,7 @@ export function createCoreContext(
     search,
     links,
     codeGraph,
+    codeWorld,
     knowledge,
     wiki,
     jobs,
