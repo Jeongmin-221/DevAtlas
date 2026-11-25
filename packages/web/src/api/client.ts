@@ -164,6 +164,7 @@ export const api = {
         sourceExists?: boolean;
         q?: string;
         tag?: string;
+        limit?: number;
       },
     ) => {
       const qs = new URLSearchParams();
@@ -173,6 +174,7 @@ export const api = {
       if (params?.sourceExists !== undefined) qs.set('sourceExists', String(params.sourceExists));
       if (params?.q) qs.set('q', params.q);
       if (params?.tag) qs.set('tag', params.tag);
+      if (params?.limit) qs.set('limit', String(params.limit));
       const qStr = qs.toString() ? `?${qs.toString()}` : '';
       return request<{ items: KnowledgeItem[] }>(
         `/api/v1/projects/${encodeURIComponent(projectRef)}/knowledge${qStr}`,

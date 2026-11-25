@@ -15,6 +15,7 @@ import type { DocumentCategory, KnowledgeItem, KnowledgeType } from '@devatlas/s
 import { api } from '../../api/client';
 import { EntityMarkdown } from '../../components/EntityMarkdown';
 import { useWorkspaceStore } from '../../stores/workspace';
+import { KnowledgeLibrary3D } from './KnowledgeLibrary3D';
 
 interface KnowledgeViewProps {
   projectSlug: string;
@@ -58,6 +59,7 @@ export const KnowledgeView: React.FC<KnowledgeViewProps> = ({ projectSlug }) => 
   const pendingNewKnowledgeRef = useWorkspaceStore((s) => s.pendingNewKnowledgeRef);
   const clearPendingRefs = useWorkspaceStore((s) => s.clearPendingRefs);
 
+  const [viewMode, setViewMode] = useState<'list' | 'library3d'>('list');
   const [typeFilter, setTypeFilter] = useState<string>('');
   const [docCategoryFilter, setDocCategoryFilter] = useState<string>('');
   const [searchQuery, setSearchQuery] = useState('');
@@ -73,12 +75,13 @@ export const KnowledgeView: React.FC<KnowledgeViewProps> = ({ projectSlug }) => 
   const [linkedCodeKey, setLinkedCodeKey] = useState('');
 
   const { data: listData, isLoading } = useQuery({
-    queryKey: ['knowledge', projectSlug, typeFilter, docCategoryFilter, searchQuery],
+    queryKey: ['knowledge', projectSlug, typeFilter, docCategoryFilter, searchQuery, viewMode],
     queryFn: () =>
       api.knowledge.list(projectSlug, {
-        type: typeFilter || undefined,
-        docCategory: docCategoryFilter || undefined,
+        type: viewMode === 'library3d' ? undefined : typeFilter || undefined,
+        docCategory: viewMode === 'library3d' ? undefined : docCategoryFilter || undefined,
         q: searchQuery.trim() || undefined,
+        limit: viewMode === 'library3d' ? 500 : 200,
       }),
   });
 
@@ -232,30 +235,73 @@ export const KnowledgeView: React.FC<KnowledgeViewProps> = ({ projectSlug }) => 
   };
 
   return (
-    <div className="flex h-full flex-col md:flex-row">
+    <div className="flex h-full flex-col">
+      {/* 상단 지식 저장소 보기 모드 전환 바 (기존 목록 보기 기본 유지 / 3D 도서관 전환) */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5">
+        <div className="flex items-center gap-2">
+          <h2 className="flex items-center gap-1.5 text-sm font-semibold">
+            <Lightbulb className="h-4 w-4 text-amber-400" /> 개발 지식 저장소
+          </h2>
+          <div className="inline-flex rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] p-0.5 text-xs">
+            <button
+              type="button"
+              onClick={() => setViewMode('list')}
+              className={`rounded px-2.5 py-1 font-medium cursor-pointer ${
+                viewMode === 'list'
+                  ? 'bg-[var(--bg-elevated)] text-amber-200'
+                  : 'text-[var(--text-secondary)] hover:text-white'
+              }`}
+            >
+              목록 보기
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('library3d')}
+              className={`rounded px-2.5 py-1 font-medium cursor-pointer ${
+                viewMode === 'library3d'
+                  ? 'bg-amber-600/80 text-white'
+                  : 'text-[var(--text-secondary)] hover:text-white'
+              }`}
+            >
+              3D 지식 도서관
+            </button>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={() => {
+            setViewMode('list');
+            setFormMode('create');
+            setTitle('');
+            setType('decision');
+            setSummary('');
+            setContentMd('');
+            setTagsInput('');
+            setLinkedCodeKey('');
+          }}
+          className="inline-flex items-center gap-1 rounded bg-amber-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-amber-500 cursor-pointer"
+        >
+          <Plus className="h-3.5 w-3.5" /> 새 지식
+        </button>
+      </div>
+
+      {viewMode === 'library3d' ? (
+        <div className="min-h-0 flex-1 overflow-hidden">
+          <KnowledgeLibrary3D
+            items={items}
+            selectedKnowledgeId={activeId}
+            onSelectKnowledge={(id) => {
+              selectKnowledge(id);
+              setFormMode('none');
+              setViewMode('list');
+            }}
+          />
+        </div>
+      ) : (
+      <div className="flex min-h-0 flex-1 flex-col md:flex-row">
       {/* 좌측 목록 + 필터 */}
       <div className="flex w-full shrink-0 flex-col border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] md:w-80 md:border-b-0 md:border-r">
         <div className="space-y-2 border-b border-[var(--border-subtle)] p-3">
-          <div className="flex items-center justify-between">
-            <h2 className="flex items-center gap-1.5 text-sm font-semibold">
-              <Lightbulb className="h-4 w-4 text-amber-400" /> 개발 지식 저장소
-            </h2>
-            <button
-              type="button"
-              onClick={() => {
-                setFormMode('create');
-                setTitle('');
-                setType('decision');
-                setSummary('');
-                setContentMd('');
-                setTagsInput('');
-                setLinkedCodeKey('');
-              }}
-              className="inline-flex items-center gap-1 rounded bg-amber-600 px-2 py-1 text-xs font-medium text-white hover:bg-amber-500 cursor-pointer"
-            >
-              <Plus className="h-3.5 w-3.5" /> 새 지식
-            </button>
-          </div>
 
           <div className="relative">
             <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-[var(--text-muted)]" />
@@ -736,6 +782,8 @@ export const KnowledgeView: React.FC<KnowledgeViewProps> = ({ projectSlug }) => 
           </div>
         )}
       </div>
+      </div>
+      )}
     </div>
   );
 };
