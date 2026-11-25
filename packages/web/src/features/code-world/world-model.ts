@@ -17,6 +17,9 @@ export interface WorldBuilding {
   /** 도시 로컬 좌표 */
   x: number;
   z: number;
+  /** 연속 세계 절대 좌표 */
+  worldX: number;
+  worldZ: number;
   width: number;
   depth: number;
   height: number;
@@ -32,38 +35,20 @@ export interface CityLibrary {
   countryKey: string;
   x: number;
   z: number;
+  worldX: number;
+  worldZ: number;
   wikiPages: Array<{ id: string; slug: string; title: string; category: string; hasStale: boolean }>;
   hasWiki: boolean;
 }
 
-export interface WorldCity {
-  id: string;
-  name: string;
-  countryKey: string;
-  /** 국가 로컬 좌표 */
-  x: number;
-  z: number;
-  radius: number;
-  buildings: WorldBuilding[];
-  library: CityLibrary;
-  busRoutes: TransportRoute[];
-  /** 외부 도시/국가와의 연결 요약 */
-  externalConnections: number;
-}
-
-export interface WorldCountry {
-  key: string;
-  name: string;
-  /** 세계 지도 좌표 */
-  x: number;
-  z: number;
-  radius: number;
-  groundColor: string;
-  accentColor: string;
-  cities: WorldCity[];
-  railRoutes: TransportRoute[];
-  fileCount: number;
-  symbolCount: number;
+export interface CityStreetGrid {
+  /** 도시 로컬 X축 도로 중심선들 */
+  roadXs: number[];
+  /** 도시 로컬 Z축 도로 중심선들 */
+  roadZs: number[];
+  halfW: number;
+  halfD: number;
+  blockStep: number;
 }
 
 export interface TransportRoute {
@@ -77,6 +62,41 @@ export interface TransportRoute {
   weight: number;
   start: [number, number, number];
   end: [number, number, number];
+  /** 연속 세계 좌표 기반 주행 경로 (버스는 직교 도로 교차로 경유) */
+  waypoints: Array<[number, number, number]>;
+}
+
+export interface WorldCity {
+  id: string;
+  name: string;
+  countryKey: string;
+  /** 국가 로컬 좌표 */
+  x: number;
+  z: number;
+  /** 연속 세계 절대 좌표 */
+  worldX: number;
+  worldZ: number;
+  radius: number;
+  streetGrid: CityStreetGrid;
+  buildings: WorldBuilding[];
+  library: CityLibrary;
+  busRoutes: TransportRoute[];
+  externalConnections: number;
+}
+
+export interface WorldCountry {
+  key: string;
+  name: string;
+  /** 세계 지도 절대 좌표 */
+  x: number;
+  z: number;
+  radius: number;
+  groundColor: string;
+  accentColor: string;
+  cities: WorldCity[];
+  railRoutes: TransportRoute[];
+  fileCount: number;
+  symbolCount: number;
 }
 
 export interface CodeWorldModel {
@@ -88,18 +108,19 @@ export interface CodeWorldModel {
   auxiliaryHiddenCount: number;
 }
 
-// MiniPoly 영감 파스텔 국가 지형 & 강조 팔레트
 const COUNTRY_BIOMES = [
-  { ground: '#9ac78d', accent: '#4f8da6' }, // Green Valley
-  { ground: '#a9c69a', accent: '#c87d65' }, // River Town
-  { ground: '#b4c59b', accent: '#6d9b8f' }, // Blue Coast
-  { ground: '#99b28c', accent: '#9d7fb2' }, // Mountain Basin
-  { ground: '#b8c996', accent: '#d19a56' }, // Meadow
-  { ground: '#a3bfa2', accent: '#5f87b8' }, // Highland
+  { ground: '#9ac78d', accent: '#4f8da6' },
+  { ground: '#a9c69a', accent: '#c87d65' },
+  { ground: '#b4c59b', accent: '#6d9b8f' },
+  { ground: '#99b28c', accent: '#9d7fb2' },
+  { ground: '#b8c996', accent: '#d19a56' },
+  { ground: '#a3bfa2', accent: '#5f87b8' },
 ];
 
 const WALL_PALETTE = ['#e8b49c', '#dfc092', '#e3c4a6', '#efc9ae', '#d9e4ea', '#ece3cf'];
 const ROOF_PALETTE = ['#b47562', '#977968', '#c89375', '#6e8ea4', '#7d9b85', '#a47766'];
+
+const BLOCK_STEP = 6.8; // 건물 사이 넉넉한 도시 블록 간격 (도로·보도·정원 포함)
 
 function hashStr(str: string): number {
   let h = 2166136261;
@@ -110,22 +131,13 @@ function hashStr(str: string): number {
   return Math.abs(h);
 }
 
-/**
- * 실제 파일 경로에서 국가(카테고리) 아래의 '도시(하위 모듈/디렉터리)' 이름을 추출한다.
- * 프로젝트 폴더 깊이가 1단계이든 5단계이든 자연스럽게 1개 도시로 집계한다.
- */
 function resolveCitySegment(filePath: string, countryName: string): string {
   const normalized = filePath.replace(/\\/g, '/');
   const prefix = countryName === 'root' ? '' : `${countryName}/`;
   const remainder = prefix && normalized.startsWith(prefix) ? normalized.slice(prefix.length) : normalized;
   const parts = remainder.split('/').filter(Boolean);
-  if (parts.length <= 1) {
-    return 'core';
-  }
-  // src/ 하위가 바로 나오는 경우 (예: packages/core/src/services/a.ts -> services)
-  if (parts[0] === 'src' && parts.length >= 3) {
-    return parts[1]!;
-  }
+  if (parts.length <= 1) return 'core';
+  if (parts[0] === 'src' && parts.length >= 3) return parts[1]!;
   return parts[0]!;
 }
 
@@ -141,7 +153,7 @@ function layoutCirclesWithoutOverlap(
   }
 
   const avgR = items.reduce((s, i) => s + i.radius, 0) / items.length;
-  const ringR = Math.max(avgR * 2.2, Math.sqrt(items.length) * (avgR + gap * 0.75));
+  const ringR = Math.max(avgR * 2.4, Math.sqrt(items.length) * (avgR + gap * 0.85));
   const goldenAngle = Math.PI * (3 - Math.sqrt(5));
 
   items.forEach((item, idx) => {
@@ -150,8 +162,7 @@ function layoutCirclesWithoutOverlap(
     pos.set(item.id, { x: Math.cos(theta) * r, z: Math.sin(theta) * r });
   });
 
-  // 결정적 반발 완화로 섬/도시 간 겹침 완전 방지
-  for (let iter = 0; iter < 28; iter += 1) {
+  for (let iter = 0; iter < 32; iter += 1) {
     for (let i = 0; i < items.length; i += 1) {
       for (let j = i + 1; j < items.length; j += 1) {
         const a = pos.get(items[i]!.id)!;
@@ -171,7 +182,6 @@ function layoutCirclesWithoutOverlap(
     }
   }
 
-  // 중심 정렬
   let cx = 0;
   let cz = 0;
   for (const p of pos.values()) {
@@ -188,10 +198,51 @@ function layoutCirclesWithoutOverlap(
   return pos;
 }
 
+function nearestValue(arr: number[], target: number): number {
+  let best = arr[0] ?? target;
+  let bestDist = Math.abs(best - target);
+  for (const v of arr) {
+    const d = Math.abs(v - target);
+    if (d < bestDist) {
+      best = v;
+      bestDist = d;
+    }
+  }
+  return best;
+}
+
 /**
- * 실제 정적 분석 CodeGraph와 LLM WikiPage 목록을
- * 세계(프로젝트) -> 국가(카테고리) -> 도시(하위 모듈) -> 건물(파일) + 도서관(위키) + 교통 경로로 매핑한다.
+ * 건물 A에서 건물 B까지 도시의 실제 직교 아스팔트 도로(교차로)를 따라 주행하는 웨이포인트 생성
  */
+function buildOrthogonalBusWaypoints(
+  city: WorldCity,
+  src: WorldBuilding,
+  dst: WorldBuilding,
+  y = 0.42,
+): Array<[number, number, number]> {
+  const { roadXs, roadZs } = city.streetGrid;
+  const sRoadZ = city.worldZ + nearestValue(roadZs, src.z + BLOCK_STEP * 0.48);
+  const dRoadZ = city.worldZ + nearestValue(roadZs, dst.z + BLOCK_STEP * 0.48);
+  const midRoadX = city.worldX + nearestValue(roadXs, (src.x + dst.x) / 2);
+
+  const raw: Array<[number, number, number]> = [
+    [src.worldX, y, sRoadZ],
+    [midRoadX, y, sRoadZ],
+    [midRoadX, y, dRoadZ],
+    [dst.worldX, y, dRoadZ],
+  ];
+
+  // 중복 인접 포인트 제거
+  const clean: Array<[number, number, number]> = [];
+  for (const pt of raw) {
+    const prev = clean[clean.length - 1];
+    if (!prev || Math.hypot(pt[0] - prev[0], pt[2] - prev[2]) > 0.15) {
+      clean.push(pt);
+    }
+  }
+  return clean.length >= 2 ? clean : [[src.worldX, y, sRoadZ], [dst.worldX, y, dRoadZ]];
+}
+
 export function buildCodeWorldModel(
   graph: CodeGraph,
   wikiPages: WikiPage[],
@@ -231,14 +282,10 @@ export function buildCodeWorldModel(
   const fileKeyToCityId = new Map<string, string>();
   const fileKeyToCountryKey = new Map<string, string>();
 
-  // 심볼 키 -> 파일 키 매핑 (호출/상속 엣지를 파일 단위로 집계하기 위함)
   const nodeKeyToFileKey = new Map<string, string>();
   for (const n of graph.nodes) {
-    if (n.kind === 'file') {
-      nodeKeyToFileKey.set(n.canonicalKey, n.canonicalKey);
-    } else if (n.filePath) {
-      nodeKeyToFileKey.set(n.canonicalKey, `file:${n.filePath}`);
-    }
+    if (n.kind === 'file') nodeKeyToFileKey.set(n.canonicalKey, n.canonicalKey);
+    else if (n.filePath) nodeKeyToFileKey.set(n.canonicalKey, `file:${n.filePath}`);
   }
 
   const preliminaryCountries: Array<{
@@ -254,7 +301,6 @@ export function buildCodeWorldModel(
       (a.filePath ?? a.canonicalKey).localeCompare(b.filePath ?? b.canonicalKey),
     );
 
-    // 1. 국가 내부 파일들을 하위 모듈(도시) 단위로 그룹화
     const cityGroups = new Map<string, CodeNode[]>();
     for (const file of catFiles) {
       const seg = resolveCitySegment(file.filePath ?? file.name, cat.name);
@@ -264,19 +310,32 @@ export function buildCodeWorldModel(
     }
 
     const sortedCityNames = Array.from(cityGroups.keys()).sort();
-    const cityPlans: Array<{ id: string; name: string; files: CodeNode[]; radius: number }> = [];
+    const cityPlans: Array<{
+      id: string;
+      name: string;
+      files: CodeNode[];
+      cols: number;
+      rows: number;
+      halfW: number;
+      halfD: number;
+      radius: number;
+    }> = [];
 
     for (const cityName of sortedCityNames) {
       const files = cityGroups.get(cityName)!;
       const cityId = `${cat.canonicalKey}::${cityName}`;
       const cols = Math.max(2, Math.ceil(Math.sqrt(files.length + 1)));
-      const cityRadius = Math.max(6.2, cols * 1.95 + 2.6);
-      cityPlans.push({ id: cityId, name: cityName, files, radius: cityRadius });
+      const rows = Math.max(2, Math.ceil((files.length + 1) / cols));
+      const halfW = (cols * BLOCK_STEP) / 2 + 1.4;
+      const halfD = (rows * BLOCK_STEP) / 2 + 1.4;
+      const radius = Math.hypot(halfW, halfD) + 2.2;
+      cityPlans.push({ id: cityId, name: cityName, files, cols, rows, halfW, halfD, radius });
     }
 
+    // 도시 간 넉넉한 초원·철도 공간 확보
     const cityCenters = layoutCirclesWithoutOverlap(
       cityPlans.map((c) => ({ id: c.id, radius: c.radius })),
-      5.5,
+      14,
     );
 
     const cities: WorldCity[] = [];
@@ -286,32 +345,40 @@ export function buildCodeWorldModel(
       const center = cityCenters.get(plan.id) ?? { x: 0, z: 0 };
       const buildings: WorldBuilding[] = [];
 
-      // 도시 내부 건물 배치: 중앙 광장에 도서관 배치, 주변 도로 블록에 파일 건물 배치
-      const cols = Math.max(2, Math.ceil(Math.sqrt(plan.files.length + 1)));
-      const step = 3.1;
+      // 직교 도로선 좌표 계산 (블록 경계마다 아스팔트 도로 배치)
+      const roadXs: number[] = [];
+      for (let c = 0; c <= plan.cols; c += 1) {
+        roadXs.push((c - plan.cols / 2) * BLOCK_STEP);
+      }
+      const roadZs: number[] = [];
+      for (let r = 0; r <= plan.rows; r += 1) {
+        roadZs.push((r - plan.rows / 2) * BLOCK_STEP);
+      }
+
+      // 각 블록 중심 슬롯 계산
       const slots: Array<[number, number]> = [];
-      const rows = Math.ceil((plan.files.length + 1) / cols);
-      for (let r = 0; r < rows; r += 1) {
-        for (let c = 0; c < cols; c += 1) {
-          const sx = (c - (cols - 1) / 2) * step;
-          const sz = (r - (rows - 1) / 2) * step;
+      for (let r = 0; r < plan.rows; r += 1) {
+        for (let c = 0; c < plan.cols; c += 1) {
+          const sx = (c - (plan.cols - 1) / 2) * BLOCK_STEP;
+          const sz = (r - (plan.rows - 1) / 2) * BLOCK_STEP;
           slots.push([sx, sz]);
         }
       }
-      // 도서관 위치 = 중심에 가장 가까운 슬롯
       slots.sort((a, b) => Math.hypot(a[0], a[1]) - Math.hypot(b[0], b[1]));
       const libSlot = slots.shift() ?? [0, 0];
 
       const cityFileKeys = new Set<string>();
 
       plan.files.forEach((file, idx) => {
-        const slot = slots[idx] ?? [(idx % cols) * step, Math.floor(idx / cols) * step];
+        const slot = slots[idx] ?? [(idx % plan.cols) * BLOCK_STEP, Math.floor(idx / plan.cols) * BLOCK_STEP];
         const symCount = symbolCountByFile.get(file.canonicalKey) ?? 0;
         const lineCount = Math.max(1, (file.endLine ?? 30) - (file.startLine ?? 1) + 1);
         countrySymbolCount += symCount;
 
-        // 로그 스케일로 건물 높이 균형 유지 (극단적으로 큰 파일이 도시를 망치지 않게 제한)
-        const height = Math.min(5.2, Math.max(1.05, 0.95 + Math.log2(symCount + 2) * 0.65 + Math.log2(lineCount + 10) * 0.16));
+        const height = Math.min(
+          6.0,
+          Math.max(1.2, 1.1 + Math.log2(symCount + 2) * 0.72 + Math.log2(lineCount + 10) * 0.18),
+        );
         const seed = hashStr(file.canonicalKey);
         const aux = isAuxiliaryNode(file);
 
@@ -328,8 +395,10 @@ export function buildCodeWorldModel(
           isAuxiliary: aux,
           x: slot[0],
           z: slot[1],
-          width: aux ? 1.25 : 1.5 + (seed % 3) * 0.14,
-          depth: aux ? 1.25 : 1.45 + ((seed >> 2) % 3) * 0.14,
+          worldX: 0, // 국가 좌표 확정 후 채움
+          worldZ: 0,
+          width: aux ? 1.65 : 2.1 + (seed % 3) * 0.2,
+          depth: aux ? 1.65 : 2.0 + ((seed >> 2) % 3) * 0.2,
           height,
           styleVariant: seed % 6,
           wallColor: aux ? '#c8d0d6' : WALL_PALETTE[seed % WALL_PALETTE.length]!,
@@ -343,7 +412,6 @@ export function buildCodeWorldModel(
         cityFileKeys.add(building.canonicalKey);
       });
 
-      // 이 도시(모듈)와 관련된 기존 LLM 위키 페이지 매칭 (없는 경우 빈 상태 유지, 임의 생성 금지)
       const matchedWiki = wikiPages
         .filter((page) => {
           const slugLower = page.slug.toLowerCase();
@@ -386,6 +454,8 @@ export function buildCodeWorldModel(
         countryKey: cat.canonicalKey,
         x: libSlot[0],
         z: libSlot[1],
+        worldX: 0,
+        worldZ: 0,
         wikiPages: matchedWiki,
         hasWiki: matchedWiki.length > 0,
       };
@@ -396,7 +466,16 @@ export function buildCodeWorldModel(
         countryKey: cat.canonicalKey,
         x: center.x,
         z: center.z,
+        worldX: 0,
+        worldZ: 0,
         radius: plan.radius,
+        streetGrid: {
+          roadXs,
+          roadZs,
+          halfW: plan.halfW,
+          halfD: plan.halfD,
+          blockStep: BLOCK_STEP,
+        },
         buildings,
         library,
         busRoutes: [],
@@ -407,24 +486,23 @@ export function buildCodeWorldModel(
       cityById.set(city.id, city);
     }
 
-    // 국가 섬 반경 계산
-    let maxExtent = 10;
+    let maxExtent = 18;
     for (const c of cities) {
-      maxExtent = Math.max(maxExtent, Math.hypot(c.x, c.z) + c.radius + 3.2);
+      maxExtent = Math.max(maxExtent, Math.hypot(c.x, c.z) + c.radius + 7);
     }
     preliminaryCountries.push({
       cat,
       cities,
-      radius: Math.min(34, maxExtent),
+      radius: maxExtent,
       fileCount: catFiles.length,
       symbolCount: countrySymbolCount,
     });
   }
 
-  // 2. 세계 지도 상 국가 섬 배치 (겹침 없음)
+  // 국가 섬 간 넉넉한 바다 간격
   const countryCenters = layoutCirclesWithoutOverlap(
     preliminaryCountries.map((c) => ({ id: c.cat.canonicalKey, radius: c.radius })),
-    12,
+    28,
   );
 
   const countries: WorldCountry[] = [];
@@ -433,6 +511,19 @@ export function buildCodeWorldModel(
   preliminaryCountries.forEach((pc, idx) => {
     const center = countryCenters.get(pc.cat.canonicalKey) ?? { x: 0, z: 0 };
     const biome = COUNTRY_BIOMES[idx % COUNTRY_BIOMES.length]!;
+
+    // 모든 도시·도서관·건물에 연속 세계 절대 좌표 부여
+    for (const city of pc.cities) {
+      city.worldX = center.x + city.x;
+      city.worldZ = center.z + city.z;
+      city.library.worldX = city.worldX + city.library.x;
+      city.library.worldZ = city.worldZ + city.library.z;
+      for (const b of city.buildings) {
+        b.worldX = city.worldX + b.x;
+        b.worldZ = city.worldZ + b.z;
+      }
+    }
+
     const country: WorldCountry = {
       key: pc.cat.canonicalKey,
       name: pc.cat.name,
@@ -450,7 +541,7 @@ export function buildCodeWorldModel(
     countryByKey.set(country.key, country);
   });
 
-  // 3. 실제 정적 분석 엣지를 비행기(국가 간) / 기차(도시 간) / 버스(파일 간) 경로로 집계
+  // 실제 정적 분석 엣지를 연속 세계 절대 좌표 기반 항공(비행기) / 철도(기차) / 직교 도로(버스) 경로로 집계
   const flightAcc = new Map<string, TransportRoute>();
   const railAccByCountry = new Map<string, Map<string, TransportRoute>>();
   const busAccByCity = new Map<string, Map<string, TransportRoute>>();
@@ -473,7 +564,6 @@ export function buildCodeWorldModel(
     const dstCityId = fileKeyToCityId.get(dstFileKey)!;
 
     if (srcCountryKey !== dstCountryKey) {
-      // 국가 간 의존성 -> 비행 항로
       const srcCountry = countryByKey.get(srcCountryKey)!;
       const dstCountry = countryByKey.get(dstCountryKey)!;
       const fKey = `${srcCountryKey}=>${dstCountryKey}::${edge.kind}`;
@@ -481,6 +571,8 @@ export function buildCodeWorldModel(
       if (existing) {
         existing.weight += edge.weight;
       } else {
+        const start: [number, number, number] = [srcCountry.x, 8, srcCountry.z];
+        const end: [number, number, number] = [dstCountry.x, 8, dstCountry.z];
         flightAcc.set(fKey, {
           id: `flight:${fKey}`,
           mode: 'airplane',
@@ -490,14 +582,14 @@ export function buildCodeWorldModel(
           targetLabel: dstCountry.name,
           kind: edge.kind,
           weight: edge.weight,
-          start: [srcCountry.x, 4.2, srcCountry.z],
-          end: [dstCountry.x, 4.2, dstCountry.z],
+          start,
+          end,
+          waypoints: [start, end],
         });
       }
       cityById.get(srcCityId)!.externalConnections += 1;
       cityById.get(dstCityId)!.externalConnections += 1;
     } else if (srcCityId !== dstCityId) {
-      // 같은 국가 내 도시 간 의존성 -> 철도(기차)
       const srcCity = cityById.get(srcCityId)!;
       const dstCity = cityById.get(dstCityId)!;
       const countryRailMap = railAccByCountry.get(srcCountryKey) ?? new Map<string, TransportRoute>();
@@ -507,6 +599,8 @@ export function buildCodeWorldModel(
       if (existing) {
         existing.weight += edge.weight;
       } else {
+        const start: [number, number, number] = [srcCity.worldX, 0.55, srcCity.worldZ];
+        const end: [number, number, number] = [dstCity.worldX, 0.55, dstCity.worldZ];
         countryRailMap.set(rKey, {
           id: `rail:${rKey}`,
           mode: 'train',
@@ -516,12 +610,13 @@ export function buildCodeWorldModel(
           targetLabel: dstCity.name,
           kind: edge.kind,
           weight: edge.weight,
-          start: [srcCity.x, 0.45, srcCity.z],
-          end: [dstCity.x, 0.45, dstCity.z],
+          start,
+          end,
+          waypoints: [start, end],
         });
       }
     } else {
-      // 같은 도시 내 파일 간 의존성/호출 -> 도로(버스)
+      const city = cityById.get(srcCityId)!;
       const cityBusMap = busAccByCity.get(srcCityId) ?? new Map<string, TransportRoute>();
       busAccByCity.set(srcCityId, cityBusMap);
       const bKey = `${srcFileKey}=>${dstFileKey}::${edge.kind}`;
@@ -529,6 +624,7 @@ export function buildCodeWorldModel(
       if (existing) {
         existing.weight += edge.weight;
       } else {
+        const waypoints = buildOrthogonalBusWaypoints(city, srcBuilding, dstBuilding, 0.45);
         cityBusMap.set(bKey, {
           id: `bus:${bKey}`,
           mode: 'bus',
@@ -538,8 +634,9 @@ export function buildCodeWorldModel(
           targetLabel: dstBuilding.name,
           kind: edge.kind,
           weight: edge.weight,
-          start: [srcBuilding.x, 0.35, srcBuilding.z],
-          end: [dstBuilding.x, 0.35, dstBuilding.z],
+          start: waypoints[0]!,
+          end: waypoints[waypoints.length - 1]!,
+          waypoints,
         });
       }
     }

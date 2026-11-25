@@ -192,6 +192,52 @@ export function addCodeBuilding(
   batch.addBox(x, y + 0.3, z + d / 2 + 0.025, Math.min(0.32, w * 0.24), 0.4, 0.04, '#8d7f69');
 }
 
+/** MiniPoly 스타일 도시 공원 블록 (잔디 + 산책로 + 연못/분수 + 벤치 + 나무) */
+export function addMiniPolyPark(batch: LowPolyBatch, x: number, y: number, z: number, seed = 0): void {
+  // 공원 잔디 대지
+  batch.addBox(x, y + 0.06, z, 4.4, 0.12, 4.4, '#8fbf7a');
+  // 십자 산책로
+  batch.addBox(x, y + 0.13, z, 4.2, 0.04, 0.65, '#e2d9c5');
+  batch.addBox(x, y + 0.13, z, 0.65, 0.04, 4.2, '#e2d9c5');
+  // 중앙 작은 연못/분수
+  batch.addCylinder(x, y + 0.16, z, 0.95, 0.12, 0.95, '#d5ccb8');
+  batch.addCylinder(x, y + 0.2, z, 0.78, 0.08, 0.78, '#69b9c4');
+  // 공원 벤치 2개
+  batch.addBox(x - 1.15, y + 0.24, z + 0.75, 0.65, 0.16, 0.24, '#9c7b5a');
+  batch.addBox(x + 1.15, y + 0.24, z - 0.75, 0.65, 0.16, 0.24, '#9c7b5a');
+  // 공원 나무 3그루
+  addLowPolyTree(batch, x - 1.5, y + 0.1, z - 1.4, 0.95, seed);
+  addLowPolyTree(batch, x + 1.45, y + 0.1, z + 1.4, 0.85, seed + 1);
+  addLowPolyTree(batch, x + 1.45, y + 0.1, z - 1.35, 0.75, seed + 2);
+}
+
+/** 도시 외곽 장식용 소형 주거 주택 (클릭 비대상, 코드 건물보다 아담한 MiniPoly 1층 박공 주택) */
+export function addAmbientCottage(batch: LowPolyBatch, x: number, y: number, z: number, seed = 0): void {
+  const walls = ['#efe1c6', '#ebd1bc', '#e5d8c5', '#f2dfd0'];
+  const roofs = ['#c7836c', '#b47a63', '#8ca496', '#a8836c'];
+  const wall = walls[Math.abs(seed) % walls.length]!;
+  const roof = roofs[Math.abs(seed >> 1) % roofs.length]!;
+  const w = 1.15;
+  const d = 1.05;
+  const h = 0.85 + (Math.abs(seed) % 3) * 0.12;
+
+  // 작은 정원 잔디
+  batch.addBox(x, y + 0.04, z, 1.85, 0.08, 1.85, '#a2c388');
+  // 1층 본체
+  batch.addBox(x, y + 0.08 + h / 2, z, w, h, d, wall);
+  // 박공 지붕
+  for (const side of [-1, 1]) {
+    batch.addBox(x + side * w * 0.24, y + 0.08 + h + 0.15, z, w * 0.58, 0.09, d + 0.12, roof, {
+      roll: -side * 0.5,
+    });
+  }
+  // 창문 + 마당 나무
+  batch.addBox(x, y + 0.08 + h * 0.52, z + d / 2 + 0.02, 0.42, 0.22, 0.03, '#b7d3df');
+  if (seed % 2 === 0) {
+    addLowPolyTree(batch, x + 0.72, y + 0.06, z + 0.62, 0.48, seed);
+  }
+}
+
 /** 도시 내 LLM 위키 도서관 건물 (일반 코드 건물과 외형적으로 명확히 구분되는 클래식 로우폴리 도서관) */
 export function addCityWikiLibrary(
   batch: LowPolyBatch,

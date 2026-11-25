@@ -16,9 +16,11 @@ import {
 } from 'lucide-react';
 import type { CodeEdgeKind } from '@devatlas/shared';
 import {
+  addAmbientCottage,
   addCityWikiLibrary,
   addCodeBuilding,
   addLowPolyTree,
+  addMiniPolyPark,
   createLowPolyAirplaneMesh,
   createLowPolyBusMesh,
   createLowPolyTrainMesh,
@@ -68,8 +70,8 @@ const ROUTE_COLORS: Record<CodeEdgeKind, string> = {
 };
 
 const MAX_ANIMATED_PLANES = 18;
-const MAX_ANIMATED_TRAINS = 18;
-const MAX_ANIMATED_BUSES = 24;
+const MAX_ANIMATED_TRAINS = 24;
+const MAX_ANIMATED_BUSES = 28;
 
 function disposeGroup(obj: THREE.Object3D): void {
   obj.traverse((child) => {
@@ -82,6 +84,55 @@ function disposeGroup(obj: THREE.Object3D): void {
       else mat?.dispose();
     }
   });
+}
+
+/** 웨이포인트 폴리라인 위 t ∈ [0, 1] 위치와 진행 방향 좌표 샘플링 */
+function samplePolyline(
+  pts: Array<[number, number, number]>,
+  t: number,
+  arcHeight: number,
+  out: THREE.Vector3,
+): void {
+  if (pts.length === 0) {
+    out.set(0, 0, 0);
+    return;
+  }
+  if (pts.length === 1) {
+    out.set(pts[0]![0], pts[0]![1], pts[0]![2]);
+    return;
+  }
+
+  let totalLen = 0;
+  const segLens: number[] = [];
+  for (let i = 0; i < pts.length - 1; i += 1) {
+    const a = pts[i]!;
+    const b = pts[i + 1]!;
+    const len = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+    segLens.push(len);
+    totalLen += len;
+  }
+
+  if (totalLen < 0.001) {
+    out.set(pts[0]![0], pts[0]![1], pts[0]![2]);
+    return;
+  }
+
+  let target = Math.max(0, Math.min(1, t)) * totalLen;
+  for (let i = 0; i < segLens.length; i += 1) {
+    const segLen = segLens[i]!;
+    if (target <= segLen || i === segLens.length - 1) {
+      const frac = segLen > 0.0001 ? Math.max(0, Math.min(1, target / segLen)) : 0;
+      const a = pts[i]!;
+      const b = pts[i + 1]!;
+      out.set(
+        a[0] + (b[0] - a[0]) * frac,
+        a[1] + (b[1] - a[1]) * frac + Math.sin(t * Math.PI) * arcHeight,
+        a[2] + (b[2] - a[2]) * frac,
+      );
+      return;
+    }
+    target -= segLen;
+  }
 }
 
 export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
@@ -104,7 +155,7 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
   const activeCountry = activeCountryKey ? world.countryByKey.get(activeCountryKey) ?? null : null;
   const activeCity = activeCityId ? world.cityById.get(activeCityId) ?? null : null;
 
-  // 검색 결과나 위키에서 특정 코드 노드(파일/심볼/카테고리)로 점프했을 때 해당 국가/도시로 자동 이동
+  // 검색 결과나 위키에서 코드 노드로 점프했을 때 해당 국가·도시로 부드럽게 이동
   useEffect(() => {
     if (!selectedNodeKey) return;
     if (selectedNodeKey.startsWith('category:')) {
@@ -127,7 +178,6 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
     }
   }, [selectedNodeKey, world]);
 
-  // 현재 레벨에서 유효한 국가/도시가 사라졌을 경우 안전하게 world로 복귀
   useEffect(() => {
     if (level === 'country' && !activeCountry) {
       setLevel('world');
@@ -138,11 +188,11 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
     }
   }, [level, activeCountry, activeCity]);
 
-  const activeRoutes = useMemo(() => {
-    if (level === 'world') return world.flightRoutes;
-    if (level === 'country' && activeCountry) return activeCountry.railRoutes;
-    if (level === 'city' && activeCity) return activeCity.busRoutes;
-    return [];
+  const activeRoutesCount = useMemo(() => {
+    if (level === 'world') return world.flightRoutes.length;
+    if (level === 'country' && activeCountry) return activeCountry.railRoutes.length;
+    if (level === 'city' && activeCity) return activeCity.busRoutes.length;
+    return 0;
   }, [level, world, activeCountry, activeCity]);
 
   const externalCountryFlights = useMemo(() => {
@@ -154,16 +204,16 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
 
   const stateRef = useRef({
     level,
-    activeCountry,
-    activeCity,
+    activeCountryKey,
+    activeCityId,
     selectedNodeKey,
     animateTraffic,
     onSelectNode,
   });
   stateRef.current = {
     level,
-    activeCountry,
-    activeCity,
+    activeCountryKey,
+    activeCityId,
     selectedNodeKey,
     animateTraffic,
     onSelectNode,
@@ -183,13 +233,15 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
       sub?: string;
       pos: THREE.Vector3;
       kind: 'country' | 'city' | 'building' | 'library';
+      countryKey: string;
+      cityId?: string;
       highlighted: boolean;
     }>;
     camTargetGoal: THREE.Vector3 | null;
     camPosGoal: THREE.Vector3 | null;
   } | null>(null);
 
-  // 1. MiniPoly 스타일 밝은 주간 WebGL 씬 초기화 (1회)
+  // 1. MiniPoly 스타일 밝은 주간 연속 세계 WebGL 씬 초기화 (1회)
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
@@ -197,12 +249,12 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
     const skyColor = new THREE.Color('#c6e2ed');
     const scene = new THREE.Scene();
     scene.background = skyColor;
-    scene.fog = new THREE.Fog(skyColor, 130, 320);
+    scene.fog = new THREE.Fog(skyColor, 260, 720);
 
     const width = container.clientWidth || 800;
     const height = container.clientHeight || 600;
-    const camera = new THREE.PerspectiveCamera(44, width / height, 0.5, 600);
-    camera.position.set(0, 52, 64);
+    const camera = new THREE.PerspectiveCamera(44, width / height, 0.5, 1400);
+    camera.position.set(0, 120, 150);
 
     const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
@@ -215,29 +267,28 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
     controls.dampingFactor = 0.08;
-    controls.maxPolarAngle = Math.PI * 0.46; // MiniPoly 스타일: 지면 아래로 내려가지 않도록 제한
-    controls.minPolarAngle = 0.25;
-    controls.minDistance = 8;
-    controls.maxDistance = 240;
+    controls.maxPolarAngle = Math.PI * 0.46;
+    controls.minPolarAngle = 0.22;
+    controls.minDistance = 10;
+    controls.maxDistance = 520;
 
-    // MiniPoly 조명 구성: 따뜻한 주간 햇빛 + 초원 반사광 + 부드러운 그림자
-    scene.add(new THREE.AmbientLight(0xffffff, 0.72));
+    scene.add(new THREE.AmbientLight(0xffffff, 0.74));
     scene.add(new THREE.HemisphereLight(0xfff1d7, 0x6a8067, 0.62));
-    const sun = new THREE.DirectionalLight(0xfff8e6, 1.5);
-    sun.position.set(42, 64, 34);
+    const sun = new THREE.DirectionalLight(0xfff8e6, 1.48);
+    sun.position.set(95, 140, 80);
     sun.castShadow = true;
     sun.shadow.mapSize.set(2048, 2048);
     sun.shadow.bias = -0.0005;
-    sun.shadow.camera.left = -85;
-    sun.shadow.camera.right = 85;
-    sun.shadow.camera.top = 85;
-    sun.shadow.camera.bottom = -85;
-    sun.shadow.camera.near = 5;
-    sun.shadow.camera.far = 220;
+    sun.shadow.camera.left = -180;
+    sun.shadow.camera.right = 180;
+    sun.shadow.camera.top = 180;
+    sun.shadow.camera.bottom = -180;
+    sun.shadow.camera.near = 10;
+    sun.shadow.camera.far = 420;
     scene.add(sun);
 
-    // 잔잔한 로우폴리 바다 평면 (바닥 격자·좌표축 없음)
-    const oceanGeo = new THREE.PlaneGeometry(700, 700);
+    // 광활한 잔잔한 바다 평면
+    const oceanGeo = new THREE.PlaneGeometry(2400, 2400);
     const oceanMat = new THREE.MeshStandardMaterial({
       color: '#69aebe',
       roughness: 0.88,
@@ -289,9 +340,7 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
 
     const onPointerDown = (e: PointerEvent) => {
       pointerDown = { x: e.clientX, y: e.clientY };
-      if (sceneRefs.current) {
-        sceneRefs.current.camPosGoal = null;
-      }
+      if (sceneRefs.current) sceneRefs.current.camPosGoal = null;
     };
 
     const onPointerMove = (e: PointerEvent) => {
@@ -308,7 +357,36 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
         return;
       }
 
-      if (hit.pickType === 'country') {
+      if (hit.pickType === 'building') {
+        const canonicalKey = String(hit.canonicalKey);
+        const cityId = String(hit.cityId);
+        const countryKey = String(hit.countryKey);
+        setSelectedRoute(null);
+        setSelectedLibrary(null);
+        setActiveCountryKey(countryKey);
+        setActiveCityId(cityId);
+        setLevel('city');
+        stateRef.current.onSelectNode(canonicalKey);
+      } else if (hit.pickType === 'library') {
+        const lib = hit.library as CityLibrary;
+        setSelectedRoute(null);
+        setSelectedLibrary(lib);
+        setActiveCountryKey(lib.countryKey);
+        setActiveCityId(lib.cityId);
+        setLevel('city');
+      } else if (hit.pickType === 'route') {
+        const route = hit.route as TransportRoute;
+        setSelectedLibrary(null);
+        setSelectedRoute(route);
+      } else if (hit.pickType === 'city') {
+        const cityId = String(hit.cityId);
+        const countryKey = String(hit.countryKey);
+        setSelectedRoute(null);
+        setSelectedLibrary(null);
+        setActiveCountryKey(countryKey);
+        setActiveCityId(cityId);
+        setLevel('city');
+      } else if (hit.pickType === 'country') {
         const key = String(hit.countryKey);
         setSelectedRoute(null);
         setSelectedLibrary(null);
@@ -316,25 +394,6 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
         setActiveCityId(null);
         setLevel('country');
         stateRef.current.onSelectNode(key);
-      } else if (hit.pickType === 'city') {
-        const cityId = String(hit.cityId);
-        setSelectedRoute(null);
-        setSelectedLibrary(null);
-        setActiveCityId(cityId);
-        setLevel('city');
-      } else if (hit.pickType === 'building') {
-        const canonicalKey = String(hit.canonicalKey);
-        setSelectedRoute(null);
-        setSelectedLibrary(null);
-        stateRef.current.onSelectNode(canonicalKey);
-      } else if (hit.pickType === 'library') {
-        const lib = hit.library as CityLibrary;
-        setSelectedRoute(null);
-        setSelectedLibrary(lib);
-      } else if (hit.pickType === 'route') {
-        const route = hit.route as TransportRoute;
-        setSelectedLibrary(null);
-        setSelectedRoute(route);
       }
     };
 
@@ -368,67 +427,61 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
       if (!refs) return;
 
       if (refs.camTargetGoal) {
-        controls.target.lerp(refs.camTargetGoal, 0.09);
-        if (controls.target.distanceTo(refs.camTargetGoal) < 0.15) {
-          refs.camTargetGoal = null;
-        }
+        controls.target.lerp(refs.camTargetGoal, 0.085);
+        if (controls.target.distanceTo(refs.camTargetGoal) < 0.2) refs.camTargetGoal = null;
       }
       if (refs.camPosGoal) {
         camera.position.lerp(refs.camPosGoal, 0.075);
-        if (camera.position.distanceTo(refs.camPosGoal) < 0.35) {
-          refs.camPosGoal = null;
-        }
+        if (camera.position.distanceTo(refs.camPosGoal) < 0.4) refs.camPosGoal = null;
       }
 
-      // 교통수단(비행기/기차/버스) 이동 애니메이션 (React 상태 변경 없이 Three.js 직접 업데이트)
+      // 비행기(세계) + 기차(도시 간 철도) + 버스(도시 내 직교 도로) 연속 주행
       if (stateRef.current.animateTraffic && refs.vehicles.length > 0) {
         for (const v of refs.vehicles) {
           v.phase = (v.phase + dt * v.speed) % 1;
           const t = v.phase;
-          const [sx, sy, sz] = v.route.start;
-          const [ex, ey, ez] = v.route.end;
-          const x = sx + (ex - sx) * t;
-          const z = sz + (ez - sz) * t;
-          const y = sy + (ey - sy) * t + Math.sin(t * Math.PI) * v.arcHeight;
-          tmpPos.set(x, y, z);
-
-          const nt = Math.min(0.999, t + 0.02);
-          const nx = sx + (ex - sx) * nt;
-          const nz = sz + (ez - sz) * nt;
-          const ny = sy + (ey - sy) * nt + Math.sin(nt * Math.PI) * v.arcHeight;
-          tmpNext.set(nx, ny, nz);
-
+          const nt = Math.min(0.999, t + 0.015);
+          samplePolyline(v.route.waypoints, t, v.arcHeight, tmpPos);
+          samplePolyline(v.route.waypoints, nt, v.arcHeight, tmpNext);
           v.mesh.position.copy(tmpPos);
-          v.mesh.lookAt(tmpNext);
+          if (tmpPos.distanceToSquared(tmpNext) > 0.0001) {
+            v.mesh.lookAt(tmpNext);
+          }
         }
       }
 
       controls.update();
       renderer.render(scene, camera);
 
-      // 5프레임마다 거리(LOD) 기반 간결 라벨 투영
+      // 5프레임마다 카메라 거리 & 현재 레벨 기반 LOD 라벨 투영
       frame += 1;
       if (frame % 5 === 0) {
         const w = container.clientWidth || 800;
         const h = container.clientHeight || 600;
-        const camDist = camera.position.distanceTo(controls.target);
-        const maxCount = camDist < 36 ? 28 : 18;
+        const { level: curLevel, activeCountryKey: cKey, activeCityId: cId } = stateRef.current;
 
         const candidates = refs.labelAnchors
           .map((a) => ({ anchor: a, dist: camera.position.distanceTo(a.pos) }))
-          .filter((item) => {
-            if (item.anchor.highlighted || item.anchor.kind === 'country' || item.anchor.kind === 'library') {
-              return true;
+          .filter(({ anchor, dist }) => {
+            if (anchor.highlighted) return true;
+            if (curLevel === 'world') return anchor.kind === 'country';
+            if (curLevel === 'country') {
+              if (anchor.kind === 'country' && anchor.countryKey !== cKey) return dist < 240;
+              if (anchor.kind === 'city' && anchor.countryKey === cKey) return true;
+              return false;
             }
-            if (item.anchor.kind === 'city') return item.dist < 95;
-            return item.dist < 42;
+            // city level
+            if (anchor.kind === 'library' && anchor.cityId === cId) return true;
+            if (anchor.kind === 'city' && anchor.cityId !== cId && anchor.countryKey === cKey) return dist < 130;
+            if (anchor.kind === 'building' && anchor.cityId === cId) return dist < 48;
+            return false;
           })
           .sort((a, b) => {
-            const pA = a.anchor.highlighted ? 1000 : a.anchor.kind === 'library' ? 600 : 100 - a.dist;
-            const pB = b.anchor.highlighted ? 1000 : b.anchor.kind === 'library' ? 600 : 100 - b.dist;
+            const pA = a.anchor.highlighted ? 1000 : a.anchor.kind === 'library' ? 700 : 120 - a.dist;
+            const pB = b.anchor.highlighted ? 1000 : b.anchor.kind === 'library' ? 700 : 120 - b.dist;
             return pB - pA;
           })
-          .slice(0, maxCount);
+          .slice(0, 26);
 
         const nextLabels: ProjectedWorldLabel[] = [];
         for (const { anchor } of candidates) {
@@ -464,7 +517,7 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
     };
   }, []);
 
-  // 2. 현재 탐색 단계(세계 지도 / 국가 내부 / 도시 내부)에 맞는 로우폴리 3D 씬 구성
+  // 2. 하나의 연속된 전체 로우폴리 세계(모든 국가 + 모든 도시 + 직교 도로망 + 철도 + 항공 + 버스) 구축
   useEffect(() => {
     const refs = sceneRefs.current;
     if (!refs) return;
@@ -481,43 +534,330 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
     const labelAnchors: typeof refs.labelAnchors = [];
     const batch = new LowPolyBatch();
 
-    const addIslandDisc = (x: number, z: number, radius: number, groundColor: string, pickMeta?: Record<string, unknown>) => {
-      // 모래 해안 기단
-      const shoreGeo = new THREE.CylinderGeometry(radius * 1.04, radius * 1.12, 0.55, 10);
-      const shoreMat = new THREE.MeshStandardMaterial({ color: '#d9d7b1', roughness: 0.9, flatShading: true });
-      const shore = new THREE.Mesh(shoreGeo, shoreMat);
-      shore.position.set(x, -0.22, z);
+    let totalTrainVehicles = 0;
+    let totalBusVehicles = 0;
+
+    // 선택된 건물과 연결된 건물 집합 계산
+    const connectedBuildings = new Set<string>();
+    if (selectedNodeKey && activeCity) {
+      for (const r of activeCity.busRoutes) {
+        if (r.sourceId === selectedNodeKey) connectedBuildings.add(r.targetId);
+        if (r.targetId === selectedNodeKey) connectedBuildings.add(r.sourceId);
+      }
+    }
+
+    for (const country of world.countries) {
+      // 국가 대륙 섬 (모래 해안 + 넓은 초원 대륙)
+      const shore = new THREE.Mesh(
+        new THREE.CylinderGeometry(country.radius * 1.03, country.radius * 1.09, 0.55, 14),
+        new THREE.MeshStandardMaterial({ color: '#d9d7b1', roughness: 0.9, flatShading: true }),
+      );
+      shore.position.set(country.x, -0.22, country.z);
       shore.receiveShadow = true;
       worldGroup.add(shore);
 
-      // 초원 지형
-      const landGeo = new THREE.CylinderGeometry(radius, radius * 1.03, 0.45, 10);
-      const landMat = new THREE.MeshStandardMaterial({ color: groundColor, roughness: 0.88, flatShading: true });
-      const land = new THREE.Mesh(landGeo, landMat);
-      land.position.set(x, 0.08, z);
+      const land = new THREE.Mesh(
+        new THREE.CylinderGeometry(country.radius, country.radius * 1.02, 0.45, 14),
+        new THREE.MeshStandardMaterial({ color: country.groundColor, roughness: 0.88, flatShading: true }),
+      );
+      land.position.set(country.x, 0.08, country.z);
       land.receiveShadow = true;
-      if (pickMeta) {
-        land.userData = pickMeta;
-        pickables.push(land);
-      }
+      land.userData = { pickType: 'country', countryKey: country.key };
       worldGroup.add(land);
-    };
+      pickables.push(land);
 
-    const addRoutePathAndVehicle = (
-      route: TransportRoute,
-      index: number,
-      maxVehicles: number,
-      highlighted: boolean,
-    ) => {
+      // 대륙 외곽 로우폴리 언덕 & 숲 (MiniPoly 자연 풍경)
+      const treeRing = Math.min(18, Math.max(8, Math.floor(country.radius * 0.35)));
+      for (let t = 0; t < treeRing; t += 1) {
+        const a = (t / treeRing) * Math.PI * 2 + country.x * 0.03;
+        const r = country.radius * 0.88;
+        addLowPolyTree(batch, country.x + Math.cos(a) * r, 0.3, country.z + Math.sin(a) * r, 1.35, t);
+      }
+
+      labelAnchors.push({
+        id: country.key,
+        text: country.name,
+        sub: `도시 ${country.cities.length} · 파일 ${country.fileCount}`,
+        pos: new THREE.Vector3(country.x, 8.5, country.z),
+        kind: 'country',
+        countryKey: country.key,
+        highlighted: selectedNodeKey === country.key,
+      });
+
+      // 국가 내부의 모든 도시를 실제 좌표에 연속 렌더링 (외딴섬 없음!)
+      for (const city of country.cities) {
+        const { roadXs, roadZs, halfW, halfD } = city.streetGrid;
+        const isCurrentCity = activeCityId === city.id;
+
+        // 도시 보도(Sidewalk) 기반 블록
+        const sidewalk = new THREE.Mesh(
+          new THREE.BoxGeometry(halfW * 2, 0.22, halfD * 2),
+          new THREE.MeshStandardMaterial({ color: '#ddd6c6', roughness: 0.92, flatShading: true }),
+        );
+        sidewalk.position.set(city.worldX, 0.32, city.worldZ);
+        sidewalk.receiveShadow = true;
+        sidewalk.userData = { pickType: 'city', cityId: city.id, countryKey: country.key };
+        worldGroup.add(sidewalk);
+        pickables.push(sidewalk);
+
+        // MiniPoly 스타일 직교 아스팔트 도로망 (남북 + 동서 도로 + 중앙 차선)
+        for (const rx of roadXs) {
+          batch.addBox(city.worldX + rx, 0.44, city.worldZ, 1.55, 0.05, halfD * 2, '#525a63');
+          const dashCount = Math.max(2, Math.floor((halfD * 2) / 2.4));
+          for (let di = 0; di < dashCount; di += 1) {
+            const dz = -halfD + 1.2 + di * 2.4;
+            batch.addBox(city.worldX + rx, 0.47, city.worldZ + dz, 0.1, 0.02, 0.9, '#e8e4d5');
+          }
+        }
+        for (const rz of roadZs) {
+          batch.addBox(city.worldX, 0.445, city.worldZ + rz, halfW * 2, 0.05, 1.55, '#525a63');
+          const dashCount = Math.max(2, Math.floor((halfW * 2) / 2.4));
+          for (let di = 0; di < dashCount; di += 1) {
+            const dx = -halfW + 1.2 + di * 2.4;
+            batch.addBox(city.worldX + dx, 0.475, city.worldZ + rz, 0.9, 0.02, 0.1, '#e8e4d5');
+          }
+        }
+
+        // 도시 내 공원 배치 (비어있는 블록 슬롯에 MiniPoly 공원 조성)
+        const occupiedSlots = new Set<string>([
+          `${Math.round(city.library.x)},${Math.round(city.library.z)}`,
+          ...city.buildings.map((b) => `${Math.round(b.x)},${Math.round(b.z)}`),
+        ]);
+        const step = city.streetGrid.blockStep;
+        let parkIdx = 0;
+        for (let ri = 0; ri < roadZs.length - 1; ri += 1) {
+          for (let ci = 0; ci < roadXs.length - 1; ci += 1) {
+            const sx = (roadXs[ci]! + roadXs[ci + 1]!) / 2;
+            const sz = (roadZs[ri]! + roadZs[ri + 1]!) / 2;
+            const key = `${Math.round(sx)},${Math.round(sz)}`;
+            if (!occupiedSlots.has(key)) {
+              addMiniPolyPark(batch, city.worldX + sx, 0.43, city.worldZ + sz, parkIdx++);
+            }
+          }
+        }
+        // 빈 슬롯이 없어도 도시 입구 쪽에 미니 공원 1개 배치
+        if (parkIdx === 0) {
+          addMiniPolyPark(batch, city.worldX + halfW + 2.6, 0.25, city.worldZ, 7);
+        }
+
+        // 도시 외곽 아기자기한 주거 구역 (장식용 소형 주택 + 가로수, 코드 건물과 명확히 구분)
+        const cottageRingOffset = 2.6;
+        const cottageCountX = Math.max(2, Math.min(5, Math.floor((halfW * 2) / step)));
+        for (let ci = 0; ci < cottageCountX; ci += 1) {
+          const cx = city.worldX - halfW + 2.2 + ci * (step * 0.85);
+          addAmbientCottage(batch, cx, 0.28, city.worldZ - halfD - cottageRingOffset, ci + 1);
+          addAmbientCottage(batch, cx + 1.2, 0.28, city.worldZ + halfD + cottageRingOffset, ci + 5);
+        }
+        addAmbientCottage(batch, city.worldX - halfW - cottageRingOffset, 0.28, city.worldZ - 1.8, 9);
+        addAmbientCottage(batch, city.worldX - halfW - cottageRingOffset, 0.28, city.worldZ + 1.8, 11);
+
+        // 도시 내 LLM 위키 도서관 (중앙 광장)
+        addCityWikiLibrary(batch, {
+          x: city.library.worldX,
+          y: 0.45,
+          z: city.library.worldZ,
+          hasWiki: city.library.hasWiki,
+        });
+
+        // 도서관 클릭 히트박스 (현재 국가/도시에서 바로 클릭 가능)
+        if (activeCountryKey === country.key || isCurrentCity) {
+          const libHit = new THREE.Mesh(
+            new THREE.BoxGeometry(3.0, 3.4, 2.8),
+            new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false }),
+          );
+          libHit.position.set(city.library.worldX, 2.0, city.library.worldZ);
+          libHit.userData = { pickType: 'library', library: city.library };
+          worldGroup.add(libHit);
+          pickables.push(libHit);
+        }
+
+        labelAnchors.push({
+          id: city.id,
+          text: city.name,
+          sub: `건물 ${city.buildings.length}${city.library.hasWiki ? ' · 위키' : ''}`,
+          pos: new THREE.Vector3(city.worldX, 5.8, city.worldZ),
+          kind: 'city',
+          countryKey: country.key,
+          cityId: city.id,
+          highlighted: isCurrentCity,
+        });
+
+        labelAnchors.push({
+          id: city.library.id,
+          text: `${city.name} 위키 도서관`,
+          sub: city.library.hasWiki ? `${city.library.wikiPages.length}개` : '미작성',
+          pos: new THREE.Vector3(city.library.worldX, 4.4, city.library.worldZ),
+          kind: 'library',
+          countryKey: country.key,
+          cityId: city.id,
+          highlighted: selectedLibrary?.id === city.library.id,
+        });
+
+        // 도시 내 모든 소스코드 건물 (LowPolyBatch로 전체 월드 통합 인스턴싱!)
+        for (const b of city.buildings) {
+          const isSel = selectedNodeKey === b.canonicalKey;
+          const isConn = isCurrentCity && connectedBuildings.has(b.canonicalKey);
+
+          addCodeBuilding(batch, {
+            x: b.worldX,
+            y: 0.45,
+            z: b.worldZ,
+            width: b.width,
+            depth: b.depth,
+            height: b.height,
+            wallColor: b.wallColor,
+            roofColor: b.roofColor,
+            variant: b.styleVariant,
+          });
+
+          if (isSel || isConn) {
+            const ring = new THREE.Mesh(
+              new THREE.RingGeometry(Math.max(b.width, b.depth) * 0.65, Math.max(b.width, b.depth) * 0.85, 24),
+              new THREE.MeshBasicMaterial({ color: isSel ? '#0284c7' : '#f59e0b', side: THREE.DoubleSide }),
+            );
+            ring.rotation.x = -Math.PI / 2;
+            ring.position.set(b.worldX, 0.54, b.worldZ);
+            worldGroup.add(ring);
+          }
+
+          if (isCurrentCity || activeCountryKey === country.key) {
+            const hit = new THREE.Mesh(
+              new THREE.BoxGeometry(b.width + 0.3, b.height + 0.6, b.depth + 0.3),
+              new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false }),
+            );
+            hit.position.set(b.worldX, 0.45 + (b.height + 0.4) / 2, b.worldZ);
+            hit.userData = {
+              pickType: 'building',
+              canonicalKey: b.canonicalKey,
+              cityId: city.id,
+              countryKey: country.key,
+            };
+            worldGroup.add(hit);
+            pickables.push(hit);
+
+            labelAnchors.push({
+              id: b.canonicalKey,
+              text: b.name,
+              sub: b.symbolCount > 0 ? `심볼 ${b.symbolCount}` : undefined,
+              pos: new THREE.Vector3(b.worldX, b.height + 1.3, b.worldZ),
+              kind: 'building',
+              countryKey: country.key,
+              cityId: city.id,
+              highlighted: isSel || isConn,
+            });
+          }
+        }
+
+        // 도시 내 파일 간 버스 (현재 도시 또는 현재 국가 내부에서 직교 도로 위 주행!)
+        if (isCurrentCity || activeCountryKey === country.key) {
+          const busLimit = isCurrentCity ? MAX_ANIMATED_BUSES : 6;
+          city.busRoutes.slice(0, busLimit).forEach((route, bIdx) => {
+            const isSel =
+              selectedRoute?.id === route.id ||
+              (selectedNodeKey !== null &&
+                (route.sourceId === selectedNodeKey || route.targetId === selectedNodeKey));
+
+            // 선택된 건물/경로와 연결된 도로 구간만 선명한 색상 라인으로 강조
+            if (isSel) {
+              const pts = route.waypoints.map((p) => new THREE.Vector3(p[0], 0.52, p[2]));
+              const line = new THREE.Line(
+                new THREE.BufferGeometry().setFromPoints(pts),
+                new THREE.LineBasicMaterial({ color: ROUTE_COLORS[route.kind] ?? '#0284c7' }),
+              );
+              worldGroup.add(line);
+            }
+
+            if (totalBusVehicles < MAX_ANIMATED_BUSES) {
+              const busMesh = createLowPolyBusMesh(ROUTE_COLORS[route.kind] ?? '#329b80');
+              busMesh.scale.setScalar(0.95);
+              busMesh.userData = { pickType: 'route', route };
+              worldGroup.add(busMesh);
+              pickables.push(busMesh);
+              vehicles.push({
+                mesh: busMesh,
+                route,
+                phase: (bIdx * 0.31) % 1,
+                speed: 0.16,
+                arcHeight: 0,
+              });
+              totalBusVehicles += 1;
+            }
+          });
+        }
+      }
+
+      // 국가 내부 도시 간 철도 & 기차 (도시 내부로 들어가도 인접 도시로 이어지는 철도·기차가 그대로 보임!)
+      country.railRoutes.forEach((route, rIdx) => {
+        const [sx, , sz] = route.start;
+        const [ex, , ez] = route.end;
+        const len = Math.hypot(ex - sx, ez - sz);
+        if (len > 0.5) {
+          const midX = (sx + ex) / 2;
+          const midZ = (sz + ez) / 2;
+          const yaw = Math.atan2(ex - sx, ez - sz);
+          const isSel = selectedRoute?.id === route.id;
+
+          // 철도 자갈 노반
+          const rail = new THREE.Mesh(
+            new THREE.BoxGeometry(isSel ? 1.15 : 0.9, 0.1, len),
+            new THREE.MeshStandardMaterial({
+              color: isSel ? ROUTE_COLORS[route.kind] : '#7b6f63',
+              roughness: 0.88,
+            }),
+          );
+          rail.position.set(midX, 0.36, midZ);
+          rail.rotation.y = yaw;
+          rail.receiveShadow = true;
+          rail.userData = { pickType: 'route', route };
+          worldGroup.add(rail);
+          pickables.push(rail);
+
+          // 목재 침목 (간격 배치)
+          const ties = Math.min(28, Math.floor(len / 2.2));
+          for (let ti = 1; ti < ties; ti += 1) {
+            const frac = ti / ties;
+            batch.addBox(
+              sx + (ex - sx) * frac,
+              0.42,
+              sz + (ez - sz) * frac,
+              1.1,
+              0.04,
+              0.24,
+              '#594a3d',
+              { yaw },
+            );
+          }
+        }
+
+        if (totalTrainVehicles < MAX_ANIMATED_TRAINS) {
+          const trainMesh = createLowPolyTrainMesh(ROUTE_COLORS[route.kind] ?? '#d98a2b');
+          trainMesh.scale.setScalar(1.15);
+          trainMesh.userData = { pickType: 'route', route };
+          worldGroup.add(trainMesh);
+          pickables.push(trainMesh);
+          vehicles.push({
+            mesh: trainMesh,
+            route,
+            phase: (rIdx * 0.27) % 1,
+            speed: 0.12,
+            arcHeight: 0,
+          });
+          totalTrainVehicles += 1;
+        }
+      });
+    }
+
+    // 국가 간 비행 항로 & 비행기 (세계 어디서나 하늘 위로 연결성 확인 가능)
+    world.flightRoutes.forEach((route, fIdx) => {
       const [sx, sy, sz] = route.start;
       const [ex, ey, ez] = route.end;
-      const arcH = route.mode === 'airplane' ? Math.min(12, Math.max(4.5, Math.hypot(ex - sx, ez - sz) * 0.16)) : 0;
-      const colorHex = ROUTE_COLORS[route.kind] ?? '#3b82f6';
+      const arcH = Math.min(22, Math.max(9, Math.hypot(ex - sx, ez - sz) * 0.14));
+      const isSel = selectedRoute?.id === route.id;
+      const colorHex = ROUTE_COLORS[route.kind] ?? '#2b82b8';
 
       const pts: THREE.Vector3[] = [];
-      const steps = route.mode === 'airplane' ? 16 : 2;
-      for (let i = 0; i <= steps; i += 1) {
-        const t = i / steps;
+      for (let i = 0; i <= 18; i += 1) {
+        const t = i / 18;
         pts.push(
           new THREE.Vector3(
             sx + (ex - sx) * t,
@@ -526,316 +866,70 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
           ),
         );
       }
-
-      if (route.mode === 'airplane') {
-        const lineGeo = new THREE.BufferGeometry().setFromPoints(pts);
-        const lineMat = new THREE.LineDashedMaterial({
+      const line = new THREE.Line(
+        new THREE.BufferGeometry().setFromPoints(pts),
+        new THREE.LineDashedMaterial({
           color: colorHex,
-          dashSize: 1.2,
-          gapSize: 0.7,
+          dashSize: 2.2,
+          gapSize: 1.4,
           transparent: true,
-          opacity: highlighted ? 0.92 : 0.48,
-        });
-        const line = new THREE.Line(lineGeo, lineMat);
-        line.computeLineDistances();
-        worldGroup.add(line);
-      } else {
-        // 철도(기차) 또는 도시 도로(버스) 스트립
-        const len = Math.hypot(ex - sx, ez - sz);
-        if (len > 0.2) {
-          const midX = (sx + ex) / 2;
-          const midZ = (sz + ez) / 2;
-          const yaw = Math.atan2(ex - sx, ez - sz);
-          const stripW = route.mode === 'train' ? 0.55 : highlighted ? 0.52 : 0.36;
-          const stripColor =
-            route.mode === 'train'
-              ? highlighted
-                ? colorHex
-                : '#7c6f64'
-              : highlighted
-                ? colorHex
-                : '#737d87';
-          const roadGeo = new THREE.BoxGeometry(stripW, 0.08, len);
-          const roadMat = new THREE.MeshStandardMaterial({
-            color: stripColor,
-            roughness: 0.85,
-            transparent: !highlighted,
-            opacity: highlighted ? 1 : 0.72,
-          });
-          const road = new THREE.Mesh(roadGeo, roadMat);
-          road.position.set(midX, 0.32, midZ);
-          road.rotation.y = yaw;
-          road.receiveShadow = true;
-          road.userData = { pickType: 'route', route };
-          worldGroup.add(road);
-          pickables.push(road);
-        }
-      }
+          opacity: isSel ? 0.95 : level === 'world' ? 0.55 : 0.22,
+        }),
+      );
+      line.computeLineDistances();
+      worldGroup.add(line);
 
-      // 교통수단 모델 (수량 제한으로 성능 유지)
-      if (index < maxVehicles) {
-        const mesh =
-          route.mode === 'airplane'
-            ? createLowPolyAirplaneMesh(colorHex)
-            : route.mode === 'train'
-              ? createLowPolyTrainMesh(colorHex)
-              : createLowPolyBusMesh(colorHex);
-        mesh.scale.setScalar(route.mode === 'airplane' ? 1.15 : route.mode === 'train' ? 1.0 : 0.85);
-        mesh.userData = { pickType: 'route', route };
-        const initPhase = (index * 0.37) % 1;
-        const ix = sx + (ex - sx) * initPhase;
-        const iz = sz + (ez - sz) * initPhase;
-        const iy = sy + (ey - sy) * initPhase + Math.sin(initPhase * Math.PI) * arcH;
-        mesh.position.set(ix, iy, iz);
-        worldGroup.add(mesh);
-        pickables.push(mesh);
-
+      if (fIdx < MAX_ANIMATED_PLANES) {
+        const plane = createLowPolyAirplaneMesh(colorHex);
+        plane.scale.setScalar(1.45);
+        plane.userData = { pickType: 'route', route };
+        worldGroup.add(plane);
+        pickables.push(plane);
         vehicles.push({
-          mesh,
+          mesh: plane,
           route,
-          phase: initPhase,
-          speed: route.mode === 'airplane' ? 0.14 : route.mode === 'train' ? 0.18 : 0.24,
+          phase: (fIdx * 0.37) % 1,
+          speed: 0.085,
           arcHeight: arcH,
         });
       }
-    };
-
-    if (level === 'world') {
-      // --- 1단계: 세계 지도 (국가 섬 + 축소 도시 + 비행 항로 + 비행기) ---
-      let maxR = 24;
-      for (const country of world.countries) {
-        maxR = Math.max(maxR, Math.hypot(country.x, country.z) + country.radius);
-        addIslandDisc(country.x, country.z, country.radius, country.groundColor, {
-          pickType: 'country',
-          countryKey: country.key,
-        });
-
-        // 국가 내부 축소 도시 실루엣 + 숲
-        for (const city of country.cities) {
-          const cx = country.x + city.x * 0.58;
-          const cz = country.z + city.z * 0.58;
-          const towerH = Math.min(3.4, 1.1 + Math.log2(city.buildings.length + 1) * 0.65);
-          batch.addBox(cx, 0.32 + towerH / 2, cz, 1.8, towerH, 1.8, '#e8dcc8');
-          batch.addBox(cx, 0.32 + towerH + 0.14, cz, 1.95, 0.24, 1.95, country.accentColor);
-        }
-
-        const treeCount = Math.min(10, Math.max(4, Math.floor(country.radius * 0.45)));
-        for (let t = 0; t < treeCount; t += 1) {
-          const angle = (t / treeCount) * Math.PI * 2 + country.x * 0.1;
-          const tr = country.radius * 0.82;
-          addLowPolyTree(batch, country.x + Math.cos(angle) * tr, 0.3, country.z + Math.sin(angle) * tr, 0.9, t);
-        }
-
-        labelAnchors.push({
-          id: country.key,
-          text: country.name,
-          sub: `도시 ${country.cities.length} · 파일 ${country.fileCount}`,
-          pos: new THREE.Vector3(country.x, 4.2, country.z),
-          kind: 'country',
-          highlighted: selectedNodeKey === country.key,
-        });
-      }
-
-      world.flightRoutes.forEach((route, idx) => {
-        const isSel = selectedRoute?.id === route.id;
-        addRoutePathAndVehicle(route, idx, MAX_ANIMATED_PLANES, isSel);
-      });
-
-      const dist = Math.min(165, Math.max(58, maxR * 1.45));
-      refs.camTargetGoal = new THREE.Vector3(0, 0, 0);
-      refs.camPosGoal = new THREE.Vector3(0, dist * 0.72, dist * 0.85);
-    } else if (level === 'country' && activeCountry) {
-      // --- 2단계: 국가 내부 (도시 블록 + 철도 + 기차) ---
-      addIslandDisc(0, 0, activeCountry.radius + 5, activeCountry.groundColor);
-
-      // 외곽 로우폴리 숲
-      const ringTrees = 18;
-      for (let t = 0; t < ringTrees; t += 1) {
-        const a = (t / ringTrees) * Math.PI * 2;
-        const r = activeCountry.radius + 2.4;
-        addLowPolyTree(batch, Math.cos(a) * r, 0.3, Math.sin(a) * r, 1.15, t);
-      }
-
-      for (const city of activeCountry.cities) {
-        // 도시 대지 패드 (클릭 시 도시 내부로 진입)
-        const padGeo = new THREE.CylinderGeometry(city.radius * 0.9, city.radius * 0.96, 0.28, 8);
-        const padMat = new THREE.MeshStandardMaterial({
-          color: '#e6decb',
-          roughness: 0.9,
-          flatShading: true,
-        });
-        const pad = new THREE.Mesh(padGeo, padMat);
-        pad.position.set(city.x, 0.36, city.z);
-        pad.receiveShadow = true;
-        pad.userData = { pickType: 'city', cityId: city.id };
-        worldGroup.add(pad);
-        pickables.push(pad);
-
-        // 도시 내부 축소 건물 배치
-        const sampleBuildings = city.buildings.slice(0, 14);
-        sampleBuildings.forEach((b) => {
-          const bx = city.x + b.x * 0.48;
-          const bz = city.z + b.z * 0.48;
-          const bh = Math.max(0.7, b.height * 0.55);
-          batch.addBox(bx, 0.5 + bh / 2, bz, 0.85, bh, 0.85, b.wallColor);
-          batch.addBox(bx, 0.5 + bh + 0.08, bz, 0.94, 0.14, 0.94, b.roofColor);
-        });
-
-        // 도시 내 도서관 실루엣
-        addCityWikiLibrary(batch, {
-          x: city.x + city.library.x * 0.45,
-          y: 0.5,
-          z: city.z + city.library.z * 0.45,
-          hasWiki: city.library.hasWiki,
-        });
-
-        labelAnchors.push({
-          id: city.id,
-          text: city.name,
-          sub: `건물 ${city.buildings.length}${city.library.hasWiki ? ' · 위키 있음' : ''}`,
-          pos: new THREE.Vector3(city.x, 3.8, city.z),
-          kind: 'city',
-          highlighted: false,
-        });
-      }
-
-      activeCountry.railRoutes.forEach((route, idx) => {
-        const isSel = selectedRoute?.id === route.id;
-        addRoutePathAndVehicle(route, idx, MAX_ANIMATED_TRAINS, isSel);
-      });
-
-      const dist = Math.min(110, Math.max(36, activeCountry.radius * 1.9));
-      refs.camTargetGoal = new THREE.Vector3(0, 0, 0);
-      refs.camPosGoal = new THREE.Vector3(0, dist * 0.75, dist * 0.82);
-    } else if (level === 'city' && activeCity && activeCountry) {
-      // --- 3단계: 도시 내부 (소스코드 건물 + LLM 위키 도서관 + 도로 + 버스) ---
-      const townRadius = Math.max(12, activeCity.radius + 5);
-      addIslandDisc(0, 0, townRadius, activeCountry.groundColor);
-
-      // 도시 중심 포장 대지
-      const plazaGeo = new THREE.CylinderGeometry(townRadius - 2.6, townRadius - 2.2, 0.24, 12);
-      const plazaMat = new THREE.MeshStandardMaterial({ color: '#e5dfd2', roughness: 0.92, flatShading: true });
-      const plaza = new THREE.Mesh(plazaGeo, plazaMat);
-      plaza.position.set(0, 0.34, 0);
-      plaza.receiveShadow = true;
-      worldGroup.add(plaza);
-
-      // 외곽 가로수
-      for (let t = 0; t < 16; t += 1) {
-        const a = (t / 16) * Math.PI * 2;
-        const r = townRadius - 1.4;
-        addLowPolyTree(batch, Math.cos(a) * r, 0.3, Math.sin(a) * r, 1.05, t);
-      }
-
-      // 선택된 건물과 연결된 건물 집합 계산
-      const connectedBuildings = new Set<string>();
-      if (selectedNodeKey) {
-        for (const r of activeCity.busRoutes) {
-          if (r.sourceId === selectedNodeKey) connectedBuildings.add(r.targetId);
-          if (r.targetId === selectedNodeKey) connectedBuildings.add(r.sourceId);
-        }
-      }
-
-      // 도시 내 LLM 위키 도서관 (클릭 시 위키 패널 표시)
-      addCityWikiLibrary(batch, {
-        x: activeCity.library.x,
-        y: 0.45,
-        z: activeCity.library.z,
-        hasWiki: activeCity.library.hasWiki,
-      });
-      const libHitGeo = new THREE.BoxGeometry(2.8, 3.2, 2.5);
-      const libHitMat = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false });
-      const libHit = new THREE.Mesh(libHitGeo, libHitMat);
-      libHit.position.set(activeCity.library.x, 1.9, activeCity.library.z);
-      libHit.userData = { pickType: 'library', library: activeCity.library };
-      worldGroup.add(libHit);
-      pickables.push(libHit);
-
-      labelAnchors.push({
-        id: activeCity.library.id,
-        text: `${activeCity.name} 위키 도서관`,
-        sub: activeCity.library.hasWiki ? `문서 ${activeCity.library.wikiPages.length}개` : '미작성',
-        pos: new THREE.Vector3(activeCity.library.x, 4.2, activeCity.library.z),
-        kind: 'library',
-        highlighted: selectedLibrary?.id === activeCity.library.id,
-      });
-
-      // 개별 소스코드 파일 건물
-      let selectedBuildingPos: THREE.Vector3 | null = null;
-      for (const b of activeCity.buildings) {
-        const isSel = selectedNodeKey === b.canonicalKey;
-        const isConn = connectedBuildings.has(b.canonicalKey);
-
-        addCodeBuilding(batch, {
-          x: b.x,
-          y: 0.45,
-          z: b.z,
-          width: b.width,
-          depth: b.depth,
-          height: b.height,
-          wallColor: b.wallColor,
-          roofColor: b.roofColor,
-          variant: b.styleVariant,
-        });
-
-        // 선택/연결 하이라이트 링
-        if (isSel || isConn) {
-          const ringGeo = new THREE.RingGeometry(Math.max(b.width, b.depth) * 0.65, Math.max(b.width, b.depth) * 0.85, 24);
-          const ringMat = new THREE.MeshBasicMaterial({
-            color: isSel ? '#0284c7' : '#f59e0b',
-            side: THREE.DoubleSide,
-          });
-          const ring = new THREE.Mesh(ringGeo, ringMat);
-          ring.rotation.x = -Math.PI / 2;
-          ring.position.set(b.x, 0.52, b.z);
-          worldGroup.add(ring);
-        }
-
-        // 투명 클릭 히트박스 (InstancedMesh와 분리해 정밀 레이캐스팅)
-        const hitGeo = new THREE.BoxGeometry(b.width + 0.3, b.height + 0.6, b.depth + 0.3);
-        const hitMat = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false });
-        const hitMesh = new THREE.Mesh(hitGeo, hitMat);
-        hitMesh.position.set(b.x, 0.45 + (b.height + 0.4) / 2, b.z);
-        hitMesh.userData = { pickType: 'building', canonicalKey: b.canonicalKey };
-        worldGroup.add(hitMesh);
-        pickables.push(hitMesh);
-
-        if (isSel) {
-          selectedBuildingPos = new THREE.Vector3(b.x, 1.2, b.z);
-        }
-
-        labelAnchors.push({
-          id: b.canonicalKey,
-          text: b.name,
-          sub: b.symbolCount > 0 ? `심볼 ${b.symbolCount}` : undefined,
-          pos: new THREE.Vector3(b.x, b.height + 1.2, b.z),
-          kind: 'building',
-          highlighted: isSel || isConn,
-        });
-      }
-
-      // 파일 간 도로 & 버스
-      activeCity.busRoutes.forEach((route, idx) => {
-        const isSel =
-          selectedRoute?.id === route.id ||
-          (selectedNodeKey !== null && (route.sourceId === selectedNodeKey || route.targetId === selectedNodeKey));
-        addRoutePathAndVehicle(route, idx, MAX_ANIMATED_BUSES, isSel);
-      });
-
-      if (selectedBuildingPos) {
-        refs.camTargetGoal = selectedBuildingPos;
-      } else {
-        const dist = Math.min(72, Math.max(24, townRadius * 1.55));
-        refs.camTargetGoal = new THREE.Vector3(0, 0.8, 0);
-        refs.camPosGoal = new THREE.Vector3(dist * 0.55, dist * 0.72, dist * 0.78);
-      }
-    }
+    });
 
     worldGroup.add(batch.buildGroup({ castShadow: true, receiveShadow: true }));
     refs.pickables = pickables;
     refs.vehicles = vehicles;
     refs.labelAnchors = labelAnchors;
-  }, [world, level, activeCountry, activeCity, selectedNodeKey, selectedRoute, selectedLibrary]);
+  }, [world, activeCountryKey, activeCityId, activeCity, selectedNodeKey, selectedRoute, selectedLibrary, level]);
+
+  // 3. 탐색 단계/선택 변경 시 연속 공간에서 카메라만 부드럽게 비행 이동!
+  useEffect(() => {
+    const refs = sceneRefs.current;
+    if (!refs) return;
+
+    if (level === 'city' && activeCity) {
+      const selBuilding = selectedNodeKey ? world.buildingByKey.get(selectedNodeKey) : null;
+      if (selBuilding && selBuilding.cityId === activeCity.id) {
+        refs.camTargetGoal = new THREE.Vector3(selBuilding.worldX, 1.5, selBuilding.worldZ);
+        refs.camPosGoal = new THREE.Vector3(selBuilding.worldX + 16, 18, selBuilding.worldZ + 20);
+      } else {
+        const d = Math.max(24, activeCity.radius * 1.35);
+        refs.camTargetGoal = new THREE.Vector3(activeCity.worldX, 1.0, activeCity.worldZ);
+        refs.camPosGoal = new THREE.Vector3(activeCity.worldX + d * 0.55, d * 0.72, activeCity.worldZ + d * 0.78);
+      }
+    } else if (level === 'country' && activeCountry) {
+      const d = Math.max(46, activeCountry.radius * 1.45);
+      refs.camTargetGoal = new THREE.Vector3(activeCountry.x, 1.5, activeCountry.z);
+      refs.camPosGoal = new THREE.Vector3(activeCountry.x + d * 0.35, d * 0.78, activeCountry.z + d * 0.85);
+    } else {
+      let maxExtent = 60;
+      for (const c of world.countries) {
+        maxExtent = Math.max(maxExtent, Math.hypot(c.x, c.z) + c.radius);
+      }
+      const d = Math.min(340, Math.max(105, maxExtent * 1.28));
+      refs.camTargetGoal = new THREE.Vector3(0, 0, 0);
+      refs.camPosGoal = new THREE.Vector3(0, d * 0.72, d * 0.85);
+    }
+  }, [level, activeCountry, activeCity, selectedNodeKey, world]);
 
   const goBack = () => {
     setSelectedRoute(null);
@@ -1077,13 +1171,13 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
       <div className="pointer-events-none absolute bottom-3 left-3 hidden flex-wrap items-center gap-3 rounded-lg border border-slate-900/15 bg-white/85 px-3 py-1.5 text-[11px] text-slate-700 shadow-sm backdrop-blur sm:flex">
         <span>
           {level === 'world'
-            ? '국가 섬 클릭: 내부 진입 · 비행기: 국가 간 정적 의존성'
+            ? '연속 세계 지도 · 국가 섬 클릭 시 부드럽게 확대'
             : level === 'country'
-              ? '도시 클릭: 내부 진입 · 기차: 도시 간 정적 의존성'
-              : '건물 클릭: 코드 상세 · 도서관 클릭: LLM 위키 · 버스: 파일 간 정적 관계'}
+              ? '도시 클릭 시 도로망으로 확대 · 인접 도시와 철도/기차 실시간 연결'
+              : '건물 클릭: 코드 상세 · 도서관: LLM 위키 · 버스: 직교 도로 주행'}
         </span>
         <span className="text-slate-400">|</span>
-        <span className="text-slate-500">현재 단계 경로 {activeRoutes.length}개 (정적 분석 기준)</span>
+        <span className="text-slate-500">현재 단계 경로 {activeRoutesCount}개 (정적 분석 기준)</span>
       </div>
     </div>
   );
