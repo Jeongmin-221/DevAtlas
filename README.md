@@ -6,23 +6,26 @@ Ubuntu 홈서버에서 **Tailscale Private Tailnet**을 통해 상시 운영하�
 
 ---
 
-## 핵심 기능 (Phase 1)
+## 핵심 기능 (Phase 1 완료)
 
-1. **개발 지식 저장소 (`Knowledge Store`)**
-   - 프로젝트별 작업 세션, AI 작업 결과, 기술적 의사결정, 실험·임시 자료, 개발 메모 관리
+1. **개발 지식 저장소 (`Knowledge Store` + `3D 지식 도서관`)**
+   - 프로젝트별 작업 세션, AI 작업 결과, 기술적 의사결정, 실험·임시 자료, 개발 메모 및 **개발 문서 자동 수집·동기화**(8개 분류, 해시 기반 갱신, 원본 삭제 상태 추적, 사용자 메모 분리)
    - 대상 프로젝트 Git 저장소와 완전히 분리된 외부 경로(`DEVATLAS_DATA_DIR`, 기본 `~/.devatlas`)에 SQLite(`WAL` + `FTS5`) 및 첨부 파일 보관
-   - 코드 노드·위키 문서와의 양방향 링크 및 전문 검색
-2. **코드베이스 시각화 (`3D Interactive Code Graph`)**
-   - 정적 코드 분석 우선 (TypeScript/JavaScript Compiler API, Python `web-tree-sitter` WASM, 기타 파일 구조 폴백)
-   - Three.js 기반 3차원 인터랙티브 노드 그래프: **직선 연결선 + 방향 화살표**, 디렉터리/모듈 기반 카테고리 그룹화, 카테고리/파일 펼치기·접기, N-hop 집중 탐색(Focus Mode), 소스 코드 미리보기
-   - 스마트폰·저전력 기기를 위한 경량 구조 트리 전환 지원
+   - 기존 목록형 보기와 MiniPoly 스타일 5층 단면형 **3D 지식 도서관** 전환 지원
+2. **코드베이스 시각화 (`Code World` — MiniPoly 기반 로우폴리 세계)**
+   - 정적 코드 분석 우선 (실행 코드 / 보조 코드·설정 / 개발 문서 / 리소스 자동 분류)
+   - MiniPoly 도시 생성·성장 알고리즘을 적용한 연속 3D 로우폴리 세계: 프로젝트(세계) → 카테고리(국가) → 하위 모듈(도시) → 소스코드 파일(건물) → LLM 위키(도시 내 도서관)
+   - SQLite 영속 저장 및 Git 코드 변경에 따른 증분 도시 성장(신규 건물 건설, 코드 규모 증가 시 레벨 1→3 발전, 도로망 확장)
+   - 실제 정적 의존성 기반 비행기(국가 간) · 기차(도시 간) · 도로망 BFS 버스(파일 간) 표현 및 모바일 경량 구조 트리 전환
 3. **LLM 위키 (`LLM Wiki`)**
    - 프로젝트 개요, 아키텍처, 기능, 모듈, 개발 규칙, 기술적 의사결정, 작업 이력 문서화
-   - 블록 단위 출처 구분: `static_analysis`(정적 분석 검증 사실) / `ai_inferred`(AI 추론) / `human_verified`(개발자 작성·검증)
+   - 블록 단위 출처 4종 구분: `static_analysis`(코드 분석 검증 사실) / `development_doc`(개발 문서 · 기획/요구사항) / `ai_inferred`(AI 추론) / `human_verified`(개발자 작성·검증)
    - 코드 재분석 시 `Fact` 블록 자동 갱신 및 영향받은 추론 블록의 `Stale` 드리프트 자동 감지
 4. **원격 & 로컬 MCP 연동 (`@devatlas/mcp`)**
    - Tailnet 홈서버용 **Streamable HTTP (`/mcp`)** + Bearer 스코프 토큰 인증 및 Origin 검증
    - 로컬 AI 도구용 **`stdio` CLI** (`local` 직접 모드 및 `remote` 홈서버 프록시 모드)
+
+> **Ubuntu 홈서버 배포 가이드**: [docs/UBUNTU_HOMESERVER_DEPLOY.md](docs/UBUNTU_HOMESERVER_DEPLOY.md) · [deploy/devatlas.service.example](deploy/devatlas.service.example)
 
 ---
 

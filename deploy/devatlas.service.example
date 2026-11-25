@@ -1,0 +1,22 @@
+[Unit]
+Description=DevAtlas Personal AI Developer Workspace
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=devatlas
+Group=devatlas
+WorkingDirectory=/opt/devatlas
+EnvironmentFile=/etc/devatlas/devatlas.env
+ExecStart=/usr/bin/node /opt/devatlas/packages/server/dist/index.js
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/devatlas
+ReadOnlyPaths=/srv/projects
+
+[Install]
+WantedBy=multi-user.target
