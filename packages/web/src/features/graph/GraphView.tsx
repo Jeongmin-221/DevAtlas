@@ -1,43 +1,28 @@
 import React, { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  Box,
   ChevronDown,
   ChevronRight,
-  Crosshair,
   FolderTree,
-  Layers,
+  Globe,
   ListTree,
-  Minimize2,
   Maximize2,
+  Minimize2,
   RefreshCw,
 } from 'lucide-react';
 import type { CodeEdgeKind } from '@devatlas/shared';
 import { api } from '../../api/client';
 import { useWorkspaceStore } from '../../stores/workspace';
-import {
-  computeVisible3DGraph,
-  isAuxiliaryNode,
-  type GraphDesignVariant,
-  type PositionedNode,
-} from './layout';
-import { ThreeGraphCanvas } from './ThreeGraphCanvas';
 import { CodeWorldCanvas } from '../code-world/CodeWorldCanvas';
-import { buildCodeWorldModel, hydratePersistedCodeWorld } from '../code-world/world-model';
+import {
+  buildCodeWorldModel,
+  hydratePersistedCodeWorld,
+  isAuxiliaryNode,
+} from '../code-world/world-model';
 
 interface GraphViewProps {
   projectSlug: string;
 }
-
-type VisualizationStyle = GraphDesignVariant | 'code_world';
-
-const DESIGN_VARIANTS: Array<{ id: VisualizationStyle; label: string; desc: string }> = [
-  { id: 'legacy', label: '기존 디자인', desc: '기본 다면체 + 참조 격자' },
-  { id: 'cosmic', label: 'A안 · 우주형', desc: '단순 구체 + 별자리형 카테고리' },
-  { id: 'architecture', label: 'B안 · 아키텍처형', desc: '직육면체 + 독립 공간 구획' },
-  { id: 'cluster', label: 'C안 · 클러스터형', desc: '반투명 3D 영역 + 내/외부 관계 구분' },
-  { id: 'code_world', label: 'Code World', desc: 'MiniPoly 로우폴리 세계·국가·도시·건물 + 도서관' },
-];
 
 const EDGE_KIND_OPTIONS: Array<{ kind: CodeEdgeKind; label: string; colorClass: string }> = [
   { kind: 'imports', label: 'Imports', colorClass: 'text-sky-300 border-sky-500/40 bg-sky-500/10' },
@@ -49,22 +34,15 @@ const EDGE_KIND_OPTIONS: Array<{ kind: CodeEdgeKind; label: string; colorClass: 
 export const GraphView: React.FC<GraphViewProps> = ({ projectSlug }) => {
   const queryClient = useQueryClient();
   const selectedNodeKey = useWorkspaceStore((s) => s.selectedNodeKey);
-  const focusedNodeKey = useWorkspaceStore((s) => s.focusedNodeKey);
   const expandedCategories = useWorkspaceStore((s) => s.expandedCategories);
-  const expandedFiles = useWorkspaceStore((s) => s.expandedFiles);
   const selectNode = useWorkspaceStore((s) => s.selectNode);
-  const setFocusedNode = useWorkspaceStore((s) => s.setFocusedNode);
   const toggleCategory = useWorkspaceStore((s) => s.toggleCategory);
   const setExpandedCategories = useWorkspaceStore((s) => s.setExpandedCategories);
-  const toggleFile = useWorkspaceStore((s) => s.toggleFile);
-  const setExpandedFiles = useWorkspaceStore((s) => s.setExpandedFiles);
   const jumpToWikiPage = useWorkspaceStore((s) => s.jumpToWikiPage);
   const startWikiForNode = useWorkspaceStore((s) => s.startWikiForNode);
 
-  const [displayMode, setDisplayMode] = useState<'3d' | 'tree'>('3d');
-  const [designVariant, setDesignVariant] = useState<VisualizationStyle>('legacy');
+  const [displayMode, setDisplayMode] = useState<'world' | 'tree'>('world');
   const [showAuxiliary, setShowAuxiliary] = useState<boolean>(false);
-  const [focusHops, setFocusHops] = useState<number>(1);
   const [allowedKinds, setAllowedKinds] = useState<CodeEdgeKind[]>([
     'imports',
     'calls',
@@ -86,7 +64,6 @@ export const GraphView: React.FC<GraphViewProps> = ({ projectSlug }) => {
   const { data: persistedWorldData } = useQuery({
     queryKey: ['code-world', projectSlug],
     queryFn: () => api.analysis.getCodeWorld(projectSlug),
-    enabled: designVariant === 'code_world',
   });
 
   const regenerateWorldMutation = useMutation({
@@ -109,19 +86,8 @@ export const GraphView: React.FC<GraphViewProps> = ({ projectSlug }) => {
 
   const graph = data?.graph ?? null;
 
-  const graph3d = useMemo(() => {
-    if (!graph) return null;
-    return computeVisible3DGraph(graph, {
-      expandedCategories: new Set(expandedCategories),
-      expandedFiles: new Set(expandedFiles),
-      allowedEdgeKinds: new Set(allowedKinds),
-      designVariant: designVariant === 'code_world' ? 'legacy' : designVariant,
-      showAuxiliary,
-    });
-  }, [graph, expandedCategories, expandedFiles, allowedKinds, designVariant, showAuxiliary]);
-
   const codeWorld = useMemo(() => {
-    if (!graph || designVariant !== 'code_world') return null;
+    if (!graph) return null;
     if (persistedWorldData?.world) {
       return hydratePersistedCodeWorld(persistedWorldData.world, graph, wikiData?.pages ?? [], {
         allowedEdgeKinds: new Set(allowedKinds),
@@ -132,7 +98,7 @@ export const GraphView: React.FC<GraphViewProps> = ({ projectSlug }) => {
       allowedEdgeKinds: new Set(allowedKinds),
       showAuxiliary,
     });
-  }, [graph, persistedWorldData, wikiData, allowedKinds, showAuxiliary, designVariant]);
+  }, [graph, persistedWorldData, wikiData, allowedKinds, showAuxiliary]);
 
   const categories = useMemo(() => {
     if (!graph) return [];
@@ -150,18 +116,10 @@ export const GraphView: React.FC<GraphViewProps> = ({ projectSlug }) => {
     );
   };
 
-  const handleToggleExpandNode = (node: PositionedNode) => {
-    if (node.kind === 'category') {
-      toggleCategory(node.key);
-    } else if (node.kind === 'file') {
-      toggleFile(node.key);
-    }
-  };
-
   if (isLoading) {
     return (
       <div className="flex h-full items-center justify-center text-sm text-[var(--text-secondary)]">
-        코드베이스 그래프를 불러오는 중...
+        코드베이스 세계를 불러오는 중...
       </div>
     );
   }
@@ -169,19 +127,19 @@ export const GraphView: React.FC<GraphViewProps> = ({ projectSlug }) => {
   if (error) {
     return (
       <div className="flex h-full items-center justify-center p-6 text-sm text-rose-300">
-        그래프 조회 오류: {error instanceof Error ? error.message : String(error)}
+        코드 시각화 조회 오류: {error instanceof Error ? error.message : String(error)}
       </div>
     );
   }
 
-  if (!graph || !graph3d) {
+  if (!graph || !codeWorld) {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-4 p-6 text-center">
-        <Box className="h-12 w-12 text-sky-400/70" />
+        <Globe className="h-12 w-12 text-sky-400/70" />
         <div>
           <h2 className="text-base font-semibold">아직 정적 코드 분석 스냅샷이 없습니다</h2>
           <p className="mt-1 text-sm text-[var(--text-secondary)]">
-            정적 분석을 실행하면 3D 인터랙티브 노드 그래프와 LLM 위키의 검증된 사실(Fact) 블록이 자동 생성됩니다.
+            정적 분석을 실행하면 로우폴리 Code World와 개발 지식 자동 수집, LLM 위키 Fact 블록이 생성됩니다.
           </p>
         </div>
         <button
@@ -199,7 +157,7 @@ export const GraphView: React.FC<GraphViewProps> = ({ projectSlug }) => {
 
   return (
     <div className="flex h-full flex-col">
-      {/* 상단 그래프 컨트롤 바 */}
+      {/* 상단 Code World / 구조 트리 컨트롤 바 */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2">
         <div className="flex flex-wrap items-center gap-2">
           <button
@@ -215,41 +173,23 @@ export const GraphView: React.FC<GraphViewProps> = ({ projectSlug }) => {
           <div className="inline-flex rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] p-0.5 text-xs">
             <button
               type="button"
-              onClick={() => setDisplayMode('3d')}
-              className={`inline-flex items-center gap-1 rounded px-2 py-1 cursor-pointer ${
-                displayMode === '3d' ? 'bg-[var(--bg-elevated)] text-sky-300' : 'text-[var(--text-secondary)]'
+              onClick={() => setDisplayMode('world')}
+              className={`inline-flex items-center gap-1 rounded px-2.5 py-1 cursor-pointer ${
+                displayMode === 'world' ? 'bg-[var(--bg-elevated)] text-sky-300 font-medium' : 'text-[var(--text-secondary)]'
               }`}
             >
-              <Box className="h-3.5 w-3.5" /> 3D 그래프
+              <Globe className="h-3.5 w-3.5" /> Code World
             </button>
             <button
               type="button"
               onClick={() => setDisplayMode('tree')}
-              className={`inline-flex items-center gap-1 rounded px-2 py-1 cursor-pointer ${
-                displayMode === 'tree' ? 'bg-[var(--bg-elevated)] text-sky-300' : 'text-[var(--text-secondary)]'
+              className={`inline-flex items-center gap-1 rounded px-2.5 py-1 cursor-pointer ${
+                displayMode === 'tree' ? 'bg-[var(--bg-elevated)] text-sky-300 font-medium' : 'text-[var(--text-secondary)]'
               }`}
             >
               <ListTree className="h-3.5 w-3.5" /> 구조 트리
             </button>
           </div>
-
-          <button
-            type="button"
-            onClick={() => setExpandedCategories(categories.map((c) => c.canonicalKey))}
-            className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] px-2 py-1 text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"
-          >
-            <Maximize2 className="h-3.5 w-3.5" /> 모두 펼치기
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setExpandedCategories([]);
-              setExpandedFiles([]);
-            }}
-            className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] px-2 py-1 text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"
-          >
-            <Minimize2 className="h-3.5 w-3.5" /> 모두 접기
-          </button>
 
           <button
             type="button"
@@ -261,30 +201,28 @@ export const GraphView: React.FC<GraphViewProps> = ({ projectSlug }) => {
                 : 'border-[var(--border-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
             }`}
           >
-            보조 코드/설정{graph3d.auxiliaryHiddenCount > 0 && !showAuxiliary ? ` (+${graph3d.auxiliaryHiddenCount})` : ''}
+            보조 코드/설정{codeWorld.auxiliaryHiddenCount > 0 && !showAuxiliary ? ` (+${codeWorld.auxiliaryHiddenCount})` : ''}
           </button>
-        </div>
 
-        {/* 임시 시안 비교 스위처 (기존 디자인 / A안 / B안 / C안) */}
-        {displayMode === '3d' && (
-          <div className="inline-flex flex-wrap items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] p-0.5 text-[11px]">
-            {DESIGN_VARIANTS.map((v) => (
+          {displayMode === 'tree' && (
+            <>
               <button
-                key={v.id}
                 type="button"
-                title={v.desc}
-                onClick={() => setDesignVariant(v.id)}
-                className={`rounded px-2 py-1 font-medium cursor-pointer transition ${
-                  designVariant === v.id
-                    ? 'bg-sky-600/80 text-white'
-                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-white'
-                }`}
+                onClick={() => setExpandedCategories(categories.map((c) => c.canonicalKey))}
+                className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] px-2 py-1 text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"
               >
-                {v.label}
+                <Maximize2 className="h-3.5 w-3.5" /> 모두 펼치기
               </button>
-            ))}
-          </div>
-        )}
+              <button
+                type="button"
+                onClick={() => setExpandedCategories([])}
+                className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] px-2 py-1 text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+              >
+                <Minimize2 className="h-3.5 w-3.5" /> 모두 접기
+              </button>
+            </>
+          )}
+        </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
           {EDGE_KIND_OPTIONS.map((opt) => {
@@ -302,83 +240,24 @@ export const GraphView: React.FC<GraphViewProps> = ({ projectSlug }) => {
               </button>
             );
           })}
-
-          {focusedNodeKey && (
-            <div className="ml-1 inline-flex items-center gap-1 rounded-md border border-sky-500/50 bg-sky-500/15 px-2 py-0.5 text-xs text-sky-200">
-              <Crosshair className="h-3 w-3" />
-              <span>집중 탐색</span>
-              <select
-                value={focusHops}
-                onChange={(e) => setFocusHops(Number(e.target.value))}
-                className="bg-transparent text-xs outline-none"
-              >
-                <option value={1} className="bg-slate-900">1-hop</option>
-                <option value={2} className="bg-slate-900">2-hop</option>
-              </select>
-              <button
-                type="button"
-                onClick={() => setFocusedNode(null)}
-                className="ml-1 text-sky-300 underline hover:text-white cursor-pointer"
-              >
-                해제
-              </button>
-            </div>
-          )}
+          <span className="ml-1 hidden text-[11px] text-[var(--text-muted)] lg:inline">
+            국가 {codeWorld.countries.length} · 파일 {graph.snapshot.fileCount} · 관계 {graph.snapshot.edgeCount}
+          </span>
         </div>
       </div>
 
-      {/* 카테고리 빠른 펼치기/접기 바 */}
-      <div className="flex items-center gap-1.5 overflow-x-auto border-b border-[var(--border-subtle)] bg-[var(--bg-app)] px-3 py-1.5">
-        <span className="inline-flex shrink-0 items-center gap-1 text-[11px] text-[var(--text-muted)]">
-          <Layers className="h-3.5 w-3.5" /> 카테고리 ({categories.length}):
-        </span>
-        {categories.map((cat) => {
-          const isExp = expandedCategories.includes(cat.canonicalKey);
-          return (
-            <button
-              key={cat.canonicalKey}
-              type="button"
-              onClick={() => toggleCategory(cat.canonicalKey)}
-              className={`shrink-0 rounded-full border px-2.5 py-0.5 text-[11px] font-medium cursor-pointer transition ${
-                isExp
-                  ? 'border-sky-500/60 bg-sky-500/20 text-sky-200'
-                  : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
-              }`}
-            >
-              {isExp ? '▾ ' : '▸ '}
-              {cat.name}
-            </button>
-          );
-        })}
-        <span className="ml-auto shrink-0 text-[11px] text-[var(--text-muted)]">
-          파일 {graph.snapshot.fileCount} · 노드 {graph.snapshot.nodeCount} · 엣지 {graph.snapshot.edgeCount}
-        </span>
-      </div>
-
-      {/* 메인 3D 캔버스 또는 모바일/저전력 경량 구조 트리 */}
+      {/* 메인 Code World 3D 뷰 또는 모바일/저전력 경량 구조 트리 */}
       <div className="relative flex-1 overflow-hidden">
-        {displayMode === '3d' ? (
-          designVariant === 'code_world' && codeWorld ? (
-            <CodeWorldCanvas
-              world={codeWorld}
-              selectedNodeKey={selectedNodeKey}
-              onSelectNode={selectNode}
-              onOpenWikiPage={jumpToWikiPage}
-              onStartNewWiki={startWikiForNode}
-              onRegenerateWorld={() => regenerateWorldMutation.mutate()}
-              isRegenerating={regenerateWorldMutation.isPending}
-            />
-          ) : (
-            <ThreeGraphCanvas
-              graph3d={graph3d}
-              designVariant={designVariant === 'code_world' ? 'legacy' : designVariant}
-              selectedNodeKey={selectedNodeKey}
-              focusedNodeKey={focusedNodeKey}
-              focusHops={focusHops}
-              onSelectNode={selectNode}
-              onToggleExpand={handleToggleExpandNode}
-            />
-          )
+        {displayMode === 'world' ? (
+          <CodeWorldCanvas
+            world={codeWorld}
+            selectedNodeKey={selectedNodeKey}
+            onSelectNode={selectNode}
+            onOpenWikiPage={jumpToWikiPage}
+            onStartNewWiki={startWikiForNode}
+            onRegenerateWorld={() => regenerateWorldMutation.mutate()}
+            isRegenerating={regenerateWorldMutation.isPending}
+          />
         ) : (
           <div className="h-full overflow-y-auto p-4">
             <div className="mx-auto max-w-4xl space-y-3">

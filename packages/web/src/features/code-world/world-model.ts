@@ -11,11 +11,15 @@ import type {
   WikiPage,
   WorldGrowthEvent,
 } from '@devatlas/shared';
-import { isAuxiliaryNode } from '../graph/layout';
 
 export type CodeWorldLevel = 'world' | 'country' | 'city';
 
 export const WORLD_TILE_SCALE = 3.6;
+
+export function isAuxiliaryNode(node: CodeNode): boolean {
+  const meta = node.metadata ?? {};
+  return meta.fileClass === 'auxiliary_code' || meta.isAuxiliary === true;
+}
 
 export interface WorldBuilding {
   id: string;
