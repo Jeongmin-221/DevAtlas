@@ -11,7 +11,7 @@ import {
   Tag,
   Trash2,
 } from 'lucide-react';
-import type { KnowledgeItem, KnowledgeType } from '@devatlas/shared';
+import type { DocumentCategory, KnowledgeItem, KnowledgeType } from '@devatlas/shared';
 import { api } from '../../api/client';
 import { EntityMarkdown } from '../../components/EntityMarkdown';
 import { useWorkspaceStore } from '../../stores/workspace';
@@ -21,6 +21,7 @@ interface KnowledgeViewProps {
 }
 
 const KNOWLEDGE_TYPES: Array<{ value: KnowledgeType; label: string; color: string }> = [
+  { value: 'document', label: '개발 문서', color: 'border-cyan-500/40 bg-cyan-500/15 text-cyan-200' },
   { value: 'decision', label: '기술 의사결정', color: 'border-sky-500/40 bg-sky-500/15 text-sky-200' },
   { value: 'session', label: '작업 세션', color: 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200' },
   { value: 'ai_result', label: 'AI 작업 결과', color: 'border-purple-500/40 bg-purple-500/15 text-purple-200' },
@@ -28,8 +29,24 @@ const KNOWLEDGE_TYPES: Array<{ value: KnowledgeType; label: string; color: strin
   { value: 'note', label: '개발 메모', color: 'border-slate-500/40 bg-slate-500/15 text-slate-200' },
 ];
 
+const DOC_CATEGORIES: Array<{ value: DocumentCategory; label: string }> = [
+  { value: 'project_overview', label: '프로젝트 개요' },
+  { value: 'planning_requirements', label: '기획 및 요구사항' },
+  { value: 'technical_design', label: '기술 설계' },
+  { value: 'dev_rules', label: '개발 규칙' },
+  { value: 'technical_decision', label: '기술적 의사결정' },
+  { value: 'work_report', label: '작업 결과보고서' },
+  { value: 'qa_test_record', label: 'QA 및 테스트 기록' },
+  { value: 'other_doc', label: '기타 문서' },
+];
+
 function getTypeMeta(type: KnowledgeType) {
-  return KNOWLEDGE_TYPES.find((t) => t.value === type) ?? KNOWLEDGE_TYPES[4]!;
+  return KNOWLEDGE_TYPES.find((t) => t.value === type) ?? KNOWLEDGE_TYPES[KNOWLEDGE_TYPES.length - 1]!;
+}
+
+function getDocCategoryLabel(cat: DocumentCategory | null | undefined): string | null {
+  if (!cat) return null;
+  return DOC_CATEGORIES.find((c) => c.value === cat)?.label ?? cat;
 }
 
 export const KnowledgeView: React.FC<KnowledgeViewProps> = ({ projectSlug }) => {
@@ -42,8 +59,11 @@ export const KnowledgeView: React.FC<KnowledgeViewProps> = ({ projectSlug }) => 
   const clearPendingRefs = useWorkspaceStore((s) => s.clearPendingRefs);
 
   const [typeFilter, setTypeFilter] = useState<string>('');
+  const [docCategoryFilter, setDocCategoryFilter] = useState<string>('');
   const [searchQuery, setSearchQuery] = useState('');
   const [formMode, setFormMode] = useState<'none' | 'create' | 'edit'>('none');
+  const [userNotesDraft, setUserNotesDraft] = useState('');
+  const [editingNotes, setEditingNotes] = useState(false);
 
   const [title, setTitle] = useState('');
   const [type, setType] = useState<KnowledgeType>('decision');
@@ -53,10 +73,11 @@ export const KnowledgeView: React.FC<KnowledgeViewProps> = ({ projectSlug }) => 
   const [linkedCodeKey, setLinkedCodeKey] = useState('');
 
   const { data: listData, isLoading } = useQuery({
-    queryKey: ['knowledge', projectSlug, typeFilter, searchQuery],
+    queryKey: ['knowledge', projectSlug, typeFilter, docCategoryFilter, searchQuery],
     queryFn: () =>
       api.knowledge.list(projectSlug, {
         type: typeFilter || undefined,
+        docCategory: docCategoryFilter || undefined,
         q: searchQuery.trim() || undefined,
       }),
   });
@@ -144,6 +165,19 @@ export const KnowledgeView: React.FC<KnowledgeViewProps> = ({ projectSlug }) => 
       void queryClient.invalidateQueries({ queryKey: ['knowledge', projectSlug] });
       void queryClient.invalidateQueries({ queryKey: ['knowledge-detail', projectSlug] });
       setFormMode('none');
+    },
+  });
+
+  const quickPatchMutation = useMutation({
+    mutationFn: (params: { id: string; docCategory?: DocumentCategory; userNotesMd?: string }) =>
+      api.knowledge.update(projectSlug, params.id, {
+        docCategory: params.docCategory,
+        userNotesMd: params.userNotesMd,
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['knowledge', projectSlug] });
+      void queryClient.invalidateQueries({ queryKey: ['knowledge-detail', projectSlug] });
+      setEditingNotes(false);
     },
   });
 
@@ -249,7 +283,10 @@ export const KnowledgeView: React.FC<KnowledgeViewProps> = ({ projectSlug }) => 
               <button
                 key={t.value}
                 type="button"
-                onClick={() => setTypeFilter(t.value)}
+                onClick={() => {
+                  setTypeFilter(t.value);
+                  if (t.value !== 'document') setDocCategoryFilter('');
+                }}
                 className={`rounded px-2 py-0.5 text-[11px] cursor-pointer ${
                   typeFilter === t.value
                     ? 'bg-[var(--bg-elevated)] text-amber-200'
@@ -260,6 +297,21 @@ export const KnowledgeView: React.FC<KnowledgeViewProps> = ({ projectSlug }) => 
               </button>
             ))}
           </div>
+
+          {typeFilter === 'document' && (
+            <select
+              value={docCategoryFilter}
+              onChange={(e) => setDocCategoryFilter(e.target.value)}
+              className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 py-1 text-xs outline-none focus:border-cyan-400"
+            >
+              <option value="">모든 문서 분류</option>
+              {DOC_CATEGORIES.map((dc) => (
+                <option key={dc.value} value={dc.value}>
+                  {dc.label}
+                </option>
+              ))}
+            </select>
+          )}
         </div>
 
         <div className="max-h-52 overflow-y-auto p-2 md:max-h-none md:flex-1">
@@ -286,10 +338,24 @@ export const KnowledgeView: React.FC<KnowledgeViewProps> = ({ projectSlug }) => 
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className={`rounded border px-1.5 py-0.5 text-[10px] ${meta.color}`}>
-                      {meta.label}
+                    <div className="flex items-center gap-1">
+                      <span className={`rounded border px-1.5 py-0.5 text-[10px] ${meta.color}`}>
+                        {meta.label}
+                      </span>
+                      {item.isAutoCollected && (
+                        <span className="rounded bg-cyan-500/15 px-1 py-0.5 text-[9px] text-cyan-300">
+                          자동
+                        </span>
+                      )}
+                      {item.isAutoCollected && !item.sourceExists && (
+                        <span className="rounded bg-rose-500/20 px-1 py-0.5 text-[9px] text-rose-300">
+                          원본 없음
+                        </span>
+                      )}
+                    </div>
+                    <span className="truncate text-[10px] text-[var(--text-muted)]">
+                      {getDocCategoryLabel(item.docCategory) ?? item.sourceTool}
                     </span>
-                    <span className="text-[10px] text-[var(--text-muted)]">{item.sourceTool}</span>
                   </div>
                   <div className="mt-1 truncate text-xs font-semibold text-[var(--text-primary)]">
                     {item.title}
@@ -417,6 +483,16 @@ export const KnowledgeView: React.FC<KnowledgeViewProps> = ({ projectSlug }) => 
                   >
                     {getTypeMeta(detailData.item.type).label}
                   </span>
+                  {detailData.item.isAutoCollected && (
+                    <span className="rounded border border-cyan-500/40 bg-cyan-500/10 px-2 py-0.5 text-xs text-cyan-200">
+                      자동 수집 문서
+                    </span>
+                  )}
+                  {detailData.item.isAutoCollected && !detailData.item.sourceExists && (
+                    <span className="rounded border border-rose-500/45 bg-rose-500/15 px-2 py-0.5 text-xs text-rose-200">
+                      원본 파일 없음
+                    </span>
+                  )}
                   <span className="font-mono text-xs text-[var(--text-muted)]">
                     {detailData.item.id}
                   </span>
@@ -424,6 +500,39 @@ export const KnowledgeView: React.FC<KnowledgeViewProps> = ({ projectSlug }) => 
                     출처: {detailData.item.sourceTool}
                   </span>
                 </div>
+                {detailData.item.isAutoCollected && (
+                  <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-[var(--text-secondary)]">
+                    {detailData.item.sourcePath && (
+                      <span className="rounded bg-[var(--bg-elevated)] px-2 py-0.5 font-mono text-[11px]">
+                        {detailData.item.sourcePath}
+                      </span>
+                    )}
+                    <label className="inline-flex items-center gap-1.5 text-[11px]">
+                      <span>문서 분류:</span>
+                      <select
+                        value={detailData.item.docCategory ?? 'other_doc'}
+                        onChange={(e) =>
+                          quickPatchMutation.mutate({
+                            id: detailData.item.id,
+                            docCategory: e.target.value as DocumentCategory,
+                          })
+                        }
+                        className="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-xs outline-none focus:border-cyan-400"
+                      >
+                        {DOC_CATEGORIES.map((dc) => (
+                          <option key={dc.value} value={dc.value}>
+                            {dc.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    {detailData.item.lastSyncedAt && (
+                      <span className="text-[11px] text-[var(--text-muted)]">
+                        동기화: {new Date(detailData.item.lastSyncedAt).toLocaleString()}
+                      </span>
+                    )}
+                  </div>
+                )}
                 <h1 className="mt-1.5 text-xl font-bold">{detailData.item.title}</h1>
                 {detailData.item.summary && (
                   <p className="mt-1 text-sm text-[var(--text-secondary)]">{detailData.item.summary}</p>
@@ -467,6 +576,66 @@ export const KnowledgeView: React.FC<KnowledgeViewProps> = ({ projectSlug }) => 
             <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
               <EntityMarkdown content={detailData.item.contentMd || '_내용 없음_'} categoryLookup={categoryLookup} />
             </div>
+
+            {/* 자동 수집 문서와 분리 관리되는 사용자 메모 영역 */}
+            {detailData.item.isAutoCollected && (
+              <div className="rounded-xl border border-amber-500/30 bg-amber-950/10 p-4">
+                <div className="mb-2 flex items-center justify-between">
+                  <h3 className="text-xs font-semibold text-amber-200">
+                    사용자 메모 (원본 문서와 분리 보관 · 재분석 시 유지)
+                  </h3>
+                  {!editingNotes && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUserNotesDraft(detailData.item.userNotesMd ?? '');
+                        setEditingNotes(true);
+                      }}
+                      className="rounded border border-amber-500/40 px-2 py-0.5 text-[11px] text-amber-200 hover:bg-amber-500/15 cursor-pointer"
+                    >
+                      메모 편집
+                    </button>
+                  )}
+                </div>
+                {editingNotes ? (
+                  <div className="space-y-2">
+                    <textarea
+                      value={userNotesDraft}
+                      onChange={(e) => setUserNotesDraft(e.target.value)}
+                      rows={4}
+                      placeholder="이 문서에 대한 개인 메모나 구현 확인 사항을 기록하세요..."
+                      className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] p-2.5 font-mono text-xs outline-none focus:border-amber-400"
+                    />
+                    <div className="flex justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setEditingNotes(false)}
+                        className="rounded border border-[var(--border-subtle)] px-2.5 py-1 text-xs text-[var(--text-secondary)] cursor-pointer"
+                      >
+                        취소
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          quickPatchMutation.mutate({
+                            id: detailData.item.id,
+                            userNotesMd: userNotesDraft,
+                          })
+                        }
+                        disabled={quickPatchMutation.isPending}
+                        className="rounded bg-amber-600 px-3 py-1 text-xs font-medium text-white hover:bg-amber-500 cursor-pointer"
+                      >
+                        메모 저장
+                      </button>
+                    </div>
+                  </div>
+                ) : detailData.item.userNotesMd ? (
+                  <EntityMarkdown content={detailData.item.userNotesMd} categoryLookup={categoryLookup} />
+                ) : (
+                  <p className="text-xs text-[var(--text-muted)]">추가된 사용자 메모가 없습니다.</p>
+                )}
+              </div>
+            )}
 
             {/* 실험·임시 첨부 자료 (Git 외부 저장소 보관) */}
             <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">

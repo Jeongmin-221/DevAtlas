@@ -15,12 +15,24 @@ import {
 import type { CodeEdgeKind } from '@devatlas/shared';
 import { api } from '../../api/client';
 import { useWorkspaceStore } from '../../stores/workspace';
-import { computeVisible3DGraph, type PositionedNode } from './layout';
+import {
+  computeVisible3DGraph,
+  isAuxiliaryNode,
+  type GraphDesignVariant,
+  type PositionedNode,
+} from './layout';
 import { ThreeGraphCanvas } from './ThreeGraphCanvas';
 
 interface GraphViewProps {
   projectSlug: string;
 }
+
+const DESIGN_VARIANTS: Array<{ id: GraphDesignVariant; label: string; desc: string }> = [
+  { id: 'legacy', label: '기존 디자인', desc: '기본 다면체 + 참조 격자' },
+  { id: 'cosmic', label: 'A안 · 우주형', desc: '단순 구체 + 별자리형 카테고리' },
+  { id: 'architecture', label: 'B안 · 아키텍처형', desc: '직육면체 + 독립 공간 구획' },
+  { id: 'cluster', label: 'C안 · 클러스터형', desc: '반투명 3D 영역 + 내/외부 관계 구분' },
+];
 
 const EDGE_KIND_OPTIONS: Array<{ kind: CodeEdgeKind; label: string; colorClass: string }> = [
   { kind: 'imports', label: 'Imports', colorClass: 'text-sky-300 border-sky-500/40 bg-sky-500/10' },
@@ -43,6 +55,8 @@ export const GraphView: React.FC<GraphViewProps> = ({ projectSlug }) => {
   const setExpandedFiles = useWorkspaceStore((s) => s.setExpandedFiles);
 
   const [displayMode, setDisplayMode] = useState<'3d' | 'tree'>('3d');
+  const [designVariant, setDesignVariant] = useState<GraphDesignVariant>('legacy');
+  const [showAuxiliary, setShowAuxiliary] = useState<boolean>(false);
   const [focusHops, setFocusHops] = useState<number>(1);
   const [allowedKinds, setAllowedKinds] = useState<CodeEdgeKind[]>([
     'imports',
@@ -62,16 +76,12 @@ export const GraphView: React.FC<GraphViewProps> = ({ projectSlug }) => {
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['graph', projectSlug] });
       void queryClient.invalidateQueries({ queryKey: ['wiki', projectSlug] });
+      void queryClient.invalidateQueries({ queryKey: ['knowledge', projectSlug] });
       void queryClient.invalidateQueries({ queryKey: ['projects'] });
     },
   });
 
   const graph = data?.graph ?? null;
-
-  const categories = useMemo(
-    () => (graph ? graph.nodes.filter((n) => n.kind === 'category') : []),
-    [graph],
-  );
 
   const graph3d = useMemo(() => {
     if (!graph) return null;
@@ -79,8 +89,20 @@ export const GraphView: React.FC<GraphViewProps> = ({ projectSlug }) => {
       expandedCategories: new Set(expandedCategories),
       expandedFiles: new Set(expandedFiles),
       allowedEdgeKinds: new Set(allowedKinds),
+      designVariant,
+      showAuxiliary,
     });
-  }, [graph, expandedCategories, expandedFiles, allowedKinds]);
+  }, [graph, expandedCategories, expandedFiles, allowedKinds, designVariant, showAuxiliary]);
+
+  const categories = useMemo(() => {
+    if (!graph) return [];
+    const visibleCatKeys = new Set(
+      graph.nodes
+        .filter((n) => n.kind === 'file' && (showAuxiliary || !isAuxiliaryNode(n)))
+        .map((n) => n.categoryKey),
+    );
+    return graph.nodes.filter((n) => n.kind === 'category' && visibleCatKeys.has(n.canonicalKey));
+  }, [graph, showAuxiliary]);
 
   const toggleEdgeKind = (kind: CodeEdgeKind) => {
     setAllowedKinds((prev) =>
@@ -188,7 +210,41 @@ export const GraphView: React.FC<GraphViewProps> = ({ projectSlug }) => {
           >
             <Minimize2 className="h-3.5 w-3.5" /> 모두 접기
           </button>
+
+          <button
+            type="button"
+            onClick={() => setShowAuxiliary((prev) => !prev)}
+            title="테스트 코드, 개발 스크립트, 빌드 및 설정 파일 표시 여부"
+            className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs cursor-pointer ${
+              showAuxiliary
+                ? 'border-amber-500/50 bg-amber-500/15 text-amber-200'
+                : 'border-[var(--border-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+            }`}
+          >
+            보조 코드/설정{graph3d.auxiliaryHiddenCount > 0 && !showAuxiliary ? ` (+${graph3d.auxiliaryHiddenCount})` : ''}
+          </button>
         </div>
+
+        {/* 임시 시안 비교 스위처 (기존 디자인 / A안 / B안 / C안) */}
+        {displayMode === '3d' && (
+          <div className="inline-flex flex-wrap items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] p-0.5 text-[11px]">
+            {DESIGN_VARIANTS.map((v) => (
+              <button
+                key={v.id}
+                type="button"
+                title={v.desc}
+                onClick={() => setDesignVariant(v.id)}
+                className={`rounded px-2 py-1 font-medium cursor-pointer transition ${
+                  designVariant === v.id
+                    ? 'bg-sky-600/80 text-white'
+                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-white'
+                }`}
+              >
+                {v.label}
+              </button>
+            ))}
+          </div>
+        )}
 
         <div className="flex flex-wrap items-center gap-1.5">
           {EDGE_KIND_OPTIONS.map((opt) => {
@@ -264,6 +320,7 @@ export const GraphView: React.FC<GraphViewProps> = ({ projectSlug }) => {
         {displayMode === '3d' ? (
           <ThreeGraphCanvas
             graph3d={graph3d}
+            designVariant={designVariant}
             selectedNodeKey={selectedNodeKey}
             focusedNodeKey={focusedNodeKey}
             focusHops={focusHops}
@@ -276,7 +333,10 @@ export const GraphView: React.FC<GraphViewProps> = ({ projectSlug }) => {
               {categories.map((cat) => {
                 const isExp = expandedCategories.includes(cat.canonicalKey);
                 const catFiles = graph.nodes.filter(
-                  (n) => n.kind === 'file' && n.categoryKey === cat.canonicalKey,
+                  (n) =>
+                    n.kind === 'file' &&
+                    n.categoryKey === cat.canonicalKey &&
+                    (showAuxiliary || !isAuxiliaryNode(n)),
                 );
                 return (
                   <div

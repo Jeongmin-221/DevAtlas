@@ -37,6 +37,11 @@ const PROVENANCE_BADGE: Record<WikiProvenance, { label: string; className: strin
     className: 'border-emerald-500/45 bg-emerald-500/15 text-emerald-200',
     icon: <CheckCircle2 className="h-3.5 w-3.5" />,
   },
+  development_doc: {
+    label: '개발 문서 (기획·요구사항)',
+    className: 'border-amber-500/45 bg-amber-500/15 text-amber-200',
+    icon: <BookOpen className="h-3.5 w-3.5" />,
+  },
   ai_inferred: {
     label: 'AI 추론 내용',
     className: 'border-purple-500/45 bg-purple-500/15 text-purple-200',
@@ -64,7 +69,7 @@ export const WikiView: React.FC<WikiViewProps> = ({ projectSlug }) => {
   const [formCategory, setFormCategory] = useState<WikiCategory>('feature');
   const [formHeading, setFormHeading] = useState('핵심 설명');
   const [formContent, setFormContent] = useState('');
-  const [formProvenance, setFormProvenance] = useState<'human_verified' | 'ai_inferred'>('human_verified');
+  const [formProvenance, setFormProvenance] = useState<'human_verified' | 'ai_inferred' | 'development_doc'>('human_verified');
   const [formSourceKeys, setFormSourceKeys] = useState('');
 
   const { data: listData, isLoading } = useQuery({
@@ -160,7 +165,11 @@ export const WikiView: React.FC<WikiViewProps> = ({ projectSlug }) => {
     setFormHeading(editableBlock?.heading ?? '설명');
     setFormContent(editableBlock?.contentMd ?? '');
     setFormProvenance(
-      editableBlock?.provenance === 'ai_inferred' ? 'ai_inferred' : 'human_verified',
+      editableBlock?.provenance === 'ai_inferred'
+        ? 'ai_inferred'
+        : editableBlock?.provenance === 'development_doc'
+          ? 'development_doc'
+          : 'human_verified',
     );
     setFormSourceKeys(editableBlock?.sourceKeys.join(', ') ?? '');
   };
@@ -343,10 +352,13 @@ export const WikiView: React.FC<WikiViewProps> = ({ projectSlug }) => {
                 <label className="mb-1 block text-xs text-[var(--text-secondary)]">출처 구분</label>
                 <select
                   value={formProvenance}
-                  onChange={(e) => setFormProvenance(e.target.value as 'human_verified' | 'ai_inferred')}
+                  onChange={(e) =>
+                    setFormProvenance(e.target.value as 'human_verified' | 'ai_inferred' | 'development_doc')
+                  }
                   className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-sm outline-none focus:border-purple-400"
                 >
                   <option value="human_verified">개발자 작성·검증 (human_verified)</option>
+                  <option value="development_doc">개발 문서 · 기획/요구사항 (development_doc)</option>
                   <option value="ai_inferred">AI 추론 내용 (ai_inferred)</option>
                 </select>
               </div>

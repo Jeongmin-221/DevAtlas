@@ -169,4 +169,89 @@ describe('@devatlas/web 3D graph layout', () => {
     expect(focus.nodeKeys.has('file:packages/core/src/db.ts')).toBe(true);
     expect(focus.nodeKeys.has('symbol:packages/core/src/db.ts#migrate')).toBe(true);
   });
+
+  it('supports all 4 design variants (legacy, cosmic, architecture, cluster) and hides auxiliary code by default', () => {
+    const graphWithAux: CodeGraph = {
+      ...mockGraph,
+      nodes: [
+        ...mockGraph.nodes,
+        {
+          id: 'n6',
+          projectId: 'prj_1',
+          snapshotId: 'snp_1',
+          canonicalKey: 'category:tests',
+          kind: 'category',
+          name: 'tests',
+          filePath: null,
+          parentKey: null,
+          categoryKey: 'category:tests',
+          language: null,
+          startLine: null,
+          endLine: null,
+          signature: null,
+          exported: false,
+          contentHash: null,
+          metadata: { isAuxiliaryOnly: true },
+        },
+        {
+          id: 'n7',
+          projectId: 'prj_1',
+          snapshotId: 'snp_1',
+          canonicalKey: 'file:tests/app.test.ts',
+          kind: 'file',
+          name: 'app.test.ts',
+          filePath: 'tests/app.test.ts',
+          parentKey: 'category:tests',
+          categoryKey: 'category:tests',
+          language: 'typescript',
+          startLine: 1,
+          endLine: 5,
+          signature: null,
+          exported: false,
+          contentHash: 'h7',
+          metadata: { fileClass: 'auxiliary_code', isAuxiliary: true },
+        },
+      ],
+    };
+
+    // 기본(showAuxiliary=false)에서는 보조 코드 카테고리/파일 숨김
+    const hiddenAux = computeVisible3DGraph(graphWithAux, {
+      expandedCategories: new Set(['category:packages/core', 'category:tests']),
+      expandedFiles: new Set(),
+      allowedEdgeKinds: new Set(['imports', 'calls']),
+      designVariant: 'architecture',
+      showAuxiliary: false,
+    });
+    expect(hiddenAux.auxiliaryHiddenCount).toBe(1);
+    expect(hiddenAux.nodeMap.has('category:tests')).toBe(false);
+    expect(hiddenAux.nodeMap.has('file:tests/app.test.ts')).toBe(false);
+
+    // 필터 활성화(showAuxiliary=true) 시 보조 코드 표시
+    const shownAux = computeVisible3DGraph(graphWithAux, {
+      expandedCategories: new Set(['category:packages/core', 'category:tests']),
+      expandedFiles: new Set(),
+      allowedEdgeKinds: new Set(['imports', 'calls']),
+      designVariant: 'architecture',
+      showAuxiliary: true,
+    });
+    expect(shownAux.auxiliaryHiddenCount).toBe(0);
+    expect(shownAux.nodeMap.has('file:tests/app.test.ts')).toBe(true);
+
+    // 4종 시안 모두 유효한 유한 3D 좌표와 엣지를 생성
+    for (const variant of ['legacy', 'cosmic', 'architecture', 'cluster'] as const) {
+      const res = computeVisible3DGraph(mockGraph, {
+        expandedCategories: new Set(['category:packages/core']),
+        expandedFiles: new Set(['file:packages/core/src/db.ts']),
+        allowedEdgeKinds: new Set(['imports', 'calls']),
+        designVariant: variant,
+      });
+      expect(res.nodes.length).toBeGreaterThanOrEqual(4);
+      expect(res.edges.length).toBeGreaterThanOrEqual(1);
+      for (const n of res.nodes) {
+        expect(Number.isFinite(n.x)).toBe(true);
+        expect(Number.isFinite(n.y)).toBe(true);
+        expect(Number.isFinite(n.z)).toBe(true);
+      }
+    }
+  });
 });

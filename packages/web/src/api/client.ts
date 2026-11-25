@@ -155,9 +155,22 @@ export const api = {
   },
 
   knowledge: {
-    list: (projectRef: string, params?: { type?: string; q?: string; tag?: string }) => {
+    list: (
+      projectRef: string,
+      params?: {
+        type?: string;
+        docCategory?: string;
+        autoCollected?: boolean;
+        sourceExists?: boolean;
+        q?: string;
+        tag?: string;
+      },
+    ) => {
       const qs = new URLSearchParams();
       if (params?.type) qs.set('type', params.type);
+      if (params?.docCategory) qs.set('docCategory', params.docCategory);
+      if (params?.autoCollected !== undefined) qs.set('autoCollected', String(params.autoCollected));
+      if (params?.sourceExists !== undefined) qs.set('sourceExists', String(params.sourceExists));
       if (params?.q) qs.set('q', params.q);
       if (params?.tag) qs.set('tag', params.tag);
       const qStr = qs.toString() ? `?${qs.toString()}` : '';
