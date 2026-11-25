@@ -1,0 +1,128 @@
+import type { FastifyInstance } from 'fastify';
+import { CreateProjectInputSchema, UpdateProjectInputSchema } from '@devatlas/shared';
+import type { CoreContext } from '@devatlas/core';
+import { requireScope } from '../auth-middleware.js';
+
+export function registerProjectRoutes(app: FastifyInstance, core: CoreContext): void {
+  app.get(
+    '/api/v1/projects',
+    { preHandler: requireScope(core, 'read') },
+    async () => {
+      const projects = core.projects.list().map((p) => ({
+        ...p,
+        latestSnapshot: core.codeGraph.getLatestCompletedSnapshot(p.id),
+      }));
+      return { projects };
+    },
+  );
+
+  app.post(
+    '/api/v1/projects',
+    { preHandler: requireScope(core, 'admin') },
+    async (req, reply) => {
+      const parsed = CreateProjectInputSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return reply.code(400).send({ error: parsed.error.flatten() });
+      }
+      try {
+        const project = core.projects.create(parsed.data);
+        return reply.code(201).send({ project });
+      } catch (err) {
+        return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
+      }
+    },
+  );
+
+  app.get<{ Params: { projectId: string } }>(
+    '/api/v1/projects/:projectId',
+    { preHandler: requireScope(core, 'read') },
+    async (req, reply) => {
+      const project = core.projects.resolveProject(req.params.projectId);
+      if (!project) return reply.code(404).send({ error: 'Project not found' });
+      return {
+        project,
+        latestSnapshot: core.codeGraph.getLatestCompletedSnapshot(project.id),
+      };
+    },
+  );
+
+  app.patch<{ Params: { projectId: string } }>(
+    '/api/v1/projects/:projectId',
+    { preHandler: requireScope(core, 'write') },
+    async (req, reply) => {
+      const project = core.projects.resolveProject(req.params.projectId);
+      if (!project) return reply.code(404).send({ error: 'Project not found' });
+
+      const parsed = UpdateProjectInputSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return reply.code(400).send({ error: parsed.error.flatten() });
+      }
+      try {
+        const updated = core.projects.update(project.id, parsed.data);
+        return { project: updated };
+      } catch (err) {
+        return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
+      }
+    },
+  );
+
+  app.delete<{ Params: { projectId: string } }>(
+    '/api/v1/projects/:projectId',
+    { preHandler: requireScope(core, 'admin') },
+    async (req, reply) => {
+      const project = core.projects.resolveProject(req.params.projectId);
+      if (!project) return reply.code(404).send({ error: 'Project not found' });
+      core.projects.delete(project.id);
+      return { deleted: true, id: project.id };
+    },
+  );
+
+  app.get<{ Params: { projectId: string } }>(
+    '/api/v1/projects/:projectId/overview',
+    { preHandler: requireScope(core, 'read') },
+    async (req, reply) => {
+      const project = core.projects.resolveProject(req.params.projectId);
+      if (!project) return reply.code(404).send({ error: 'Project not found' });
+
+      const latestSnapshot = core.codeGraph.getLatestCompletedSnapshot(project.id);
+      const knowledgeCount = core.knowledge.list(project.id, { limit: 500 }).length;
+      const wikiPages = core.wiki.listPages(project.id);
+      const staleWikiCount = wikiPages.filter((p) => p.blocks.some((b) => b.isStale)).length;
+      const recentJobs = core.jobs.listByProject(project.id, 5);
+
+      return {
+        project,
+        latestSnapshot,
+        counts: {
+          knowledge: knowledgeCount,
+          wikiPages: wikiPages.length,
+          staleWikiPages: staleWikiCount,
+        },
+        recentJobs,
+      };
+    },
+  );
+
+  app.get<{ Params: { projectId: string }; Querystring: { path?: string } }>(
+    '/api/v1/projects/:projectId/files/preview',
+    { preHandler: requireScope(core, 'read') },
+    async (req, reply) => {
+      const project = core.projects.resolveProject(req.params.projectId);
+      if (!project) return reply.code(404).send({ error: 'Project not found' });
+
+      const relPath = req.query.path?.trim();
+      if (!relPath) {
+        return reply.code(400).send({ error: 'Missing query parameter: path' });
+      }
+
+      try {
+        const preview = core.projects.readProjectFile(project, relPath);
+        return preview;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        const statusCode = msg.includes('denied') || msg.includes('Invalid') ? 403 : 404;
+        return reply.code(statusCode).send({ error: msg });
+      }
+    },
+  );
+}

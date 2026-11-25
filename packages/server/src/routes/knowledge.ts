@@ -1,0 +1,155 @@
+import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
+import {
+  CreateKnowledgeInputSchema,
+  KnowledgeStatusSchema,
+  KnowledgeTypeSchema,
+  UpdateKnowledgeInputSchema,
+} from '@devatlas/shared';
+import type { CoreContext } from '@devatlas/core';
+import { requireScope } from '../auth-middleware.js';
+
+const AttachArtifactBodySchema = z.object({
+  fileName: z.string().min(1).max(160),
+  contentBase64: z.string(),
+  mimeType: z.string().max(120).optional().default('application/octet-stream'),
+});
+
+export function registerKnowledgeRoutes(app: FastifyInstance, core: CoreContext): void {
+  app.get<{
+    Params: { projectId: string };
+    Querystring: { type?: string; status?: string; tag?: string; q?: string; limit?: string };
+  }>(
+    '/api/v1/projects/:projectId/knowledge',
+    { preHandler: requireScope(core, 'read') },
+    async (req, reply) => {
+      const project = core.projects.resolveProject(req.params.projectId);
+      if (!project) return reply.code(404).send({ error: 'Project not found' });
+
+      const type = req.query.type ? KnowledgeTypeSchema.safeParse(req.query.type) : null;
+      const status = req.query.status ? KnowledgeStatusSchema.safeParse(req.query.status) : null;
+      const limit = req.query.limit ? Number.parseInt(req.query.limit, 10) : undefined;
+
+      const items = core.knowledge.list(project.id, {
+        type: type?.success ? type.data : undefined,
+        status: status?.success ? status.data : undefined,
+        tag: req.query.tag?.trim() || undefined,
+        query: req.query.q?.trim() || undefined,
+        limit: limit && Number.isFinite(limit) ? limit : undefined,
+      });
+
+      return { items };
+    },
+  );
+
+  app.post<{ Params: { projectId: string } }>(
+    '/api/v1/projects/:projectId/knowledge',
+    { preHandler: requireScope(core, 'write') },
+    async (req, reply) => {
+      const project = core.projects.resolveProject(req.params.projectId);
+      if (!project) return reply.code(404).send({ error: 'Project not found' });
+
+      const parsed = CreateKnowledgeInputSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return reply.code(400).send({ error: parsed.error.flatten() });
+      }
+
+      const item = core.knowledge.create(project.id, parsed.data);
+      return reply.code(201).send({ item });
+    },
+  );
+
+  app.get<{ Params: { projectId: string; id: string } }>(
+    '/api/v1/projects/:projectId/knowledge/:id',
+    { preHandler: requireScope(core, 'read') },
+    async (req, reply) => {
+      const project = core.projects.resolveProject(req.params.projectId);
+      if (!project) return reply.code(404).send({ error: 'Project not found' });
+
+      const item = core.knowledge.getById(project.id, req.params.id);
+      if (!item) return reply.code(404).send({ error: 'Knowledge item not found' });
+
+      const related = core.links.getRelatedSummary(project.id, 'knowledge', item.id);
+      return { item, related };
+    },
+  );
+
+  app.patch<{ Params: { projectId: string; id: string } }>(
+    '/api/v1/projects/:projectId/knowledge/:id',
+    { preHandler: requireScope(core, 'write') },
+    async (req, reply) => {
+      const project = core.projects.resolveProject(req.params.projectId);
+      if (!project) return reply.code(404).send({ error: 'Project not found' });
+
+      const parsed = UpdateKnowledgeInputSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return reply.code(400).send({ error: parsed.error.flatten() });
+      }
+
+      const updated = core.knowledge.update(project.id, req.params.id, parsed.data);
+      if (!updated) return reply.code(404).send({ error: 'Knowledge item not found' });
+      return { item: updated };
+    },
+  );
+
+  app.delete<{ Params: { projectId: string; id: string } }>(
+    '/api/v1/projects/:projectId/knowledge/:id',
+    { preHandler: requireScope(core, 'write') },
+    async (req, reply) => {
+      const project = core.projects.resolveProject(req.params.projectId);
+      if (!project) return reply.code(404).send({ error: 'Project not found' });
+
+      const deleted = core.knowledge.delete(project.id, req.params.id);
+      if (!deleted) return reply.code(404).send({ error: 'Knowledge item not found' });
+      return { deleted: true, id: req.params.id };
+    },
+  );
+
+  app.post<{ Params: { projectId: string; id: string } }>(
+    '/api/v1/projects/:projectId/knowledge/:id/artifacts',
+    { preHandler: requireScope(core, 'write') },
+    async (req, reply) => {
+      const project = core.projects.resolveProject(req.params.projectId);
+      if (!project) return reply.code(404).send({ error: 'Project not found' });
+
+      const parsed = AttachArtifactBodySchema.safeParse(req.body);
+      if (!parsed.success) {
+        return reply.code(400).send({ error: parsed.error.flatten() });
+      }
+
+      const data = Buffer.from(parsed.data.contentBase64, 'base64');
+      if (data.byteLength > 10 * 1024 * 1024) {
+        return reply.code(413).send({ error: 'Artifact exceeds 10MB limit' });
+      }
+
+      const updated = core.knowledge.attachArtifact(
+        project.id,
+        req.params.id,
+        parsed.data.fileName,
+        data,
+        parsed.data.mimeType,
+      );
+      if (!updated) return reply.code(404).send({ error: 'Knowledge item not found' });
+      return reply.code(201).send({ item: updated });
+    },
+  );
+
+  app.get<{ Params: { projectId: string; id: string; relativePath: string } }>(
+    '/api/v1/projects/:projectId/knowledge/:id/artifacts/:relativePath',
+    { preHandler: requireScope(core, 'read') },
+    async (req, reply) => {
+      const project = core.projects.resolveProject(req.params.projectId);
+      if (!project) return reply.code(404).send({ error: 'Project not found' });
+
+      try {
+        const result = core.knowledge.readArtifact(project.id, req.params.id, req.params.relativePath);
+        if (!result) return reply.code(404).send({ error: 'Artifact not found' });
+        reply.header('Content-Type', result.artifact.mimeType);
+        reply.header('Content-Disposition', `inline; filename="${encodeURIComponent(result.artifact.name)}"`);
+        return reply.send(result.data);
+      } catch (err) {
+        return reply.code(403).send({ error: err instanceof Error ? err.message : String(err) });
+      }
+    },
+  );
+}
