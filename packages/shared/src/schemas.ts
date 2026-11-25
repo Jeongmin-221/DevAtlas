@@ -1,0 +1,378 @@
+import { z } from 'zod';
+
+// --- Project ---
+export const ProjectSourceTypeSchema = z.enum(['local', 'github']);
+export type ProjectSourceType = z.infer<typeof ProjectSourceTypeSchema>;
+
+export const ProjectSchema = z.object({
+  id: z.string(),
+  slug: z.string(),
+  name: z.string(),
+  description: z.string(),
+  rootPath: z.string(),
+  sourceType: ProjectSourceTypeSchema,
+  remoteUrl: z.string().nullable(),
+  defaultBranch: z.string().nullable(),
+  repoFingerprint: z.string().nullable(),
+  syncStatus: z.string(),
+  lastSyncedAt: z.string().nullable(),
+  config: z.record(z.unknown()),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type Project = z.infer<typeof ProjectSchema>;
+
+export const CreateProjectInputSchema = z.object({
+  name: z.string().min(1).max(120),
+  slug: z.string().min(1).max(80).regex(/^[a-z0-9가-힣-]+$/).optional(),
+  description: z.string().max(1000).optional(),
+  rootPath: z.string().min(1),
+  sourceType: ProjectSourceTypeSchema.optional().default('local'),
+  remoteUrl: z.string().url().nullable().optional(),
+  defaultBranch: z.string().max(120).nullable().optional(),
+  config: z.record(z.unknown()).optional(),
+});
+export type CreateProjectInput = z.infer<typeof CreateProjectInputSchema>;
+
+export const UpdateProjectInputSchema = z.object({
+  name: z.string().min(1).max(120).optional(),
+  description: z.string().max(1000).optional(),
+  rootPath: z.string().min(1).optional(),
+  remoteUrl: z.string().url().nullable().optional(),
+  defaultBranch: z.string().max(120).nullable().optional(),
+  config: z.record(z.unknown()).optional(),
+});
+export type UpdateProjectInput = z.infer<typeof UpdateProjectInputSchema>;
+
+// --- Code Analysis & Graph ---
+export const CodeNodeKindSchema = z.enum([
+  'category',
+  'directory',
+  'file',
+  'module',
+  'class',
+  'interface',
+  'function',
+  'method',
+]);
+export type CodeNodeKind = z.infer<typeof CodeNodeKindSchema>;
+
+export const CodeEdgeKindSchema = z.enum([
+  'contains',
+  'imports',
+  'exports',
+  'calls',
+  'extends',
+  'implements',
+  'depends_on',
+]);
+export type CodeEdgeKind = z.infer<typeof CodeEdgeKindSchema>;
+
+export const EdgeResolutionSchema = z.enum(['exact', 'resolved_import', 'heuristic']);
+export type EdgeResolution = z.infer<typeof EdgeResolutionSchema>;
+
+export const AnalysisSnapshotStatusSchema = z.enum(['running', 'completed', 'failed', 'interrupted']);
+export type AnalysisSnapshotStatus = z.infer<typeof AnalysisSnapshotStatusSchema>;
+
+export const AnalysisSnapshotSchema = z.object({
+  id: z.string(),
+  projectId: z.string(),
+  status: AnalysisSnapshotStatusSchema,
+  gitCommit: z.string().nullable(),
+  gitBranch: z.string().nullable(),
+  fileCount: z.number().int(),
+  nodeCount: z.number().int(),
+  edgeCount: z.number().int(),
+  stats: z.record(z.unknown()),
+  errorMessage: z.string().nullable(),
+  startedAt: z.string(),
+  completedAt: z.string().nullable(),
+});
+export type AnalysisSnapshot = z.infer<typeof AnalysisSnapshotSchema>;
+
+export const CodeNodeSchema = z.object({
+  id: z.string(),
+  projectId: z.string(),
+  snapshotId: z.string(),
+  canonicalKey: z.string(),
+  kind: CodeNodeKindSchema,
+  name: z.string(),
+  filePath: z.string().nullable(),
+  parentKey: z.string().nullable(),
+  categoryKey: z.string(),
+  language: z.string().nullable(),
+  startLine: z.number().int().nullable(),
+  endLine: z.number().int().nullable(),
+  signature: z.string().nullable(),
+  exported: z.boolean(),
+  contentHash: z.string().nullable(),
+  metadata: z.record(z.unknown()),
+});
+export type CodeNode = z.infer<typeof CodeNodeSchema>;
+
+export const CodeEdgeSchema = z.object({
+  id: z.string(),
+  projectId: z.string(),
+  snapshotId: z.string(),
+  sourceKey: z.string(),
+  targetKey: z.string(),
+  kind: CodeEdgeKindSchema,
+  resolution: EdgeResolutionSchema,
+  weight: z.number().int().min(1),
+  metadata: z.record(z.unknown()),
+});
+export type CodeEdge = z.infer<typeof CodeEdgeSchema>;
+
+export const CodeGraphSchema = z.object({
+  snapshot: AnalysisSnapshotSchema,
+  nodes: z.array(CodeNodeSchema),
+  edges: z.array(CodeEdgeSchema),
+  aggregatedEdges: z.array(
+    z.object({
+      sourceCategory: z.string(),
+      targetCategory: z.string(),
+      kind: CodeEdgeKindSchema,
+      weight: z.number().int().min(1),
+    }),
+  ),
+});
+export type CodeGraph = z.infer<typeof CodeGraphSchema>;
+
+// --- Knowledge Store ---
+export const KnowledgeTypeSchema = z.enum(['session', 'ai_result', 'decision', 'experiment', 'note']);
+export type KnowledgeType = z.infer<typeof KnowledgeTypeSchema>;
+
+export const KnowledgeStatusSchema = z.enum(['active', 'archived', 'superseded']);
+export type KnowledgeStatus = z.infer<typeof KnowledgeStatusSchema>;
+
+export const KnowledgeArtifactSchema = z.object({
+  name: z.string(),
+  relativePath: z.string(),
+  mimeType: z.string(),
+  sizeBytes: z.number().int().nonnegative(),
+  createdAt: z.string(),
+});
+export type KnowledgeArtifact = z.infer<typeof KnowledgeArtifactSchema>;
+
+export const KnowledgeItemSchema = z.object({
+  id: z.string(),
+  projectId: z.string(),
+  type: KnowledgeTypeSchema,
+  title: z.string(),
+  summary: z.string(),
+  contentMd: z.string(),
+  status: KnowledgeStatusSchema,
+  tags: z.array(z.string()),
+  sourceTool: z.string(),
+  artifacts: z.array(KnowledgeArtifactSchema),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type KnowledgeItem = z.infer<typeof KnowledgeItemSchema>;
+
+export const CreateKnowledgeInputSchema = z.object({
+  type: KnowledgeTypeSchema,
+  title: z.string().min(1).max(200),
+  summary: z.string().max(1000).optional().default(''),
+  contentMd: z.string().optional().default(''),
+  status: KnowledgeStatusSchema.optional().default('active'),
+  tags: z.array(z.string().min(1).max(50)).optional().default([]),
+  sourceTool: z.string().max(80).optional().default('web'),
+  linkedRefs: z
+    .array(
+      z.object({
+        targetType: z.enum(['code_node', 'knowledge', 'wiki_page']),
+        targetId: z.string().min(1),
+        relation: z.enum(['documents', 'references', 'decides_for', 'discusses', 'derived_from']).optional(),
+      }),
+    )
+    .optional(),
+});
+export type CreateKnowledgeInput = z.infer<typeof CreateKnowledgeInputSchema>;
+
+export const UpdateKnowledgeInputSchema = z.object({
+  type: KnowledgeTypeSchema.optional(),
+  title: z.string().min(1).max(200).optional(),
+  summary: z.string().max(1000).optional(),
+  contentMd: z.string().optional(),
+  status: KnowledgeStatusSchema.optional(),
+  tags: z.array(z.string().min(1).max(50)).optional(),
+});
+export type UpdateKnowledgeInput = z.infer<typeof UpdateKnowledgeInputSchema>;
+
+// --- LLM Wiki ---
+export const WikiCategorySchema = z.enum([
+  'overview',
+  'architecture',
+  'feature',
+  'module',
+  'convention',
+  'decision',
+  'history',
+]);
+export type WikiCategory = z.infer<typeof WikiCategorySchema>;
+
+export const WikiStatusSchema = z.enum(['draft', 'published', 'needs_review']);
+export type WikiStatus = z.infer<typeof WikiStatusSchema>;
+
+export const WikiBlockTypeSchema = z.enum([
+  'fact',
+  'inference',
+  'human_note',
+  'code_ref_list',
+  'knowledge_ref_list',
+]);
+export type WikiBlockType = z.infer<typeof WikiBlockTypeSchema>;
+
+export const WikiProvenanceSchema = z.enum(['static_analysis', 'ai_inferred', 'human_verified']);
+export type WikiProvenance = z.infer<typeof WikiProvenanceSchema>;
+
+export const WikiConfidenceSchema = z.enum(['high', 'medium', 'low']);
+export type WikiConfidence = z.infer<typeof WikiConfidenceSchema>;
+
+export const WikiBlockSchema = z.object({
+  id: z.string(),
+  pageId: z.string(),
+  sortOrder: z.number().int(),
+  blockType: WikiBlockTypeSchema,
+  heading: z.string(),
+  contentMd: z.string(),
+  provenance: WikiProvenanceSchema,
+  confidence: WikiConfidenceSchema.nullable(),
+  sourceKeys: z.array(z.string()),
+  sourceHashes: z.record(z.string()),
+  isStale: z.boolean(),
+  updatedAt: z.string(),
+});
+export type WikiBlock = z.infer<typeof WikiBlockSchema>;
+
+export const WikiPageSchema = z.object({
+  id: z.string(),
+  projectId: z.string(),
+  slug: z.string(),
+  category: WikiCategorySchema,
+  title: z.string(),
+  status: WikiStatusSchema,
+  lastSyncedSnapshotId: z.string().nullable(),
+  blocks: z.array(WikiBlockSchema),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type WikiPage = z.infer<typeof WikiPageSchema>;
+
+export const WikiBlockInputSchema = z.object({
+  id: z.string().optional(),
+  blockType: WikiBlockTypeSchema,
+  heading: z.string().min(1).max(200),
+  contentMd: z.string(),
+  provenance: WikiProvenanceSchema.optional().default('human_verified'),
+  confidence: WikiConfidenceSchema.nullable().optional().default(null),
+  sourceKeys: z.array(z.string()).optional().default([]),
+});
+export type WikiBlockInput = z.infer<typeof WikiBlockInputSchema>;
+
+export const UpsertWikiPageInputSchema = z.object({
+  slug: z.string().min(1).max(120).optional(),
+  category: WikiCategorySchema,
+  title: z.string().min(1).max(200),
+  status: WikiStatusSchema.optional().default('draft'),
+  blocks: z.array(WikiBlockInputSchema),
+  linkedRefs: z
+    .array(
+      z.object({
+        targetType: z.enum(['code_node', 'knowledge', 'wiki_page']),
+        targetId: z.string().min(1),
+        relation: z.enum(['documents', 'references', 'decides_for', 'discusses', 'derived_from']).optional(),
+      }),
+    )
+    .optional(),
+});
+export type UpsertWikiPageInput = z.infer<typeof UpsertWikiPageInputSchema>;
+
+// --- Unified Entity Links ---
+export const EntityTypeSchema = z.enum(['code_node', 'knowledge', 'wiki_page']);
+export type EntityType = z.infer<typeof EntityTypeSchema>;
+
+export const LinkRelationSchema = z.enum([
+  'documents',
+  'references',
+  'decides_for',
+  'discusses',
+  'derived_from',
+]);
+export type LinkRelation = z.infer<typeof LinkRelationSchema>;
+
+export const EntityLinkSchema = z.object({
+  id: z.string(),
+  projectId: z.string(),
+  sourceType: EntityTypeSchema,
+  sourceId: z.string(),
+  targetType: EntityTypeSchema,
+  targetId: z.string(),
+  relation: LinkRelationSchema,
+  createdBy: z.string(),
+  createdAt: z.string(),
+});
+export type EntityLink = z.infer<typeof EntityLinkSchema>;
+
+export const CreateEntityLinkInputSchema = z.object({
+  sourceType: EntityTypeSchema,
+  sourceId: z.string().min(1),
+  targetType: EntityTypeSchema,
+  targetId: z.string().min(1),
+  relation: LinkRelationSchema.optional().default('references'),
+  createdBy: z.string().max(80).optional().default('web'),
+});
+export type CreateEntityLinkInput = z.infer<typeof CreateEntityLinkInputSchema>;
+
+// --- Auth & Tokens ---
+export const TokenScopeSchema = z.enum(['read', 'write', 'admin']);
+export type TokenScope = z.infer<typeof TokenScopeSchema>;
+
+export const ApiTokenSummarySchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  scopes: z.array(TokenScopeSchema),
+  lastUsedAt: z.string().nullable(),
+  revokedAt: z.string().nullable(),
+  createdAt: z.string(),
+});
+export type ApiTokenSummary = z.infer<typeof ApiTokenSummarySchema>;
+
+export const CreateApiTokenInputSchema = z.object({
+  name: z.string().min(1).max(100),
+  scopes: z.array(TokenScopeSchema).min(1),
+});
+export type CreateApiTokenInput = z.infer<typeof CreateApiTokenInputSchema>;
+
+// --- Jobs ---
+export const JobStatusSchema = z.enum(['queued', 'running', 'completed', 'failed', 'interrupted']);
+export type JobStatus = z.infer<typeof JobStatusSchema>;
+
+export const JobSchema = z.object({
+  id: z.string(),
+  projectId: z.string(),
+  type: z.string(),
+  workerType: z.string(),
+  status: JobStatusSchema,
+  progress: z.number().int().min(0).max(100),
+  requestedBy: z.string(),
+  payload: z.record(z.unknown()),
+  result: z.record(z.unknown()).nullable(),
+  errorMessage: z.string().nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type Job = z.infer<typeof JobSchema>;
+
+// --- Unified Search ---
+export const SearchResultSchema = z.object({
+  projectId: z.string(),
+  entityType: EntityTypeSchema,
+  entityId: z.string(),
+  title: z.string(),
+  snippet: z.string(),
+  tags: z.string(),
+  score: z.number(),
+});
+export type SearchResult = z.infer<typeof SearchResultSchema>;

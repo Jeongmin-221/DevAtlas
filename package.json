@@ -1,0 +1,27 @@
+{
+  "name": "devatlas",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "build": "npm run build --workspace=@devatlas/shared && npm run build --workspace=@devatlas/analyzer && npm run build --workspace=@devatlas/core && npm run build --workspace=@devatlas/mcp && npm run build --workspace=@devatlas/server && npm run build --workspace=@devatlas/web",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "dev:server": "npm run dev --workspace=@devatlas/server",
+    "dev:web": "npm run dev --workspace=@devatlas/web",
+    "start": "node packages/server/dist/index.js",
+    "mcp": "node packages/mcp/dist/stdio.js"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.8.3",
+    "vitest": "^3.1.4"
+  }
+}

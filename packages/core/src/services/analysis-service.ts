@@ -1,0 +1,118 @@
+import { analyzeCodebase } from '@devatlas/analyzer';
+import type { AnalysisSnapshot, Job } from '@devatlas/shared';
+import type { CodeGraphService } from './code-graph-service.js';
+import type { JobRunner } from './job-runner.js';
+import type { ProjectService } from './project-service.js';
+import type { WikiService } from './wiki-service.js';
+
+export interface RunAnalysisResult {
+  snapshot: AnalysisSnapshot;
+  wikiSync: { updatedPages: number; staleBlocksCount: number };
+}
+
+export class AnalysisService {
+  public static readonly JOB_TYPE = 'analyze_codebase';
+
+  constructor(
+    private readonly projects: ProjectService,
+    private readonly codeGraph: CodeGraphService,
+    private readonly wiki: WikiService,
+    private readonly jobs: JobRunner,
+  ) {
+    this.jobs.registerHandler(AnalysisService.JOB_TYPE, async (job, reportProgress) => {
+      const res = await this.executeAnalysis(job.projectId, reportProgress);
+      return {
+        snapshotId: res.snapshot.id,
+        fileCount: res.snapshot.fileCount,
+        nodeCount: res.snapshot.nodeCount,
+        edgeCount: res.snapshot.edgeCount,
+        wikiSync: res.wikiSync,
+      };
+    });
+  }
+
+  public enqueueAnalysis(projectId: string, requestedBy = 'web'): Job {
+    const project = this.projects.getById(projectId);
+    if (!project) {
+      throw new Error(`Project not found: ${projectId}`);
+    }
+    return this.jobs.enqueue({
+      projectId: project.id,
+      type: AnalysisService.JOB_TYPE,
+      workerType: 'analyzer',
+      requestedBy,
+      payload: { rootPath: project.rootPath },
+    });
+  }
+
+  public async runAnalysisSync(projectId: string, requestedBy = 'system'): Promise<RunAnalysisResult> {
+    const project = this.projects.getById(projectId);
+    if (!project) {
+      throw new Error(`Project not found: ${projectId}`);
+    }
+    const job = await this.jobs.executeNow({
+      projectId: project.id,
+      type: AnalysisService.JOB_TYPE,
+      workerType: 'analyzer',
+      requestedBy,
+      payload: { rootPath: project.rootPath },
+    });
+
+    if (job.status === 'failed') {
+      throw new Error(job.errorMessage ?? 'Codebase analysis failed');
+    }
+
+    const snapshotId = String(job.result?.snapshotId ?? '');
+    const snapshot = this.codeGraph.getSnapshotById(snapshotId);
+    if (!snapshot) {
+      throw new Error('Completed analysis snapshot not found');
+    }
+
+    return {
+      snapshot,
+      wikiSync: (job.result?.wikiSync as { updatedPages: number; staleBlocksCount: number }) ?? {
+        updatedPages: 0,
+        staleBlocksCount: 0,
+      },
+    };
+  }
+
+  private async executeAnalysis(
+    projectId: string,
+    reportProgress: (progress: number, message?: string) => void,
+  ): Promise<RunAnalysisResult> {
+    const project = this.projects.getById(projectId);
+    if (!project) {
+      throw new Error(`Project not found: ${projectId}`);
+    }
+
+    const gitMeta = this.projects.detectGitMetadata(project.rootPath);
+    const runningSnapshot = this.codeGraph.createRunningSnapshot(project.id, {
+      commit: gitMeta.commit,
+      branch: gitMeta.branch,
+    });
+
+    try {
+      const result = await analyzeCodebase(project.rootPath, {
+        onProgress: (pct, msg) => reportProgress(Math.min(85, pct), msg),
+      });
+
+      reportProgress(88, '분석 스냅샷 저장 중...');
+      const completed = this.codeGraph.completeSnapshot(project.id, runningSnapshot.id, {
+        fileCount: result.fileCount,
+        nodes: result.nodes,
+        edges: result.edges,
+        stats: result.stats,
+      });
+
+      reportProgress(95, 'LLM 위키 Fact 블록 동기화 및 변경 감지 중...');
+      const wikiSync = this.wiki.syncFactsFromSnapshot(project.id, completed.id);
+
+      return { snapshot: completed, wikiSync };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.codeGraph.failSnapshot(runningSnapshot.id, msg);
+      throw err;
+    }
+  }
+}

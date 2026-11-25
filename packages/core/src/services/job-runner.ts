@@ -1,0 +1,221 @@
+import { EventEmitter } from 'node:events';
+import type { Job, JobStatus } from '@devatlas/shared';
+import type { DevAtlasDatabase } from '../storage/db.js';
+import { newId, nowIso } from '../utils/id.js';
+
+interface JobRow {
+  id: string;
+  project_id: string;
+  type: string;
+  worker_type: string;
+  status: JobStatus;
+  progress: number;
+  requested_by: string;
+  payload_json: string;
+  result_json: string | null;
+  error_message: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface JobEvent {
+  job: Job;
+  message?: string;
+}
+
+export type JobHandler = (
+  job: Job,
+  reportProgress: (progress: number, message?: string) => void,
+) => Promise<Record<string, unknown>>;
+
+/**
+ * 홈서버 중앙 비동기 작업 실행기.
+ * Phase 1에서는 정적 코드 분석(analyzer)에 사용되며,
+ * 추후 GitHub 동기화(git_sync), 외부 AI CLI(ai_cli), 멀티 모델 오케스트레이션(orchestrator)의 공통 확장 경계가 된다.
+ */
+export class JobRunner {
+  private readonly handlers = new Map<string, JobHandler>();
+  private readonly emitter = new EventEmitter();
+
+  constructor(private readonly database: DevAtlasDatabase) {
+    this.emitter.setMaxListeners(100);
+  }
+
+  public registerHandler(type: string, handler: JobHandler): void {
+    this.handlers.set(type, handler);
+  }
+
+  public subscribe(jobId: string, listener: (event: JobEvent) => void): () => void {
+    const channel = `job:${jobId}`;
+    this.emitter.on(channel, listener);
+    return () => {
+      this.emitter.off(channel, listener);
+    };
+  }
+
+  public enqueue(params: {
+    projectId: string;
+    type: string;
+    workerType?: string;
+    requestedBy?: string;
+    payload?: Record<string, unknown>;
+  }): Job {
+    const id = newId('job');
+    const now = nowIso();
+
+    this.database.db
+      .prepare(
+        `INSERT INTO jobs (
+          id, project_id, type, worker_type, status, progress,
+          requested_by, payload_json, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, 'queued', 0, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        params.projectId,
+        params.type,
+        params.workerType ?? 'analyzer',
+        params.requestedBy ?? 'system',
+        JSON.stringify(params.payload ?? {}),
+        now,
+        now,
+      );
+
+    const job = this.getById(id)!;
+    queueMicrotask(() => {
+      void this.execute(id);
+    });
+    return job;
+  }
+
+  public async executeNow(params: {
+    projectId: string;
+    type: string;
+    workerType?: string;
+    requestedBy?: string;
+    payload?: Record<string, unknown>;
+  }): Promise<Job> {
+    const id = newId('job');
+    const now = nowIso();
+
+    this.database.db
+      .prepare(
+        `INSERT INTO jobs (
+          id, project_id, type, worker_type, status, progress,
+          requested_by, payload_json, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, 'queued', 0, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        params.projectId,
+        params.type,
+        params.workerType ?? 'analyzer',
+        params.requestedBy ?? 'system',
+        JSON.stringify(params.payload ?? {}),
+        now,
+        now,
+      );
+
+    await this.execute(id);
+    return this.getById(id)!;
+  }
+
+  public getById(id: string): Job | null {
+    const row = this.database.db.prepare('SELECT * FROM jobs WHERE id = ?').get(id) as
+      | JobRow
+      | undefined;
+    return row ? this.mapRow(row) : null;
+  }
+
+  public listByProject(projectId: string, limit = 20): Job[] {
+    const rows = this.database.db
+      .prepare('SELECT * FROM jobs WHERE project_id = ? ORDER BY created_at DESC LIMIT ?')
+      .all(projectId, limit) as unknown as JobRow[];
+    return rows.map((r) => this.mapRow(r));
+  }
+
+  private async execute(jobId: string): Promise<void> {
+    const job = this.getById(jobId);
+    if (!job) return;
+
+    const handler = this.handlers.get(job.type);
+    if (!handler) {
+      this.updateJob(jobId, {
+        status: 'failed',
+        errorMessage: `No handler registered for job type: ${job.type}`,
+      });
+      return;
+    }
+
+    this.updateJob(jobId, { status: 'running', progress: 5 }, '작업을 시작합니다.');
+
+    try {
+      const result = await handler(this.getById(jobId)!, (progress, message) => {
+        const clamped = Math.min(99, Math.max(5, Math.round(progress)));
+        this.updateJob(jobId, { status: 'running', progress: clamped }, message);
+      });
+      this.updateJob(jobId, { status: 'completed', progress: 100, result }, '작업이 완료되었습니다.');
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.updateJob(jobId, { status: 'failed', errorMessage: message }, `오류: ${message}`);
+    }
+  }
+
+  private updateJob(
+    jobId: string,
+    patch: {
+      status?: JobStatus;
+      progress?: number;
+      result?: Record<string, unknown> | null;
+      errorMessage?: string | null;
+    },
+    message?: string,
+  ): void {
+    const current = this.getById(jobId);
+    if (!current) return;
+
+    const now = nowIso();
+    this.database.db
+      .prepare(
+        `UPDATE jobs
+         SET status = ?, progress = ?, result_json = ?, error_message = ?, updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(
+        patch.status ?? current.status,
+        patch.progress ?? current.progress,
+        patch.result !== undefined
+          ? patch.result
+            ? JSON.stringify(patch.result)
+            : null
+          : current.result
+            ? JSON.stringify(current.result)
+            : null,
+        patch.errorMessage !== undefined ? patch.errorMessage : current.errorMessage,
+        now,
+        jobId,
+      );
+
+    const updated = this.getById(jobId);
+    if (updated) {
+      this.emitter.emit(`job:${jobId}`, { job: updated, message } satisfies JobEvent);
+    }
+  }
+
+  private mapRow(row: JobRow): Job {
+    return {
+      id: row.id,
+      projectId: row.project_id,
+      type: row.type,
+      workerType: row.worker_type,
+      status: row.status,
+      progress: row.progress,
+      requestedBy: row.requested_by,
+      payload: JSON.parse(row.payload_json) as Record<string, unknown>,
+      result: row.result_json ? (JSON.parse(row.result_json) as Record<string, unknown>) : null,
+      errorMessage: row.error_message,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  }
+}

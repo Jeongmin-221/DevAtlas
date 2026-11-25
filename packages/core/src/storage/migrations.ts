@@ -1,0 +1,203 @@
+export interface Migration {
+  version: number;
+  name: string;
+  sql: string;
+}
+
+export const MIGRATIONS: Migration[] = [
+  {
+    version: 1,
+    name: 'initial_unified_schema',
+    sql: `
+      CREATE TABLE IF NOT EXISTS projects (
+        id TEXT PRIMARY KEY,
+        slug TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        root_path TEXT NOT NULL,
+        source_type TEXT NOT NULL DEFAULT 'local',
+        remote_url TEXT,
+        default_branch TEXT,
+        repo_fingerprint TEXT,
+        sync_status TEXT NOT NULL DEFAULT 'idle',
+        last_synced_at TEXT,
+        config_json TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS analysis_snapshots (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        status TEXT NOT NULL,
+        git_commit TEXT,
+        git_branch TEXT,
+        file_count INTEGER NOT NULL DEFAULT 0,
+        node_count INTEGER NOT NULL DEFAULT 0,
+        edge_count INTEGER NOT NULL DEFAULT 0,
+        stats_json TEXT NOT NULL DEFAULT '{}',
+        error_message TEXT,
+        started_at TEXT NOT NULL,
+        completed_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_snapshots_project_started
+        ON analysis_snapshots(project_id, started_at DESC);
+
+      CREATE TABLE IF NOT EXISTS code_nodes (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        snapshot_id TEXT NOT NULL REFERENCES analysis_snapshots(id) ON DELETE CASCADE,
+        canonical_key TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        name TEXT NOT NULL,
+        file_path TEXT,
+        parent_key TEXT,
+        category_key TEXT NOT NULL,
+        language TEXT,
+        start_line INTEGER,
+        end_line INTEGER,
+        signature TEXT,
+        exported INTEGER NOT NULL DEFAULT 0,
+        content_hash TEXT,
+        metadata_json TEXT NOT NULL DEFAULT '{}',
+        UNIQUE(snapshot_id, canonical_key)
+      );
+      CREATE INDEX IF NOT EXISTS idx_code_nodes_snapshot_kind
+        ON code_nodes(snapshot_id, kind);
+      CREATE INDEX IF NOT EXISTS idx_code_nodes_snapshot_category
+        ON code_nodes(snapshot_id, category_key);
+      CREATE INDEX IF NOT EXISTS idx_code_nodes_project_key
+        ON code_nodes(project_id, canonical_key);
+
+      CREATE TABLE IF NOT EXISTS code_edges (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        snapshot_id TEXT NOT NULL REFERENCES analysis_snapshots(id) ON DELETE CASCADE,
+        source_key TEXT NOT NULL,
+        target_key TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        resolution TEXT NOT NULL DEFAULT 'exact',
+        weight INTEGER NOT NULL DEFAULT 1,
+        metadata_json TEXT NOT NULL DEFAULT '{}'
+      );
+      CREATE INDEX IF NOT EXISTS idx_code_edges_snapshot_source
+        ON code_edges(snapshot_id, source_key);
+      CREATE INDEX IF NOT EXISTS idx_code_edges_snapshot_target
+        ON code_edges(snapshot_id, target_key);
+
+      CREATE TABLE IF NOT EXISTS knowledge_items (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        type TEXT NOT NULL,
+        title TEXT NOT NULL,
+        summary TEXT NOT NULL DEFAULT '',
+        content_md TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'active',
+        tags_json TEXT NOT NULL DEFAULT '[]',
+        source_tool TEXT NOT NULL DEFAULT 'web',
+        artifacts_json TEXT NOT NULL DEFAULT '[]',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_knowledge_project_updated
+        ON knowledge_items(project_id, updated_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_knowledge_project_type
+        ON knowledge_items(project_id, type);
+
+      CREATE TABLE IF NOT EXISTS wiki_pages (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        slug TEXT NOT NULL,
+        category TEXT NOT NULL,
+        title TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'draft',
+        last_synced_snapshot_id TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE(project_id, slug)
+      );
+      CREATE INDEX IF NOT EXISTS idx_wiki_pages_project_category
+        ON wiki_pages(project_id, category);
+
+      CREATE TABLE IF NOT EXISTS wiki_blocks (
+        id TEXT PRIMARY KEY,
+        page_id TEXT NOT NULL REFERENCES wiki_pages(id) ON DELETE CASCADE,
+        sort_order INTEGER NOT NULL,
+        block_type TEXT NOT NULL,
+        heading TEXT NOT NULL,
+        content_md TEXT NOT NULL DEFAULT '',
+        provenance TEXT NOT NULL,
+        confidence TEXT,
+        source_keys_json TEXT NOT NULL DEFAULT '[]',
+        source_hashes_json TEXT NOT NULL DEFAULT '{}',
+        is_stale INTEGER NOT NULL DEFAULT 0,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_wiki_blocks_page_order
+        ON wiki_blocks(page_id, sort_order ASC);
+
+      CREATE TABLE IF NOT EXISTS entity_links (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        source_type TEXT NOT NULL,
+        source_id TEXT NOT NULL,
+        target_type TEXT NOT NULL,
+        target_id TEXT NOT NULL,
+        relation TEXT NOT NULL DEFAULT 'references',
+        created_by TEXT NOT NULL DEFAULT 'web',
+        created_at TEXT NOT NULL,
+        UNIQUE(project_id, source_type, source_id, target_type, target_id, relation)
+      );
+      CREATE INDEX IF NOT EXISTS idx_entity_links_source
+        ON entity_links(project_id, source_type, source_id);
+      CREATE INDEX IF NOT EXISTS idx_entity_links_target
+        ON entity_links(project_id, target_type, target_id);
+
+      CREATE TABLE IF NOT EXISTS jobs (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        type TEXT NOT NULL,
+        worker_type TEXT NOT NULL DEFAULT 'analyzer',
+        status TEXT NOT NULL,
+        progress INTEGER NOT NULL DEFAULT 0,
+        requested_by TEXT NOT NULL DEFAULT 'system',
+        payload_json TEXT NOT NULL DEFAULT '{}',
+        result_json TEXT,
+        error_message TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_jobs_project_created
+        ON jobs(project_id, created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS api_tokens (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        token_hash TEXT NOT NULL UNIQUE,
+        scopes_json TEXT NOT NULL,
+        last_used_at TEXT,
+        revoked_at TEXT,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS auth_sessions (
+        id TEXT PRIMARY KEY,
+        token_id TEXT NOT NULL REFERENCES api_tokens(id) ON DELETE CASCADE,
+        session_hash TEXT NOT NULL UNIQUE,
+        expires_at TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_auth_sessions_expires
+        ON auth_sessions(expires_at);
+
+      CREATE VIRTUAL TABLE IF NOT EXISTS fts_search USING fts5(
+        project_id UNINDEXED,
+        entity_type UNINDEXED,
+        entity_id UNINDEXED,
+        title,
+        body,
+        tags
+      );
+    `,
+  },
+];
