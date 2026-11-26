@@ -216,12 +216,7 @@ export class WikiService {
         sourceType: 'wiki_page', sourceId: pageId, targetType: ref.targetType, targetId: ref.targetId,
         relation: ref.relation ?? (ref.targetType === 'code_node' ? 'documents' : 'references'), createdBy: actor,
       });
-      for (const b of saved.blocks) {
-        for (const key of b.sourceKeys) this.links.createLink(projectId, {
-          sourceType: 'wiki_page', sourceId: pageId, targetType: 'code_node', targetId: key,
-          relation: 'documents', createdBy: actor,
-        });
-      }
+      this.links.syncCodeEvidence(projectId, pageId, saved.blocks.flatMap(b => b.sourceKeys), actor);
       this.links.syncInlineLinks(projectId, 'wiki_page', pageId, saved.blocks.map(b => b.contentMd).join('\n'), actor);
       return saved;
     });
@@ -476,7 +471,8 @@ export class WikiService {
     const refreshed = this.getPage(projectId, existing.id);
     if (refreshed) {
       this.reindexPage(refreshed);
-      this.links.syncInlineLinks(projectId, 'wiki_page', refreshed.id, params.contentMd, 'static_analyzer');
+      this.links.syncInlineLinks(projectId, 'wiki_page', refreshed.id, refreshed.blocks.map(b=>b.contentMd).join('\n'), 'static_analyzer');
+      this.links.syncCodeEvidence(projectId, refreshed.id, refreshed.blocks.flatMap(b=>b.sourceKeys), 'static_analyzer');
     }
   }
 

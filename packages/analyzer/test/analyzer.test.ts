@@ -250,3 +250,25 @@ describe('@devatlas/analyzer static analysis', () => {
     expect(docByPath.get('docs/misc-memo.md')?.docCategory).toBe('other_doc');
   });
 });
+
+
+describe('recursive Python relationships', () => {
+  it('keeps function and method self calls and mutual recursion', async () => {
+    const root = createFixture({'recur.py': [
+      'def recur(n):', '    return recur(n - 1) if n else 0',
+      'def left(n):', '    return right(n - 1) if n else 0',
+      'def right(n):', '    return left(n - 1) if n else 0',
+      'class Worker:', '    def run(self, n):', '        return self.run(n - 1) if n else 0',
+    ].join('\n')});
+    const result=await analyzeCodebase(root);
+    const calls=result.edges.filter(e=>e.kind==='calls');
+    for(const name of ['recur','Worker.run']) {
+      const node=result.nodes.find(n=>n.name===name || n.canonicalKey===`symbol:recur.py#${name}`)!;
+      expect(node).toBeDefined();
+      expect(calls.some(e=>e.sourceKey===node.canonicalKey && e.targetKey===node.canonicalKey)).toBe(true);
+    }
+    const left=result.nodes.find(n=>n.name==='left')!,right=result.nodes.find(n=>n.name==='right')!;
+    expect(calls.some(e=>e.sourceKey===left.canonicalKey&&e.targetKey===right.canonicalKey)).toBe(true);
+    expect(calls.some(e=>e.sourceKey===right.canonicalKey&&e.targetKey===left.canonicalKey)).toBe(true);
+  });
+});

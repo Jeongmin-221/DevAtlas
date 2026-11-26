@@ -502,7 +502,7 @@ export class TypeScriptAnalyzer implements LanguageAnalyzer {
           // 1) 직접 식별자 호출: foo(...)
           if (ts.isIdentifier(expr)) {
             const resolved = resolveSymbolReference(info, expr.text);
-            if (resolved && resolved.key !== callerKey) {
+            if (resolved) {
               edges.push({
                 sourceKey: callerKey,
                 targetKey: resolved.key,
@@ -516,7 +516,7 @@ export class TypeScriptAnalyzer implements LanguageAnalyzer {
             const propName = expr.name.text;
             if (expr.expression.kind === ts.SyntaxKind.ThisKeyword && enclosingClassName) {
               const methodKey = info.classMethods.get(enclosingClassName)?.get(propName);
-              if (methodKey && methodKey !== callerKey) {
+              if (methodKey) {
                 edges.push({
                   sourceKey: callerKey,
                   targetKey: methodKey,
@@ -528,7 +528,7 @@ export class TypeScriptAnalyzer implements LanguageAnalyzer {
               const nsTargetPath = info.namespaceImports.get(expr.expression.text);
               if (nsTargetPath) {
                 const targetSym = parsedByPath.get(nsTargetPath)?.localSymbols.get(propName);
-                if (targetSym && targetSym !== callerKey) {
+                if (targetSym) {
                   edges.push({
                     sourceKey: callerKey,
                     targetKey: targetSym,

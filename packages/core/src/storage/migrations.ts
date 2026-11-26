@@ -295,4 +295,18 @@ export const MIGRATIONS: Migration[] = [
       );
     `,
   },
+  {
+    version: 7,
+    name: 'link_origins_and_missing_code_references',
+    sql: `
+      ALTER TABLE entity_links ADD COLUMN status TEXT NOT NULL DEFAULT 'active';
+      CREATE TABLE entity_link_origins (
+        link_id TEXT NOT NULL REFERENCES entity_links(id) ON DELETE CASCADE,
+        origin TEXT NOT NULL,
+        PRIMARY KEY(link_id, origin)
+      );
+      -- Old rows have no reliable ownership information: preserve them as manual links.
+      INSERT INTO entity_link_origins(link_id, origin) SELECT id, 'manual' FROM entity_links;
+    `,
+  },
 ];

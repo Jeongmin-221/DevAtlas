@@ -67,6 +67,10 @@ export class KnowledgeService {
   ) {}
 
   public create(projectId: string, input: CreateKnowledgeInput): KnowledgeItem {
+    return this.database.transaction(() => this.createWithinTransaction(projectId, input));
+  }
+
+  private createWithinTransaction(projectId: string, input: CreateKnowledgeInput): KnowledgeItem {
     const id = newId('kn');
     const now = nowIso();
     const tags = Array.from(new Set((input.tags ?? []).map((t) => t.trim()).filter(Boolean)));
@@ -391,6 +395,10 @@ export class KnowledgeService {
   }
 
   public update(projectId: string, id: string, input: UpdateKnowledgeInput): KnowledgeItem | null {
+    return this.database.transaction(() => this.updateWithinTransaction(projectId, id, input));
+  }
+
+  private updateWithinTransaction(projectId: string, id: string, input: UpdateKnowledgeInput): KnowledgeItem | null {
     const existing = this.getById(projectId, id);
     if (!existing) return null;
 

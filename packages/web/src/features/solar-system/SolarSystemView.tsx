@@ -328,9 +328,11 @@ export const SolarSystemView: React.FC<SolarSystemViewProps> = ({
     camPosGoal: THREE.Vector3 | null;
   } | null>(null);
 
+  const canRender3d = viewMode === '3d' && !isLoading && !error && planets.length > 0;
+
   // 1. Astroneer 영감 로우폴리 우주 씬 초기화
   useEffect(() => {
-    if (viewMode !== '3d') return;
+    if (!canRender3d) return;
     const container = containerRef.current;
     if (!container) return;
 
@@ -535,10 +537,12 @@ export const SolarSystemView: React.FC<SolarSystemViewProps> = ({
       renderer.domElement.removeEventListener('pointermove', onPointerMove);
       renderer.domElement.removeEventListener('click', onClick);
       controls.dispose();
+      disposeTree(scene);
       renderer.dispose();
+      renderer.domElement.remove();
       sceneRefs.current = null;
     };
-  }, [viewMode]);
+  }, [canRender3d]);
 
   // 2. 태양 + 프로젝트 행성 + 공전 궤도 + 외부 서비스 위성 구성
   useEffect(() => {

@@ -211,7 +211,7 @@ export class PythonAnalyzer implements LanguageAnalyzer {
         const expr = call.calleeExpr;
         if (/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(expr)) {
           const local = info.localSymbols.get(expr);
-          if (local && local !== call.callerKey) {
+          if (local) {
             edges.push({
               sourceKey: call.callerKey,
               targetKey: local,
@@ -223,7 +223,7 @@ export class PythonAnalyzer implements LanguageAnalyzer {
           const imp = info.importedSymbols.get(expr);
           if (imp) {
             const targetSym = parsedByPath.get(imp.targetFilePath)?.localSymbols.get(imp.importedName);
-            if (targetSym && targetSym !== call.callerKey) {
+            if (targetSym) {
               edges.push({
                 sourceKey: call.callerKey,
                 targetKey: targetSym,
@@ -235,7 +235,7 @@ export class PythonAnalyzer implements LanguageAnalyzer {
         } else if (expr.startsWith('self.') && call.enclosingClass) {
           const methodName = expr.slice('self.'.length);
           const targetMethod = info.classMethods.get(call.enclosingClass)?.get(methodName);
-          if (targetMethod && targetMethod !== call.callerKey) {
+          if (targetMethod) {
             edges.push({
               sourceKey: call.callerKey,
               targetKey: targetMethod,
@@ -248,7 +248,7 @@ export class PythonAnalyzer implements LanguageAnalyzer {
           const targetPath = info.importedModules.get(modAlias);
           if (targetPath) {
             const targetSym = parsedByPath.get(targetPath)?.localSymbols.get(symName);
-            if (targetSym && targetSym !== call.callerKey) {
+            if (targetSym) {
               edges.push({
                 sourceKey: call.callerKey,
                 targetKey: targetSym,

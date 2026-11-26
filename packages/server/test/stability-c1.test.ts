@@ -95,11 +95,11 @@ describe('Phase 1C-1 wiki preservation and security', () => {
     const { core, project } = setup(); await core.analysis.runAnalysisSync(project.id);
     const before = core.wiki.getPage(project.id, 'overview')!;
     const searchBefore = core.database.db.prepare('SELECT * FROM fts_search ORDER BY entity_id').all();
-    const original = core.links.createLink;
-    core.links.createLink = () => { throw new Error('injected link failure'); };
+    const original = core.links.syncCodeEvidence;
+    core.links.syncCodeEvidence = () => { throw new Error('injected link failure'); };
     expect(() => core.wiki.upsertPage(project.id, { slug: 'overview', category: 'overview', title: before.title,
       expectedRevision: before.revision, blocks: [human('must roll back')] })).toThrow(/injected/);
-    core.links.createLink = original;
+    core.links.syncCodeEvidence = original;
     expect(core.wiki.getPage(project.id, 'overview')).toEqual(before);
     expect(core.database.db.prepare('SELECT * FROM fts_search ORDER BY entity_id').all()).toEqual(searchBefore);
     core.close();

@@ -356,6 +356,8 @@ export const LinkRelationSchema = z.enum([
 export type LinkRelation = z.infer<typeof LinkRelationSchema>;
 
 export const EntityLinkSchema = z.object({
+  status: z.enum(['active', 'missing']).optional(),
+  origins: z.array(z.enum(['manual', 'inline', 'evidence'])).optional(),
   id: z.string(),
   projectId: z.string(),
   sourceType: EntityTypeSchema,

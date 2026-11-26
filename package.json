@@ -17,7 +17,8 @@
     "dev:server": "npm run dev --workspace=@devatlas/server",
     "dev:web": "npm run dev --workspace=@devatlas/web",
     "start": "node packages/server/dist/index.js",
-    "mcp": "node packages/mcp/dist/stdio.js"
+    "mcp": "node packages/mcp/dist/stdio.js",
+    "verify": "npm run build && npm run typecheck && npm test"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

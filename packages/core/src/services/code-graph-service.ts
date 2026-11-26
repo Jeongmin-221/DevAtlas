@@ -230,6 +230,7 @@ export class CodeGraphService {
     });
 
     this.search.replaceCodeNodesIndex(projectId, persistedNodes);
+    this.links.reconcileCodeLinks(projectId);
     return this.getSnapshotById(snapshotId)!;
   }
 
