@@ -1,4 +1,3 @@
-import type { UpsertWikiPageInput, WikiStatus, WikiBlock } from '@devatlas/shared';
 import React, { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -13,7 +12,7 @@ import {
   Sparkles,
   Trash2,
 } from 'lucide-react';
-import type { WikiBlockInput, WikiCategory, WikiPage, WikiProvenance } from '@devatlas/shared';
+import type { UpsertWikiPageInput, WikiBlock, WikiBlockInput, WikiCategory, WikiPage, WikiProvenance, WikiStatus } from '@devatlas/shared';
 import { api } from '../../api/client';
 import { EntityMarkdown } from '../../components/EntityMarkdown';
 import { useWorkspaceStore } from '../../stores/workspace';
@@ -146,6 +145,15 @@ export const WikiView: React.FC<WikiViewProps> = ({ projectSlug }) => {
     queryFn: () => api.wiki.get(projectSlug, activeSlug!),
     enabled: Boolean(activeSlug),
   });
+
+  const blockCodeKeys = new Set(pageDetail?.page.blocks.flatMap((block) => block.sourceKeys));
+  const additionalCodeKeys = pageDetail?.related.codeNodeKeys.filter((key) => !blockCodeKeys.has(key)) ?? [];
+  const deletedCodeKeys = new Set((pageDetail?.related.links ?? []).flatMap((link) => {
+    if (link.status !== 'missing') return [];
+    if (link.sourceType === 'code_node') return [link.sourceId];
+    if (link.targetType === 'code_node') return [link.targetId];
+    return [];
+  }));
 
   // 그래프 인스펙터에서 "위키 문서 추가" 클릭 시 프리필
   useEffect(() => {
@@ -370,7 +378,7 @@ export const WikiView: React.FC<WikiViewProps> = ({ projectSlug }) => {
                 <option value="draft">초안</option><option value="published">게시</option>
                 <option value="needs_review">검토 필요</option>
               </select></label>
-              {editingBlock?.id && editingSnapshot && <label>
+              {editingBlock?.id && editingSnapshot && formSourceKeys.trim() && <label>
                 <input type="checkbox" checked={confirmEvidence} onChange={(event) => setConfirmEvidence(event.target.checked)} />
                 현재 스냅샷의 코드 근거를 확인했습니다
               </label>}
@@ -559,7 +567,7 @@ export const WikiView: React.FC<WikiViewProps> = ({ projectSlug }) => {
                     <p className="mb-2 text-xs text-[var(--text-muted)]">
                       작성 {block.createdBy ?? 'legacy'} · 수정 {block.updatedBy ?? 'legacy'}
                     </p>
-                    <EntityMarkdown content={block.contentMd} categoryLookup={categoryLookup} />
+                    <EntityMarkdown content={block.contentMd} categoryLookup={categoryLookup} unavailableCodeKeys={deletedCodeKeys} />
 
                     {block.sourceKeys.length > 0 && (
                       <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-white/10 pt-2.5">
@@ -593,6 +601,17 @@ export const WikiView: React.FC<WikiViewProps> = ({ projectSlug }) => {
                 ))}
               </nav>
             )}
+            {additionalCodeKeys.length > 0 && (
+              <nav aria-label="페이지에 연결된 코드" className="flex flex-wrap gap-3 text-xs">
+                {additionalCodeKeys.map((key) => (
+                  <button type="button" key={key} className="underline disabled:opacity-50"
+                    disabled={deletedCodeKeys.has(key)} onClick={() => jumpToCodeNode(key, categoryLookup.get(key))}>
+                    {key}{deletedCodeKeys.has(key) ? ' (코드 삭제)' : ''}
+                  </button>
+                ))}
+              </nav>
+            )}
+
             {/* 연결된 지식 항목 */}
             {pageDetail.related.knowledgeItems.length > 0 && (
               <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">

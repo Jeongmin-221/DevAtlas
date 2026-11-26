@@ -1,3 +1,4 @@
+import { normalizePosixPath } from '@devatlas/shared';
 import React from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -7,13 +8,14 @@ import { useWorkspaceStore } from '../stores/workspace';
 interface EntityMarkdownProps {
   content: string;
   categoryLookup?: Map<string, string>;
+  unavailableCodeKeys?: ReadonlySet<string>;
 }
 
 /**
  * 마크다운 본문 내 `[[file:...]]`, `[[symbol:...]]`, `[[category:...]]`, `[[knowledge:...]]`, `[[wiki:...]]`
  * 참조를 인터랙티브 버튼 링크로 변환해 3D 그래프·위키·지식 간 즉시 이동을 지원한다.
  */
-export const EntityMarkdown: React.FC<EntityMarkdownProps> = ({ content, categoryLookup }) => {
+export const EntityMarkdown: React.FC<EntityMarkdownProps> = ({ content, categoryLookup, unavailableCodeKeys }) => {
   const jumpToCodeNode = useWorkspaceStore((s) => s.jumpToCodeNode);
   const jumpToWikiPage = useWorkspaceStore((s) => s.jumpToWikiPage);
   const jumpToKnowledge = useWorkspaceStore((s) => s.jumpToKnowledge);
@@ -69,7 +71,13 @@ export const EntityMarkdown: React.FC<EntityMarkdownProps> = ({ content, categor
                 );
               }
 
-              const canonicalKey = `${kind}:${target}`;
+              const separator = kind === 'symbol' ? target.indexOf('#') : -1;
+              const canonicalKey = separator > 0
+                ? `${kind}:${normalizePosixPath(target.slice(0, separator))}${target.slice(separator)}`
+                : `${kind}:${normalizePosixPath(target)}`;
+              if (unavailableCodeKeys?.has(canonicalKey)) {
+                return <span className="text-amber-300" title="최신 분석에 없는 코드 근거">{children} (코드 삭제)</span>;
+              }
               const catKey = categoryLookup?.get(canonicalKey);
               return (
                 <button
