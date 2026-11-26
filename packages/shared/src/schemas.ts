@@ -16,7 +16,7 @@ export const ProjectSchema = z.object({
   repoFingerprint: z.string().nullable(),
   syncStatus: z.string(),
   lastSyncedAt: z.string().nullable(),
-  config: z.record(z.unknown()),
+  config: z.record(z.string(), z.unknown()),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
@@ -30,7 +30,7 @@ export const CreateProjectInputSchema = z.object({
   sourceType: ProjectSourceTypeSchema.optional().default('local'),
   remoteUrl: z.string().url().nullable().optional(),
   defaultBranch: z.string().max(120).nullable().optional(),
-  config: z.record(z.unknown()).optional(),
+  config: z.record(z.string(), z.unknown()).optional(),
 });
 export type CreateProjectInput = z.infer<typeof CreateProjectInputSchema>;
 
@@ -40,7 +40,7 @@ export const UpdateProjectInputSchema = z.object({
   rootPath: z.string().min(1).optional(),
   remoteUrl: z.string().url().nullable().optional(),
   defaultBranch: z.string().max(120).nullable().optional(),
-  config: z.record(z.unknown()).optional(),
+  config: z.record(z.string(), z.unknown()).optional(),
 });
 export type UpdateProjectInput = z.infer<typeof UpdateProjectInputSchema>;
 
@@ -83,7 +83,7 @@ export const AnalysisSnapshotSchema = z.object({
   fileCount: z.number().int(),
   nodeCount: z.number().int(),
   edgeCount: z.number().int(),
-  stats: z.record(z.unknown()),
+  stats: z.record(z.string(), z.unknown()),
   errorMessage: z.string().nullable(),
   startedAt: z.string(),
   completedAt: z.string().nullable(),
@@ -106,7 +106,7 @@ export const CodeNodeSchema = z.object({
   signature: z.string().nullable(),
   exported: z.boolean(),
   contentHash: z.string().nullable(),
-  metadata: z.record(z.unknown()),
+  metadata: z.record(z.string(), z.unknown()),
 });
 export type CodeNode = z.infer<typeof CodeNodeSchema>;
 
@@ -119,7 +119,7 @@ export const CodeEdgeSchema = z.object({
   kind: CodeEdgeKindSchema,
   resolution: EdgeResolutionSchema,
   weight: z.number().int().min(1),
-  metadata: z.record(z.unknown()),
+  metadata: z.record(z.string(), z.unknown()),
 });
 export type CodeEdge = z.infer<typeof CodeEdgeSchema>;
 
@@ -287,7 +287,7 @@ export const WikiBlockSchema = z.object({
   provenance: WikiProvenanceSchema,
   confidence: WikiConfidenceSchema.nullable(),
   sourceKeys: z.array(z.string()),
-  sourceHashes: z.record(z.string()),
+  sourceHashes: z.record(z.string(), z.string()),
   isStale: z.boolean(),
   createdBy: z.string().optional(),
   updatedBy: z.string().optional(),
@@ -412,8 +412,8 @@ export const JobSchema = z.object({
   status: JobStatusSchema,
   progress: z.number().int().min(0).max(100),
   requestedBy: z.string(),
-  payload: z.record(z.unknown()),
-  result: z.record(z.unknown()).nullable(),
+  payload: z.record(z.string(), z.unknown()),
+  result: z.record(z.string(), z.unknown()).nullable(),
   errorMessage: z.string().nullable(),
   createdAt: z.string(),
   updatedAt: z.string(),
@@ -494,9 +494,9 @@ export const PersistedCitySchema = z.object({
   center: z.object({ x: z.number(), z: z.number() }),
   gridRadius: z.number().int().min(3),
   libraryTile: TileCoordSchema,
-  roads: z.record(RoadTileSchema),
-  decorations: z.record(CityDecorationTileSchema),
-  buildings: z.record(PersistedBuildingSchema),
+  roads: z.record(z.string(), RoadTileSchema),
+  decorations: z.record(z.string(), CityDecorationTileSchema),
+  buildings: z.record(z.string(), PersistedBuildingSchema),
 });
 export type PersistedCity = z.infer<typeof PersistedCitySchema>;
 
@@ -507,7 +507,7 @@ export const PersistedCountrySchema = z.object({
   center: z.object({ x: z.number(), z: z.number() }),
   radius: z.number(),
   biomeIndex: z.number().int().min(0),
-  cities: z.record(PersistedCitySchema),
+  cities: z.record(z.string(), PersistedCitySchema),
 });
 export type PersistedCountry = z.infer<typeof PersistedCountrySchema>;
 
@@ -530,7 +530,7 @@ export const PersistedCodeWorldSchema = z.object({
   worldSeed: z.number().int(),
   lastSnapshotId: z.string().nullable(),
   generationCount: z.number().int().min(1),
-  countries: z.record(PersistedCountrySchema),
+  countries: z.record(z.string(), PersistedCountrySchema),
   growthLog: z.array(WorldGrowthEventSchema),
   createdAt: z.string(),
   updatedAt: z.string(),
