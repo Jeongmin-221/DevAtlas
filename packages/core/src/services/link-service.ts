@@ -22,6 +22,7 @@ interface EntityLinkRow {
 }
 
 export interface RelatedEntitiesSummary {
+  sessions:Array<{id:string;name:string;status:string}>;
   links: EntityLink[];
   codeNodeKeys: string[];
   knowledgeItems: Array<{ id: string; title: string; type: string; status: string; updatedAt: string }>;
@@ -185,6 +186,7 @@ export class LinkService {
     const codeKeys = new Set<string>();
     const knowledgeIds = new Set<string>();
     const wikiIds = new Set<string>();
+    const sessionIds=new Set<string>();
 
     for (const link of all) {
       const otherType =
@@ -199,6 +201,7 @@ export class LinkService {
       if (otherType === 'code_node') codeKeys.add(otherId);
       if (otherType === 'knowledge') knowledgeIds.add(otherId);
       if (otherType === 'wiki_page') wikiIds.add(otherId);
+      if(otherType==='work_session')sessionIds.add(otherId);
     }
 
     const knowledgeItems: RelatedEntitiesSummary['knowledgeItems'] = [];
@@ -252,6 +255,10 @@ export class LinkService {
     }
 
     return {
+      sessions:Array.from(sessionIds).flatMap(id=>{
+        const session=this.database.db.prepare('SELECT id,name,status FROM work_sessions WHERE project_id=? AND id=?').get(projectId,id) as {id:string;name:string;status:string}|undefined;
+        return session?[session]:[];
+      }),
       links: all,
       codeNodeKeys: Array.from(codeKeys),
       knowledgeItems,

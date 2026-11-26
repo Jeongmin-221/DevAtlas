@@ -11,6 +11,8 @@ interface WorkspaceState {
   expandedFiles: string[];
   selectedWikiRef: string | null;
   selectedKnowledgeId: string | null;
+  selectedSessionId:string|null;
+  jumpToWorkSession:(id:string|null)=>void;
   pendingNewKnowledgeRef: string | null;
   pendingNewWikiRef: string | null;
   searchModalOpen: boolean;
@@ -47,6 +49,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
   expandedFiles: [],
   selectedWikiRef: 'overview',
   selectedKnowledgeId: null,
+  selectedSessionId:null,
   pendingNewKnowledgeRef: null,
   pendingNewWikiRef: null,
   searchModalOpen: false,
@@ -60,6 +63,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
       expandedFiles: [],
       selectedWikiRef: 'overview',
       selectedKnowledgeId: null,
+      selectedSessionId:null,
     }),
 
   setActiveView: (view) => set({ activeView: view }),
@@ -153,10 +157,13 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
       searchModalOpen: false,
     }),
 
+  jumpToWorkSession:(id)=>set({activeView:'knowledge',selectedSessionId:id,selectedKnowledgeId:null,searchModalOpen:false}),
+
   jumpToKnowledge: (id) =>
     set({
       activeView: 'knowledge',
       selectedKnowledgeId: id,
+      selectedSessionId:null,
       searchModalOpen: false,
     }),
 

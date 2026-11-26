@@ -1,5 +1,6 @@
 import type {
   CreateKnowledgeInput,
+  KnowledgeQuery,
   DocumentCategory,
   KnowledgeArtifact,
   KnowledgeItem,
@@ -10,6 +11,7 @@ import type {
 import type { CollectedDocument } from '@devatlas/analyzer';
 import type { ArtifactStore } from '../storage/artifacts.js';
 import type { DevAtlasDatabase } from '../storage/db.js';
+import { knowledgeWhere } from './knowledge-query.js';
 import { newId, nowIso } from '../utils/id.js';
 import type { LinkService } from './link-service.js';
 import type { SearchService } from './search-service.js';
@@ -42,16 +44,7 @@ interface KnowledgeRow {
   updated_at: string;
 }
 
-export interface ListKnowledgeFilter {
-  type?: KnowledgeType;
-  status?: KnowledgeStatus;
-  docCategory?: DocumentCategory;
-  isAutoCollected?: boolean;
-  sourceExists?: boolean;
-  tag?: string;
-  query?: string;
-  limit?: number;
-}
+export type ListKnowledgeFilter = KnowledgeQuery;
 
 export interface DocumentSyncSummary {
   totalScanned: number;
@@ -344,54 +337,12 @@ export class KnowledgeService {
   }
 
   public list(projectId: string, filter?: ListKnowledgeFilter): KnowledgeItem[] {
-    const clauses = ['project_id = ?'];
-    const params: Array<string | number> = [projectId];
-
-    if (filter?.type) {
-      clauses.push('type = ?');
-      params.push(filter.type);
-    }
-    if (filter?.status) {
-      clauses.push('status = ?');
-      params.push(filter.status);
-    }
-    if (filter?.docCategory) {
-      clauses.push('doc_category = ?');
-      params.push(filter.docCategory);
-    }
-    if (filter?.isAutoCollected !== undefined) {
-      clauses.push('is_auto_collected = ?');
-      params.push(filter.isAutoCollected ? 1 : 0);
-    }
-    if (filter?.sourceExists !== undefined) {
-      clauses.push('source_exists = ?');
-      params.push(filter.sourceExists ? 1 : 0);
-    }
-    if (filter?.tag) {
-      clauses.push('tags_json LIKE ?');
-      params.push(`%"${filter.tag}"%`);
-    }
-    if (filter?.query?.trim()) {
-      const pat = `%${filter.query.trim()}%`;
-      clauses.push(
-        '(title LIKE ? OR summary LIKE ? OR content_md LIKE ? OR user_notes_md LIKE ? OR source_path LIKE ? OR tags_json LIKE ?)',
-      );
-      params.push(pat, pat, pat, pat, pat, pat);
-    }
-
-    const limit = Math.min(Math.max(filter?.limit ?? 100, 1), 500);
-    params.push(limit);
-
-    const rows = this.database.db
-      .prepare(
-        `SELECT * FROM knowledge_items
-         WHERE ${clauses.join(' AND ')}
-         ORDER BY updated_at DESC
-         LIMIT ?`,
-      )
-      .all(...params) as unknown as KnowledgeRow[];
-
-    return rows.map((r) => this.mapRow(r));
+    const {sql,params}=knowledgeWhere(projectId,filter);
+    const sort=filter?.sortBy==='createdAt'?'created_at':'updated_at';
+    const direction=filter?.sortOrder==='asc'?'ASC':'DESC';
+    const rows=this.database.db.prepare(`SELECT * FROM knowledge_items WHERE ${sql} ORDER BY ${sort} ${direction},id ${direction} LIMIT ? OFFSET ?`)
+      .all(...params,Math.min(Math.max(filter?.limit??100,1),500),filter?.offset??0) as unknown as KnowledgeRow[];
+    return rows.map(r=>this.mapRow(r));
   }
 
   public getById(projectId: string, id: string): KnowledgeItem | null {

@@ -15,6 +15,8 @@ export const SearchModal: React.FC<SearchModalProps> = ({ projectSlug }) => {
   const jumpToWikiPage = useWorkspaceStore((s) => s.jumpToWikiPage);
   const jumpToKnowledge = useWorkspaceStore((s) => s.jumpToKnowledge);
 
+  const jumpToWorkSession=useWorkspaceStore(s=>s.jumpToWorkSession);
+
   const [query, setQuery] = useState('');
 
   useEffect(() => {
@@ -83,6 +85,7 @@ export const SearchModal: React.FC<SearchModalProps> = ({ projectSlug }) => {
                 key={`${r.entityType}:${r.entityId}`}
                 type="button"
                 onClick={() => {
+                  if(r.entityType==='work_session'){jumpToWorkSession(r.entityId);return;}
                   if (r.entityType === 'code_node') jumpToCodeNode(r.entityId);
                   else if (r.entityType === 'wiki_page') jumpToWikiPage(r.entityId);
                   else jumpToKnowledge(r.entityId);
@@ -95,6 +98,7 @@ export const SearchModal: React.FC<SearchModalProps> = ({ projectSlug }) => {
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-xs font-semibold text-[var(--text-primary)]">
                     {r.title}
+                    <span className="ml-2 text-[10px] text-[var(--text-muted)]">{r.projectName} · {r.sessionName??'프로젝트 자료'} · {r.knowledgeType??r.entityType}</span>
                   </div>
                   <div className="truncate text-[11px] text-[var(--text-secondary)]">{r.snippet}</div>
                 </div>

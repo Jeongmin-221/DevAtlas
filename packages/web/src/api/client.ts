@@ -1,4 +1,7 @@
 import type {
+  WorkSession,
+  CreateWorkSessionInput,
+  UpdateWorkSessionInput,
   AnalysisSnapshot,
   ApiTokenSummary,
   CodeEdge,
@@ -41,6 +44,7 @@ export interface ProjectWithSnapshot extends Project {
 }
 
 export interface RelatedEntitiesSummary {
+  sessions:Array<{id:string;name:string;status:string}>;
   links: EntityLink[];
   codeNodeKeys: string[];
   knowledgeItems: Array<{ id: string; title: string; type: string; status: string; updatedAt: string }>;
@@ -192,10 +196,18 @@ export const api = {
       ),
   },
 
+  sessions:{
+    list:(p:string)=>request<{sessions:WorkSession[]}>(`/api/v1/projects/${encodeURIComponent(p)}/sessions`),
+    get:(p:string,id:string)=>request<{session:WorkSession;items:KnowledgeItem[];related:RelatedEntitiesSummary}>(`/api/v1/projects/${encodeURIComponent(p)}/sessions/${encodeURIComponent(id)}`),
+    create:(p:string,input:CreateWorkSessionInput)=>request<{session:WorkSession}>(`/api/v1/projects/${encodeURIComponent(p)}/sessions`,{method:'POST',body:JSON.stringify(input)}),
+    update:(p:string,id:string,input:UpdateWorkSessionInput)=>request<{session:WorkSession}>(`/api/v1/projects/${encodeURIComponent(p)}/sessions/${encodeURIComponent(id)}`,{method:'PATCH',body:JSON.stringify(input)}),
+    delete:(p:string,id:string,revision:number)=>request<{deleted:boolean}>(`/api/v1/projects/${encodeURIComponent(p)}/sessions/${encodeURIComponent(id)}?expectedRevision=${revision}`,{method:'DELETE'}),
+  },
   knowledge: {
     list: (
       projectRef: string,
       params?: {
+        sessionId?:string;tags?:string;from?:string;to?:string;dateField?:string;sortBy?:string;sortOrder?:string;offset?:number;
         type?: string;
         docCategory?: string;
         autoCollected?: boolean;
@@ -206,6 +218,7 @@ export const api = {
       },
     ) => {
       const qs = new URLSearchParams();
+      for(const key of ['sessionId','tags','from','to','dateField','sortBy','sortOrder','offset'] as const)if(params?.[key]!==undefined && params[key]!=='')qs.set(key,String(params[key]));
       if (params?.type) qs.set('type', params.type);
       if (params?.docCategory) qs.set('docCategory', params.docCategory);
       if (params?.autoCollected !== undefined) qs.set('autoCollected', String(params.autoCollected));

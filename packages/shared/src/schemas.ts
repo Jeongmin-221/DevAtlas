@@ -274,6 +274,18 @@ export const UpdateKnowledgeInputSchema = z.object({
 });
 export type UpdateKnowledgeInput = z.infer<typeof UpdateKnowledgeInputSchema>;
 
+// Shared REST/MCP material filters. Dates are normalized by the query builder.
+export const KnowledgeQuerySchema = z.object({
+  type:KnowledgeTypeSchema.optional(), status:KnowledgeStatusSchema.optional(),docCategory:DocumentCategorySchema.optional(),
+  sessionId:z.string().min(1).nullable().optional(),tag:z.string().max(50).optional(),tags:z.array(z.string().min(1).max(50)).max(30).optional(),
+  query:z.string().max(1000).optional(),from:z.union([z.iso.date(),z.iso.datetime({offset:true})]).optional(),
+  to:z.union([z.iso.date(),z.iso.datetime({offset:true})]).optional(),dateField:z.enum(['createdAt','updatedAt']).optional(),
+  sortBy:z.enum(['createdAt','updatedAt']).optional(),sortOrder:z.enum(['asc','desc']).optional(),
+  isAutoCollected:z.boolean().optional(),sourceExists:z.boolean().optional(),
+  limit:z.coerce.number().int().min(1).max(500).optional(),offset:z.coerce.number().int().min(0).max(1000000).optional(),
+}).refine(v=>!v.from||!v.to||new Date(v.from).getTime()<=new Date(v.to.length===10?v.to+'T23:59:59.999Z':v.to).getTime(),{message:'Invalid date range'});
+export type KnowledgeQuery = z.infer<typeof KnowledgeQuerySchema>;
+
 // --- LLM Wiki ---
 export const WikiCategorySchema = z.enum([
   'overview',
@@ -454,6 +466,8 @@ export type Job = z.infer<typeof JobSchema>;
 
 // --- Unified Search ---
 export const SearchResultSchema = z.object({
+  projectName:z.string().optional(),sessionId:z.string().nullable().optional(),sessionName:z.string().nullable().optional(),
+  knowledgeType:KnowledgeTypeSchema.optional(),createdAt:z.string().optional(),updatedAt:z.string().optional(),
   projectId: z.string(),
   entityType: EntityTypeSchema,
   entityId: z.string(),

@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import {
   CreateKnowledgeInputSchema,
+  KnowledgeQuerySchema,
   DocumentCategorySchema,
   KnowledgeStatusSchema,
   KnowledgeTypeSchema,
@@ -20,6 +21,7 @@ export function registerKnowledgeRoutes(app: FastifyInstance, core: CoreContext)
   app.get<{
     Params: { projectId: string };
     Querystring: {
+      sessionId?:string;tags?:string;from?:string;to?:string;dateField?:string;sortBy?:string;sortOrder?:string;offset?:string;
       type?: string;
       status?: string;
       docCategory?: string;
@@ -55,16 +57,12 @@ export function registerKnowledgeRoutes(app: FastifyInstance, core: CoreContext)
             ? false
             : undefined;
 
-      const items = core.knowledge.list(project.id, {
-        type: type?.success ? type.data : undefined,
-        status: status?.success ? status.data : undefined,
-        docCategory: docCategory?.success ? docCategory.data : undefined,
-        isAutoCollected,
-        sourceExists,
-        tag: req.query.tag?.trim() || undefined,
-        query: req.query.q?.trim() || undefined,
-        limit: limit && Number.isFinite(limit) ? limit : undefined,
-      });
+      const filters=KnowledgeQuerySchema.safeParse({type:req.query.type,status:req.query.status,docCategory:req.query.docCategory,
+        sessionId:req.query.sessionId==='none'?null:req.query.sessionId,tags:req.query.tags?.split(','),tag:req.query.tag,
+        query:req.query.q,from:req.query.from,to:req.query.to,dateField:req.query.dateField,sortBy:req.query.sortBy,sortOrder:req.query.sortOrder,
+        limit:req.query.limit,offset:req.query.offset,isAutoCollected,sourceExists});
+      if(!filters.success)return reply.code(400).send({error:filters.error.flatten()});
+      const items = core.knowledge.list(project.id,filters.data);
 
       return { items };
     },

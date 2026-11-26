@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import {
   CreateEntityLinkInputSchema,
+  KnowledgeQuerySchema,
   EntityTypeSchema,
   type EntityType,
 } from '@devatlas/shared';
@@ -64,7 +65,7 @@ export function registerLinkAndSearchRoutes(app: FastifyInstance, core: CoreCont
 
   app.get<{
     Params: { projectId: string };
-    Querystring: { q?: string; types?: string; limit?: string };
+    Querystring: { q?: string; types?: string; limit?: string; sessionId?:string;type?:string;tag?:string;tags?:string;from?:string;to?:string;dateField?:string };
   }>(
     '/api/v1/projects/:projectId/search',
     { preHandler: requireScope(core, 'read') },
@@ -84,7 +85,12 @@ export function registerLinkAndSearchRoutes(app: FastifyInstance, core: CoreCont
         : undefined;
 
       const limit = req.query.limit ? Number.parseInt(req.query.limit, 10) : 30;
+      const hasFilters=['sessionId','type','tag','tags','from','to'].some(k=>k in req.query);
+      const filter=KnowledgeQuerySchema.safeParse({sessionId:req.query.sessionId==='none'?null:req.query.sessionId,type:req.query.type,
+        tag:req.query.tag,tags:req.query.tags?.split(','),from:req.query.from,to:req.query.to,dateField:req.query.dateField});
+      if(!filter.success)return reply.code(400).send({error:filter.error.flatten()});
       const results = core.search.search(project.id, q, {
+        knowledgeFilter:hasFilters?filter.data:undefined,
         entityTypes: entityTypes?.length ? entityTypes : undefined,
         limit: Number.isFinite(limit) ? limit : 30,
       });

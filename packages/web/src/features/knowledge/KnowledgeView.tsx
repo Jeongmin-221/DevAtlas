@@ -11,6 +11,8 @@ import {
   Tag,
   Trash2,
 } from 'lucide-react';
+import {KnowledgeExecutionSchema} from '@devatlas/shared';
+import {WorkSessionPanel} from './WorkSessionPanel';
 import type { DocumentCategory, KnowledgeItem, KnowledgeType } from '@devatlas/shared';
 import { api } from '../../api/client';
 import { EntityMarkdown } from '../../components/EntityMarkdown';
@@ -59,6 +61,21 @@ export const KnowledgeView: React.FC<KnowledgeViewProps> = ({ projectSlug }) => 
   const pendingNewKnowledgeRef = useWorkspaceStore((s) => s.pendingNewKnowledgeRef);
   const clearPendingRefs = useWorkspaceStore((s) => s.clearPendingRefs);
 
+  const sessionFilter=useWorkspaceStore(s=>s.selectedSessionId);
+  const selectSession=useWorkspaceStore(s=>s.jumpToWorkSession);
+  const {data:sessionData}=useQuery({queryKey:['sessions',projectSlug],queryFn:()=>api.sessions.list(projectSlug)});
+  const sessions=sessionData?.sessions??[];
+  const sessionName=(id:string|null)=>sessions.find(s=>s.id===id)?.name??'프로젝트 자료';
+  const [tagFilter,setTagFilter]=useState('');
+  const [dateFrom,setDateFrom]=useState('');
+  const [dateTo,setDateTo]=useState('');
+  const [sortBy,setSortBy]=useState<'updatedAt'|'createdAt'>('updatedAt');
+  const [sortOrder,setSortOrder]=useState<'asc'|'desc'>('desc');
+  const [formSession,setFormSession]=useState('');
+  const [executionText,setExecutionText]=useState('');
+  const [formDocCategory,setFormDocCategory]=useState<DocumentCategory|null>(null);
+  const executionInput=()=>executionText.trim()?KnowledgeExecutionSchema.parse(JSON.parse(executionText)):{};
+
   const [viewMode, setViewMode] = useState<'list' | 'library3d'>('list');
   const [typeFilter, setTypeFilter] = useState<string>('');
   const [docCategoryFilter, setDocCategoryFilter] = useState<string>('');
@@ -77,10 +94,11 @@ export const KnowledgeView: React.FC<KnowledgeViewProps> = ({ projectSlug }) => 
   const [tagsInput, setTagsInput] = useState('');
   const [linkedCodeKey, setLinkedCodeKey] = useState('');
 
-  const { data: listData, isLoading } = useQuery({
-    queryKey: ['knowledge', projectSlug, typeFilter, docCategoryFilter, searchQuery, viewMode],
+  const { data: listData, isLoading,error:listError } = useQuery({
+    queryKey: ['knowledge', projectSlug, typeFilter, docCategoryFilter, searchQuery, viewMode,sessionFilter,tagFilter,dateFrom,dateTo,sortBy,sortOrder],
     queryFn: () =>
       api.knowledge.list(projectSlug, {
+        sessionId:sessionFilter??undefined,tags:tagFilter||undefined,from:dateFrom||undefined,to:dateTo||undefined,sortBy,sortOrder,
         type: viewMode === 'library3d' ? undefined : typeFilter || undefined,
         docCategory: viewMode === 'library3d' ? undefined : docCategoryFilter || undefined,
         q: searchQuery.trim() || undefined,
@@ -103,7 +121,7 @@ export const KnowledgeView: React.FC<KnowledgeViewProps> = ({ projectSlug }) => 
 
   const items = listData?.items ?? [];
   const activeId =
-    selectedKnowledgeId && items.some((i) => i.id === selectedKnowledgeId)
+    selectedKnowledgeId
       ? selectedKnowledgeId
       : (items[0]?.id ?? null);
 
@@ -145,10 +163,12 @@ export const KnowledgeView: React.FC<KnowledgeViewProps> = ({ projectSlug }) => 
         status: 'active',
         tags,
         sourceTool: 'web',
+        sessionId:formSession||null,execution:executionInput(),docCategory:formDocCategory,
         linkedRefs,
       });
     },
     onSuccess: (res) => {
+      void queryClient.invalidateQueries({queryKey:['sessions',projectSlug]});
       void queryClient.invalidateQueries({ queryKey: ['knowledge', projectSlug] });
       selectKnowledge(res.item.id);
       setFormMode('none');
@@ -162,7 +182,7 @@ export const KnowledgeView: React.FC<KnowledgeViewProps> = ({ projectSlug }) => 
         .map((t) => t.trim())
         .filter(Boolean);
       return api.knowledge.update(projectSlug, id, {
-        expectedRevision:editRevision,
+        expectedRevision:editRevision,sessionId:formSession||null,execution:executionInput(),docCategory:formDocCategory,
         type,
         title: title.trim(),
         summary: summary.trim(),
@@ -171,6 +191,7 @@ export const KnowledgeView: React.FC<KnowledgeViewProps> = ({ projectSlug }) => 
       });
     },
     onSuccess: () => {
+      void queryClient.invalidateQueries({queryKey:['sessions',projectSlug]});
       void queryClient.invalidateQueries({ queryKey: ['knowledge', projectSlug] });
       void queryClient.invalidateQueries({ queryKey: ['knowledge-detail', projectSlug] });
       setFormMode('none');
@@ -178,13 +199,15 @@ export const KnowledgeView: React.FC<KnowledgeViewProps> = ({ projectSlug }) => 
   });
 
   const quickPatchMutation = useMutation({
-    mutationFn: (params: { id: string; docCategory?: DocumentCategory; userNotesMd?: string }) =>
+    mutationFn: (params: { id: string; docCategory?: DocumentCategory; userNotesMd?: string;sessionId?:string|null }) =>
       api.knowledge.update(projectSlug, params.id, {
         expectedRevision:params.userNotesMd !== undefined ? notesRevision : detailData?.item.revision,
+        sessionId:params.sessionId,
         docCategory: params.docCategory,
         userNotesMd: params.userNotesMd,
       }),
     onSuccess: () => {
+      void queryClient.invalidateQueries({queryKey:['sessions',projectSlug]});
       void queryClient.invalidateQueries({ queryKey: ['knowledge', projectSlug] });
       void queryClient.invalidateQueries({ queryKey: ['knowledge-detail', projectSlug] });
       setEditingNotes(false);
@@ -194,6 +217,7 @@ export const KnowledgeView: React.FC<KnowledgeViewProps> = ({ projectSlug }) => 
   const deleteMutation = useMutation({
     mutationFn: (id: string) => api.knowledge.delete(projectSlug, id),
     onSuccess: () => {
+      void queryClient.invalidateQueries({queryKey:['sessions',projectSlug]});
       void queryClient.invalidateQueries({ queryKey: ['knowledge', projectSlug] });
       selectKnowledge(null);
     },
@@ -224,6 +248,7 @@ export const KnowledgeView: React.FC<KnowledgeViewProps> = ({ projectSlug }) => 
   const startEdit = (item: KnowledgeItem) => {
     setFormMode('edit');
     setEditRevision(item.revision);setEditingId(item.id);
+    setFormSession(item.sessionId??'');setExecutionText(Object.keys(item.execution).length?JSON.stringify(item.execution,null,2):'');setFormDocCategory(item.docCategory);
     setTitle(item.title);
     setType(item.type);
     setSummary(item.summary);
@@ -244,7 +269,7 @@ export const KnowledgeView: React.FC<KnowledgeViewProps> = ({ projectSlug }) => 
 
   return (
     <div className="flex h-full flex-col">
-      {(updateMutation.error||quickPatchMutation.error) && <p role="alert" className="p-2 text-red-300">{String((updateMutation.error||quickPatchMutation.error)?.message)}</p>}
+      {(listError||createMutation.error||updateMutation.error||quickPatchMutation.error||attachMutation.error) && <p role="alert" className="p-2 text-red-300">{String((listError||createMutation.error||updateMutation.error||quickPatchMutation.error||attachMutation.error)?.message)}</p>}
       {/* 상단 지식 저장소 보기 모드 전환 바 (기존 목록 보기 기본 유지 / 3D 도서관 전환) */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5">
         <div className="flex items-center gap-2">
@@ -281,6 +306,7 @@ export const KnowledgeView: React.FC<KnowledgeViewProps> = ({ projectSlug }) => 
           onClick={() => {
             setViewMode('list');
             setFormMode('create');
+            setFormSession(sessionFilter&&sessionFilter!=='none'?sessionFilter:'');setExecutionText('');setFormDocCategory(null);
             setTitle('');
             setType('decision');
             setSummary('');
@@ -293,6 +319,8 @@ export const KnowledgeView: React.FC<KnowledgeViewProps> = ({ projectSlug }) => 
           <Plus className="h-3.5 w-3.5" /> 새 지식
         </button>
       </div>
+
+      <WorkSessionPanel projectSlug={projectSlug} sessions={sessions} selected={sessionFilter} onSelect={selectSession}/>
 
       {viewMode === 'library3d' ? (
         <div className="min-h-0 flex-1 overflow-hidden">
@@ -322,6 +350,9 @@ export const KnowledgeView: React.FC<KnowledgeViewProps> = ({ projectSlug }) => 
             />
           </div>
 
+          <input aria-label="태그 필터" placeholder="태그 필터 (쉼표로 AND)" className="w-full bg-[var(--bg-app)] p-1 text-xs" value={tagFilter} onChange={e=>setTagFilter(e.target.value)}/>
+          <div className="flex gap-1 text-xs"><input aria-label="검색 시작일" type="date" value={dateFrom} onChange={e=>setDateFrom(e.target.value)}/><input aria-label="검색 종료일" type="date" value={dateTo} onChange={e=>setDateTo(e.target.value)}/></div>
+          <div className="flex gap-1 text-xs"><select aria-label="정렬 기준" value={sortBy} onChange={e=>setSortBy(e.target.value as typeof sortBy)}><option value="updatedAt">수정일</option><option value="createdAt">생성일</option></select><select aria-label="정렬 방향" value={sortOrder} onChange={e=>setSortOrder(e.target.value as typeof sortOrder)}><option value="desc">최신순</option><option value="asc">오래된순</option></select></div>
           <div className="flex flex-wrap gap-1">
             <button
               type="button"
@@ -414,6 +445,7 @@ export const KnowledgeView: React.FC<KnowledgeViewProps> = ({ projectSlug }) => 
                   </div>
                   <div className="mt-1 truncate text-xs font-semibold text-[var(--text-primary)]">
                     {item.title}
+                    <span className="ml-1 text-[10px] font-normal text-[var(--text-muted)]">{projectSlug} · {sessionName(item.sessionId)}</span>
                   </div>
                   {item.summary && (
                     <div className="mt-0.5 line-clamp-2 text-[11px] text-[var(--text-secondary)]">
@@ -471,6 +503,9 @@ export const KnowledgeView: React.FC<KnowledgeViewProps> = ({ projectSlug }) => 
               </div>
             </div>
 
+            <div className="flex flex-wrap gap-2 text-xs"><label>작업 세션 <select aria-label="자료 작업 세션" value={formSession} onChange={e=>setFormSession(e.target.value)}><option value="">프로젝트 자료 (세션 없음)</option>{sessions.map(s=><option key={s.id} value={s.id}>{s.name} ({s.status})</option>)}</select></label>
+            {type==='document'&&<label>문서 분류 <select value={formDocCategory??''} onChange={e=>setFormDocCategory((e.target.value||null) as DocumentCategory|null)}><option value="">분류 없음</option>{DOC_CATEGORIES.map(c=><option key={c.value} value={c.value}>{c.label}</option>)}</select></label>}</div>
+            <details className="text-xs"><summary>작업 결과 메타데이터 (선택)</summary><textarea aria-label="작업 결과 메타데이터" rows={4} className="w-full bg-[var(--bg-app)] p-2 font-mono" placeholder='{"tool":"Codex","model":"...","tests":[{"name":"unit","status":"PASS"}]}' value={executionText} onChange={e=>setExecutionText(e.target.value)}/></details>
             <div>
               <label className="mb-1 block text-xs text-[var(--text-secondary)]">한 줄 요약</label>
               <input
@@ -538,7 +573,9 @@ export const KnowledgeView: React.FC<KnowledgeViewProps> = ({ projectSlug }) => 
                   >
                     {getTypeMeta(detailData.item.type).label}
                   </span>
-                  {detailData.item.isAutoCollected && (
+                  <div className="my-2 flex gap-2 text-xs"><span>{projectSlug} · {sessionName(detailData.item.sessionId)} · {detailData.item.type}</span><label>자료 이동 <select aria-label="자료 세션 이동" value={detailData.item.sessionId??''} onChange={e=>quickPatchMutation.mutate({id:detailData.item.id,sessionId:e.target.value||null})}><option value="">세션 연결 해제</option>{sessions.map(s=><option key={s.id} value={s.id}>{s.name}</option>)}</select></label></div>
+                {Object.keys(detailData.item.execution).length>0&&<details className="mb-2 text-xs"><summary>AI·작업 결과 기록</summary><pre className="whitespace-pre-wrap">{JSON.stringify(detailData.item.execution,null,2)}</pre></details>}
+                {detailData.item.isAutoCollected && (
                     <span className="rounded border border-cyan-500/40 bg-cyan-500/10 px-2 py-0.5 text-xs text-cyan-200">
                       자동 수집 문서
                     </span>
@@ -738,6 +775,10 @@ export const KnowledgeView: React.FC<KnowledgeViewProps> = ({ projectSlug }) => 
               )}
             </div>
 
+            <div className="flex flex-wrap gap-2 text-xs" aria-label="관련 자료">
+              {detailData.related.knowledgeItems.map(k=><button type="button" key={k.id} onClick={()=>{setViewMode('list');selectKnowledge(k.id);}} className="underline text-amber-200">{k.title}</button>)}
+              {detailData.related.sessions?.map(s=><button type="button" key={s.id} onClick={()=>selectSession(s.id)} className="underline text-emerald-200">세션: {s.name}</button>)}
+            </div>
             {/* 연결된 코드 노드 및 위키 문서 */}
             {(detailData.related.codeNodeKeys.length > 0 || detailData.related.wikiPages.length > 0) && (
               <div className="grid gap-3 sm:grid-cols-2">

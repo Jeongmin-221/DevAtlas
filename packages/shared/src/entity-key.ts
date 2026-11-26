@@ -8,7 +8,7 @@ export interface ParsedCodeNodeKey {
 
 export interface ParsedInlineEntityRef {
   raw: string;
-  entityType: 'code_node' | 'knowledge' | 'wiki_page';
+  entityType: 'code_node' | 'knowledge' | 'wiki_page' | 'work_session';
   targetId: string;
   label?: string;
 }
@@ -71,7 +71,7 @@ export function parseCodeNodeKey(key: string): ParsedCodeNodeKey | null {
  * `[[knowledge:kn_...]]`, `[[wiki:architecture]]` 형식의 엔티티 참조를 추출한다.
  */
 export function extractInlineEntityRefs(markdown: string): ParsedInlineEntityRef[] {
-  const regex = /\[\[(category|dir|file|symbol|knowledge|wiki):([^\]|]+)(?:\|([^\]]+))?\]\]/g;
+  const regex = /\[\[(category|dir|file|symbol|knowledge|wiki|session):([^\]|]+)(?:\|([^\]]+))?\]\]/g;
   const results: ParsedInlineEntityRef[] = [];
   let match: RegExpExecArray | null;
 
@@ -82,7 +82,8 @@ export function extractInlineEntityRefs(markdown: string): ParsedInlineEntityRef
     const label = match[3]?.trim();
     if (!kind || !body) continue;
 
-    if (kind === 'knowledge') {
+    if(kind==='session'){results.push({raw,entityType:'work_session',targetId:body,label});}
+    else if (kind === 'knowledge') {
       results.push({ raw, entityType: 'knowledge', targetId: body, label });
     } else if (kind === 'wiki') {
       results.push({ raw, entityType: 'wiki_page', targetId: body, label });

@@ -18,7 +18,7 @@ export function registerWorkSessionRoutes(app:FastifyInstance,core:CoreContext):
   app.get<{Params:{projectId:string;id:string}}>(root+'/:id',{preHandler:requireScope(core,'read')},async(req,reply)=>{
     const p=core.projects.resolveProject(req.params.projectId);if(!p)return reply.code(404).send({error:'Project not found'});
     const session=core.sessions.get(p.id,req.params.id);if(!session)return reply.code(404).send({error:'Session not found'});
-    return{session,items:core.knowledge.list(p.id).filter(k=>k.sessionId===session.id),related:core.links.getRelatedSummary(p.id,'work_session',session.id)};
+    return{session,items:core.knowledge.list(p.id,{sessionId:session.id,limit:500}),related:core.links.getRelatedSummary(p.id,'work_session',session.id)};
   });
   app.patch<{Params:{projectId:string;id:string}}>(root+'/:id',{preHandler:requireScope(core,'write')},async(req,reply)=>{
     const p=core.projects.resolveProject(req.params.projectId);if(!p)return reply.code(404).send({error:'Project not found'});

@@ -18,9 +18,11 @@ export const EntityMarkdown: React.FC<EntityMarkdownProps> = ({ content, categor
   const jumpToWikiPage = useWorkspaceStore((s) => s.jumpToWikiPage);
   const jumpToKnowledge = useWorkspaceStore((s) => s.jumpToKnowledge);
 
+  const jumpToWorkSession=useWorkspaceStore(s=>s.jumpToWorkSession);
+
   // `[[kind:target|label]]`를 커스텀 스킴 마크다운 링크로 전처리
   const transformed = content.replace(
-    /\[\[(category|dir|file|symbol|knowledge|wiki):([^\]|]+)(?:\|([^\]]+))?\]\]/g,
+    /\[\[(category|dir|file|symbol|knowledge|wiki|session):([^\]|]+)(?:\|([^\]]+))?\]\]/g,
     (_m, kind: string, target: string, label?: string) => {
       const cleanTarget = target.trim();
       const display = (label?.trim() || cleanTarget).replace(/\[|\]/g, '');
@@ -41,6 +43,7 @@ export const EntityMarkdown: React.FC<EntityMarkdownProps> = ({ content, categor
               const kind = rest.slice(0, slashIdx);
               const target = decodeURIComponent(rest.slice(slashIdx + 1));
 
+              if(kind==='session')return <button type="button" className="underline text-emerald-200" onClick={()=>jumpToWorkSession(target)}>{children}</button>;
               if (kind === 'knowledge') {
                 return (
                   <button
