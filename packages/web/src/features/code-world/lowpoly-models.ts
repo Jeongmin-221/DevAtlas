@@ -79,7 +79,7 @@ export class LowPolyBatch {
     const specs: Array<{ parts: LowPolyPart[]; geo: () => THREE.BufferGeometry }> = [
       { parts: this.box, geo: () => new THREE.BoxGeometry(1, 1, 1) },
       { parts: this.cone, geo: () => new THREE.ConeGeometry(0.55, 1, 6) },
-      { parts: this.cylinder, geo: () => new THREE.CylinderGeometry(0.5, 0.5, 1, 8) },
+      { parts: this.cylinder, geo: () => new THREE.CylinderGeometry(0.5, 0.5, 1, 6) },
       { parts: this.leaf, geo: () => new THREE.IcosahedronGeometry(0.6, 0) },
     ];
 
@@ -317,6 +317,65 @@ export function addCityWikiLibrary(
   batch.addBox(x + 1.14, y + 1.35, z - 0.06, 0.05, 0.65, 1.15, hasWiki ? '#d7ebf0' : '#aebbc2');
 }
 
+/**
+ * 여러 파트(Mesh)로 조립한 교통수단을 정점 색상 단일 메시로 굽는다.
+ * 기차 1편성 15개 메시 → 1 드로우콜. 수십 대의 비행기·기차·버스가 움직여도 드로우콜이 차량 수에 비례.
+ */
+function bakeToSingleMesh(group: THREE.Group): THREE.Group {
+  const geos: THREE.BufferGeometry[] = [];
+  const color = new THREE.Color();
+  group.updateMatrixWorld(true);
+  group.traverse((child) => {
+    if (!(child instanceof THREE.Mesh)) return;
+    const src = child.geometry as THREE.BufferGeometry;
+    const geo = (src.index ? src.toNonIndexed() : src.clone()) as THREE.BufferGeometry;
+    geo.applyMatrix4(child.matrixWorld);
+    const mat = child.material as THREE.MeshStandardMaterial | THREE.MeshBasicMaterial;
+    color.copy(mat.color);
+    const count = geo.getAttribute('position').count;
+    const colors = new Float32Array(count * 3);
+    for (let i = 0; i < count; i += 1) {
+      colors[i * 3] = color.r;
+      colors[i * 3 + 1] = color.g;
+      colors[i * 3 + 2] = color.b;
+    }
+    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    for (const name of Object.keys(geo.attributes)) {
+      if (name !== 'position' && name !== 'normal' && name !== 'color') geo.deleteAttribute(name);
+    }
+    geos.push(geo);
+    if (geo !== src) src.dispose();
+    mat.dispose();
+  });
+  let total = 0;
+  for (const g of geos) total += g.getAttribute('position').count;
+  const pos = new Float32Array(total * 3);
+  const nrm = new Float32Array(total * 3);
+  const col = new Float32Array(total * 3);
+  let off = 0;
+  for (const g of geos) {
+    const n = g.getAttribute('position').count;
+    pos.set(g.getAttribute('position').array as Float32Array, off * 3);
+    nrm.set(g.getAttribute('normal').array as Float32Array, off * 3);
+    col.set(g.getAttribute('color').array as Float32Array, off * 3);
+    off += n;
+    g.dispose();
+  }
+  const merged = new THREE.BufferGeometry();
+  merged.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  merged.setAttribute('normal', new THREE.BufferAttribute(nrm, 3));
+  merged.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  merged.computeBoundingSphere();
+  const out = new THREE.Group();
+  out.add(
+    new THREE.Mesh(
+      merged,
+      new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.6, metalness: 0.02, flatShading: true }),
+    ),
+  );
+  return out;
+}
+
 /** 직접 제작한 MiniPoly 스타일 로우폴리 비행기 메시 */
 export function createLowPolyAirplaneMesh(accentColor: string): THREE.Group {
   const g = new THREE.Group();
@@ -347,7 +406,7 @@ export function createLowPolyAirplaneMesh(accentColor: string): THREE.Group {
   tailV.position.set(0, 0.32, -0.78);
   g.add(tailV);
 
-  return g;
+  return bakeToSingleMesh(g);
 }
 
 /** 직접 제작한 MiniPoly 스타일 로우폴리 기차 메시 (기관차 + 객차) */
@@ -357,23 +416,42 @@ export function createLowPolyTrainMesh(accentColor: string): THREE.Group {
   const carMat = new THREE.MeshStandardMaterial({ color: 0xf2e7d5, roughness: 0.65, flatShading: true });
   const glassMat = new THREE.MeshStandardMaterial({ color: 0xb6dadd, roughness: 0.4, flatShading: true });
 
-  // 기관차
-  const loco = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.52, 1.15), locoMat);
-  loco.position.set(0, 0.3, 0.55);
+  const roofMat = new THREE.MeshStandardMaterial({ color: 0x5b636b, roughness: 0.7, flatShading: true });
+  const bodyGeo = new THREE.BoxGeometry(0.6, 0.5, 1.35);
+  const roofGeo = new THREE.BoxGeometry(0.64, 0.08, 1.38);
+  const winGeo = new THREE.BoxGeometry(0.62, 0.15, 1.0);
+
+  // 기관차 (선두부 경사 노즈)
+  const loco = new THREE.Mesh(bodyGeo, locoMat);
+  loco.position.set(0, 0.33, 1.45);
   g.add(loco);
-  const locoWin = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.18, 0.45), glassMat);
-  locoWin.position.set(0, 0.42, 0.72);
+  const nose = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.32, 0.36), locoMat);
+  nose.position.set(0, 0.24, 2.27);
+  g.add(nose);
+  const locoWin = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.16, 0.4), glassMat);
+  locoWin.position.set(0, 0.46, 1.9);
   g.add(locoWin);
+  const locoRoof = new THREE.Mesh(roofGeo, roofMat);
+  locoRoof.position.set(0, 0.62, 1.45);
+  g.add(locoRoof);
 
-  // 객차
-  const car = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.46, 1.05), carMat);
-  car.position.set(0, 0.28, -0.68);
-  g.add(car);
-  const carWin = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.16, 0.78), glassMat);
-  carWin.position.set(0, 0.38, -0.68);
-  g.add(carWin);
+  // 객차 2량
+  for (const z of [0, -1.45]) {
+    const car = new THREE.Mesh(bodyGeo, carMat);
+    car.position.set(0, 0.33, z);
+    g.add(car);
+    const win = new THREE.Mesh(winGeo, glassMat);
+    win.position.set(0, 0.42, z);
+    g.add(win);
+    const roof = new THREE.Mesh(roofGeo, roofMat);
+    roof.position.set(0, 0.62, z);
+    g.add(roof);
+    const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.06, 1.36), locoMat);
+    stripe.position.set(0, 0.2, z);
+    g.add(stripe);
+  }
 
-  return g;
+  return bakeToSingleMesh(g);
 }
 
 /** MiniPoly 버스 비율을 반영한 로우폴리 버스 메시 */
@@ -395,7 +473,7 @@ export function createLowPolyBusMesh(accentColor: string): THREE.Group {
   headlight.position.set(0, 0.16, 0.53);
   g.add(headlight);
 
-  return g;
+  return bakeToSingleMesh(g);
 }
 
 /** 간선·집산도로를 순환하는 아기자기한 로우폴리 미니 자동차 메시 */
@@ -420,7 +498,7 @@ export function createLowPolyCarMesh(bodyColor: string): THREE.Group {
       g.add(wheel);
     }
   }
-  return g;
+  return bakeToSingleMesh(g);
 }
 
 /** 도로 양옆을 밝히는 미니 가로등 (LowPolyBatch 통합 -> 드로우콜 증가 없음) */

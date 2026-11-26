@@ -289,13 +289,60 @@ export function loadKenneyCityPack(): Promise<KenneyCityPack | null> {
   return cachedPackPromise;
 }
 
+/**
+ * 배치 자리표시자: 실제 메시를 복제하지 않고 위치·회전·스케일과 원본 에셋 참조만 담는다.
+ * GlbInstancer가 같은 에셋끼리 모아 InstancedMesh로 변환 → 건물 수백 채도 에셋 종류 수만큼의 드로우콜.
+ */
 function cloneShared(asset: NormalizedAsset): THREE.Group {
-  const clone = asset.scene.clone(true);
-  clone.traverse((child) => {
-    child.userData.sharedAsset = true;
-  });
-  clone.userData.sharedAsset = true;
-  return clone;
+  const placeholder = new THREE.Group();
+  placeholder.userData.assetRef = asset;
+  placeholder.userData.sharedAsset = true;
+  return placeholder;
+}
+
+export class GlbInstancer {
+  private readonly placements = new Map<NormalizedAsset, THREE.Matrix4[]>();
+
+  add(obj: THREE.Object3D | null): void {
+    if (!obj) return;
+    const asset = obj.userData.assetRef as NormalizedAsset | undefined;
+    if (!asset) return;
+    obj.updateMatrix();
+    const list = this.placements.get(asset) ?? [];
+    list.push(obj.matrix.clone());
+    this.placements.set(asset, list);
+  }
+
+  get count(): number {
+    let n = 0;
+    for (const l of this.placements.values()) n += l.length;
+    return n;
+  }
+
+  build(options?: { castShadow?: boolean }): THREE.Group {
+    const group = new THREE.Group();
+    const castShadow = options?.castShadow ?? true;
+    const tmp = new THREE.Matrix4();
+    for (const [asset, mats] of this.placements) {
+      asset.scene.updateMatrixWorld(true);
+      asset.scene.traverse((child) => {
+        if (!(child instanceof THREE.Mesh)) return;
+        const local = child.matrixWorld;
+        const inst = new THREE.InstancedMesh(child.geometry, child.material, mats.length);
+        mats.forEach((m, i) => {
+          tmp.multiplyMatrices(m, local);
+          inst.setMatrixAt(i, tmp);
+        });
+        inst.instanceMatrix.needsUpdate = true;
+        inst.castShadow = castShadow;
+        inst.receiveShadow = true;
+        inst.userData.sharedAsset = true;
+        inst.computeBoundingSphere();
+        group.add(inst);
+      });
+    }
+    return group;
+  }
 }
 
 function hashString(input: string): number {
@@ -322,6 +369,8 @@ export function createKenneyBuildingInstance(
     level?: 1 | 2 | 3;
     zone?: 'downtown' | 'commercial' | 'residential' | 'industrial';
     yaw?: number;
+    /** 도시 규모 단계: 마을에는 초고층을 세우지 않아 건물-도시 스케일 조화 유지 */
+    cityStage?: 'village' | 'town' | 'city' | 'metropolis';
   },
 ): THREE.Group | null {
   const {
@@ -336,16 +385,18 @@ export function createKenneyBuildingInstance(
     level = 1,
     zone = 'commercial',
     yaw = 0,
+    cityStage = 'city',
   } = params;
+  const allowTowers = cityStage === 'city' || cityStage === 'metropolis' || (cityStage === 'town' && zone === 'downtown');
 
   const pickIdx = seedKey ? hashString(seedKey) : Math.abs(variant);
 
   let pool: NormalizedAsset[];
   if (zone === 'industrial' && pack.industrial.length > 0) {
     pool = pack.industrial;
-  } else if (level === 3 || (zone === 'downtown' && level >= 2)) {
+  } else if (allowTowers && (level === 3 || (zone === 'downtown' && level >= 2))) {
     pool = pack.skyscrapers.length > 0 ? pack.skyscrapers : pack.commercial;
-  } else if (level === 2 || zone === 'commercial') {
+  } else if (level >= 2 || zone === 'commercial' || zone === 'downtown') {
     // 상업 구역에 산업/오피스 건물을 약간 섞어 다채로운 스카이라인 구성
     pool = pack.commercial.length > 0 ? pack.commercial : pack.suburban;
   } else {
@@ -368,7 +419,8 @@ export function createKenneyBuildingInstance(
         ? Math.max(0.85, Math.min(1.25, (height * 1.1) / Math.max(0.5, naturalHeight)))
         : 0.96;
 
-  obj.scale.set(xzScale, xzScale * heightBoost, xzScale);
+  const stageCap = cityStage === 'village' ? 1.0 : cityStage === 'town' ? 1.18 : 1.48;
+  obj.scale.set(xzScale, xzScale * Math.min(heightBoost, stageCap), xzScale);
   obj.position.set(x, y, z);
   obj.rotation.y = yaw;
   return obj;
