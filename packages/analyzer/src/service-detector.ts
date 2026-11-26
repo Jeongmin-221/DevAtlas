@@ -152,8 +152,9 @@ export function detectExternalServices(files: ScannedFile[]): DetectedExternalSe
   >();
 
   for (const file of files) {
-    // 테스트 파일의 목업 문자열은 제외해 오탐 방지
+    // 테스트 파일 및 외부 서비스 탐지 규칙 파일 자체의 목업/정규식 문자열은 제외해 오탐 방지
     if (/\.(test|spec)\.[a-z0-9]+$/i.test(file.relativePath)) continue;
+    if (/(?:^|\/)service-detector\.[a-z0-9]+$/i.test(file.relativePath)) continue;
 
     const content = file.content;
     const fileKey = `file:${file.relativePath}`;

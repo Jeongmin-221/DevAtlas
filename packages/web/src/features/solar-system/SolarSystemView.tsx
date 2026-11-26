@@ -13,12 +13,23 @@ import {
   Pause,
   Play,
   Plus,
+  RotateCcw,
   Satellite,
+  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
 import type { ExternalService, ExternalServiceCategory } from '@devatlas/shared';
 import { api } from '../../api/client';
+import {
+  createCelestialPlanet,
+  createCosmicEnvironment,
+  createSpaceSatelliteMesh,
+  createSunSystem,
+  disposeCelestialTree,
+  type GraphicsQuality,
+  type SunSystemHandle,
+} from './celestial-assets';
 import {
   buildSolarSystemRenderModels,
   SERVICE_CATEGORY_META,
@@ -36,175 +47,11 @@ interface SolarSystemViewProps {
 interface ProjectedSolarLabel {
   id: string;
   text: string;
-  sub?: string;
   x: number;
   y: number;
   kind: 'planet' | 'satellite';
   highlighted: boolean;
-}
-
-function seededUnit(seed: number, idx: number): number {
-  let h = (seed ^ Math.imul(idx + 1, 374761393)) >>> 0;
-  h = Math.imul(h ^ (h >>> 13), 1274126177) >>> 0;
-  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
-}
-
-function disposeTree(obj: THREE.Object3D): void {
-  obj.traverse((child) => {
-    if ('geometry' in child && child.geometry instanceof THREE.BufferGeometry) {
-      child.geometry.dispose();
-    }
-    if ('material' in child) {
-      const mat = child.material as THREE.Material | THREE.Material[];
-      if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
-      else mat?.dispose();
-    }
-  });
-}
-
-/**
- * The Universim 스타일의 로우폴리 디오라마 행성 생성:
- * 단순 색상 구체가 아니라 바다 구체 + 돌출 대륙 패치 + 산맥 원뿔 + 숲 + 코드 규모 기반 문명 구조물을 조합.
- */
-function createDioramaPlanetMesh(model: SolarPlanetRenderModel): THREE.Group {
-  const group = new THREE.Group();
-  const { radius: r, biome, civilizationTier, summary } = model;
-  const seed = summary.planetSeed;
-
-  // 1. 바다 구체 (로우폴리 패싯)
-  const ocean = new THREE.Mesh(
-    new THREE.IcosahedronGeometry(r, 2),
-    new THREE.MeshStandardMaterial({
-      color: biome.ocean,
-      roughness: 0.72,
-      metalness: 0.08,
-      flatShading: true,
-    }),
-  );
-  group.add(ocean);
-
-  // 2. 대륙 패치 (구면 위 결정적 방향으로 5~7개 육지 블록 배치)
-  const continentCount = 5 + (seed % 3);
-  const continentDirs: THREE.Vector3[] = [];
-  const up = new THREE.Vector3(0, 1, 0);
-
-  for (let i = 0; i < continentCount; i += 1) {
-    const theta = seededUnit(seed, i * 3) * Math.PI * 2;
-    const phi = Math.acos(2 * seededUnit(seed, i * 3 + 1) - 1);
-    const dir = new THREE.Vector3(
-      Math.sin(phi) * Math.cos(theta),
-      Math.cos(phi),
-      Math.sin(phi) * Math.sin(theta),
-    ).normalize();
-    continentDirs.push(dir);
-
-    const patchRadius = r * (0.34 + seededUnit(seed, i * 3 + 2) * 0.22);
-    const patch = new THREE.Mesh(
-      new THREE.CylinderGeometry(patchRadius * 0.85, patchRadius, r * 0.16, 7),
-      new THREE.MeshStandardMaterial({
-        color: biome.land,
-        roughness: 0.85,
-        flatShading: true,
-      }),
-    );
-    patch.position.copy(dir).multiplyScalar(r * 0.96);
-    patch.quaternion.setFromUnitVectors(up, dir);
-    group.add(patch);
-
-    // 산맥 원뿔 (대륙 일부에 배치)
-    if (i % 2 === 0) {
-      const mtn = new THREE.Mesh(
-        new THREE.ConeGeometry(r * 0.16, r * 0.34, 5),
-        new THREE.MeshStandardMaterial({
-          color: biome.mountain,
-          roughness: 0.88,
-          flatShading: true,
-        }),
-      );
-      mtn.position.copy(dir).multiplyScalar(r * 1.12);
-      mtn.quaternion.setFromUnitVectors(up, dir);
-      group.add(mtn);
-    }
-
-    // 숲 클러스터
-    const treeDir = dir
-      .clone()
-      .add(new THREE.Vector3(0.18, 0.1, -0.14))
-      .normalize();
-    const tree = new THREE.Mesh(
-      new THREE.ConeGeometry(r * 0.09, r * 0.24, 5),
-      new THREE.MeshStandardMaterial({
-        color: biome.forest,
-        roughness: 0.85,
-        flatShading: true,
-      }),
-    );
-    tree.position.copy(treeDir).multiplyScalar(r * 1.07);
-    tree.quaternion.setFromUnitVectors(up, treeDir);
-    group.add(tree);
-  }
-
-  // 3. 경량 문명 표현 (실제 분석된 국가·도시·파일 규모에 비례하는 미니 건물/돔)
-  const civCount = civilizationTier === 0 ? 0 : civilizationTier === 1 ? 2 : civilizationTier === 2 ? 4 : 7;
-  for (let c = 0; c < civCount; c += 1) {
-    const baseDir = continentDirs[c % continentDirs.length]!;
-    const offsetDir = baseDir
-      .clone()
-      .add(
-        new THREE.Vector3(
-          (seededUnit(seed, 50 + c) - 0.5) * 0.28,
-          (seededUnit(seed, 70 + c) - 0.5) * 0.28,
-          (seededUnit(seed, 90 + c) - 0.5) * 0.28,
-        ),
-      )
-      .normalize();
-
-    const towerH = r * (0.14 + (c % 3) * 0.06);
-    const tower = new THREE.Mesh(
-      new THREE.BoxGeometry(r * 0.1, towerH, r * 0.1),
-      new THREE.MeshStandardMaterial({
-        color: c % 2 === 0 ? '#f3ead8' : biome.accent,
-        roughness: 0.65,
-        flatShading: true,
-      }),
-    );
-    tower.position.copy(offsetDir).multiplyScalar(r * 1.02 + towerH * 0.4);
-    tower.quaternion.setFromUnitVectors(up, offsetDir);
-    group.add(tower);
-  }
-
-  return group;
-}
-
-/** 로우폴리 외부 서비스 위성 모델 (코어 + 카테고리 색상 태양전지 날개 + 안테나) */
-function createSatelliteMesh(color: string, isGroup: boolean): THREE.Group {
-  const g = new THREE.Group();
-  const bodyMat = new THREE.MeshStandardMaterial({
-    color: '#e2e8f0',
-    roughness: 0.5,
-    metalness: 0.25,
-    flatShading: true,
-  });
-  const wingMat = new THREE.MeshStandardMaterial({
-    color,
-    emissive: color,
-    emissiveIntensity: 0.18,
-    roughness: 0.45,
-    flatShading: true,
-  });
-
-  const coreScale = isGroup ? 1.25 : 0.95;
-  const core = new THREE.Mesh(new THREE.OctahedronGeometry(0.32 * coreScale, 0), bodyMat);
-  g.add(core);
-
-  const wing = new THREE.Mesh(new THREE.BoxGeometry(1.35 * coreScale, 0.06, 0.34 * coreScale), wingMat);
-  g.add(wing);
-
-  const dish = new THREE.Mesh(new THREE.ConeGeometry(0.16 * coreScale, 0.22 * coreScale, 5), wingMat);
-  dish.position.y = 0.28 * coreScale;
-  g.add(dish);
-
-  return g;
+  opacity: number;
 }
 
 export const SolarSystemView: React.FC<SolarSystemViewProps> = ({
@@ -218,6 +65,7 @@ export const SolarSystemView: React.FC<SolarSystemViewProps> = ({
 
   const [viewMode, setViewMode] = useState<'3d' | 'list'>('3d');
   const [animateMotion, setAnimateMotion] = useState<boolean>(true);
+  const [qualityPref, setQualityPref] = useState<'auto' | GraphicsQuality>('auto');
   const [selectedPlanetId, setSelectedPlanetId] = useState<string | null>(null);
   const [selectedSatelliteId, setSelectedSatelliteId] = useState<string | null>(null);
   const [showAddService, setShowAddService] = useState<boolean>(false);
@@ -228,6 +76,12 @@ export const SolarSystemView: React.FC<SolarSystemViewProps> = ({
   const [svcCategory, setSvcCategory] = useState<ExternalServiceCategory>('ai');
   const [svcRole, setSvcRole] = useState('');
   const [svcDocsUrl, setSvcDocsUrl] = useState('');
+
+  const effectiveQuality: GraphicsQuality = useMemo(() => {
+    if (qualityPref !== 'auto') return qualityPref;
+    if (typeof window !== 'undefined' && window.innerWidth < 768) return 'mobile';
+    return 'high';
+  }, [qualityPref]);
 
   const { data: solarData, isLoading, error } = useQuery({
     queryKey: ['solar-system'],
@@ -259,7 +113,7 @@ export const SolarSystemView: React.FC<SolarSystemViewProps> = ({
         name: svcName.trim(),
         category: svcCategory,
         role: svcRole.trim(),
-        docsUrl: svcDocsUrl.trim() || null,
+        docsUrl: svcDocsUrl.trim() ? svcDocsUrl.trim() : null,
         relatedNodeKeys: [],
       }),
     onSuccess: () => {
@@ -272,31 +126,27 @@ export const SolarSystemView: React.FC<SolarSystemViewProps> = ({
   });
 
   const updateServiceMutation = useMutation({
-    mutationFn: (params: {
+    mutationFn: (args: {
       projectSlug: string;
       serviceId: string;
-      patch: { category?: ExternalServiceCategory; detectionSource?: ExternalService['detectionSource'] };
-    }) => api.solarSystem.updateService(params.projectSlug, params.serviceId, params.patch),
+      patch: Partial<Pick<ExternalService, 'category' | 'detectionSource' | 'role' | 'docsUrl'>>;
+    }) => api.solarSystem.updateService(args.projectSlug, args.serviceId, args.patch),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['solar-system'] });
     },
   });
 
   const deleteServiceMutation = useMutation({
-    mutationFn: (params: { projectSlug: string; serviceId: string }) =>
-      api.solarSystem.deleteService(params.projectSlug, params.serviceId),
+    mutationFn: (args: { projectSlug: string; serviceId: string }) =>
+      api.solarSystem.deleteService(args.projectSlug, args.serviceId),
     onSuccess: () => {
       setSelectedSatelliteId(null);
       void queryClient.invalidateQueries({ queryKey: ['solar-system'] });
     },
   });
 
-  const stateRef = useRef({
-    animateMotion,
-    selectedPlanetId,
-    selectedSatelliteId,
-  });
-  stateRef.current = { animateMotion, selectedPlanetId, selectedSatelliteId };
+  const planetAnglesRef = useRef<Map<string, number>>(new Map());
+  const satAnglesRef = useRef<Map<string, number>>(new Map());
 
   const sceneRefs = useRef<{
     scene: THREE.Scene;
@@ -304,75 +154,110 @@ export const SolarSystemView: React.FC<SolarSystemViewProps> = ({
     renderer: THREE.WebGLRenderer;
     controls: OrbitControls;
     solarGroup: THREE.Group;
+    sunHandle: SunSystemHandle | null;
     pickables: THREE.Object3D[];
-    planetRotators: THREE.Object3D[];
+    planetOrbits: Array<{
+      projectId: string;
+      pivot: THREE.Group;
+      orbitRadius: number;
+      angle: number;
+      orbitSpeed: number;
+      rotator: THREE.Object3D;
+      cloud: THREE.Object3D | null;
+      rotSpeed: number;
+    }>;
     satelliteOrbits: Array<{
       mesh: THREE.Object3D;
-      center: THREE.Vector3;
+      ring: THREE.Object3D;
+      pivot: THREE.Group;
       radius: number;
       angle: number;
       tilt: number;
       speed: number;
       satId: string;
+      projectId: string;
     }>;
     labelAnchors: Array<{
       id: string;
       text: string;
-      sub?: string;
       getPos: () => THREE.Vector3;
       kind: 'planet' | 'satellite';
       projectId: string;
       highlighted: boolean;
     }>;
+    hoveredPlanetId: string | null;
+    hoveredSatId: string | null;
     camTargetGoal: THREE.Vector3 | null;
     camPosGoal: THREE.Vector3 | null;
   } | null>(null);
 
-  const canRender3d = viewMode === '3d' && !isLoading && !error && planets.length > 0;
+  const stateRef = useRef({
+    animateMotion,
+    selectedPlanetId,
+    selectedSatelliteId,
+    planets,
+    onEnterCodeWorld,
+  });
+  stateRef.current = {
+    animateMotion,
+    selectedPlanetId,
+    selectedSatelliteId,
+    planets,
+    onEnterCodeWorld,
+  };
 
-  // 1. Astroneer 영감 로우폴리 우주 씬 초기화
+  // 1. WebGL 씬 + 은하수·성운 우주 환경 + 항성 중심 조명 + 비활성 탭 렌더링 중지
+  const canRender3d = viewMode === '3d' && !isLoading && !error && planets.length > 0;
   useEffect(() => {
     if (!canRender3d) return;
     const container = containerRef.current;
     if (!container) return;
 
-    const scene = new THREE.Scene();
-    scene.background = new THREE.Color('#070c18');
-
-    const w = container.clientWidth || 800;
-    const h = container.clientHeight || 600;
-    const camera = new THREE.PerspectiveCamera(45, w / h, 0.5, 900);
-    camera.position.set(0, 34, 54);
+    const width = container.clientWidth || 960;
+    const height = container.clientHeight || 640;
 
     let renderer: THREE.WebGLRenderer;
     try {
-      renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+      renderer = new THREE.WebGLRenderer({
+        antialias: effectiveQuality === 'high',
+        powerPreference: effectiveQuality === 'mobile' ? 'low-power' : 'high-performance',
+      });
     } catch {
-      // WebGL 사용이 어려운 기기에서는 목록 보기로 자동 폴백
       setViewMode('list');
       return;
     }
 
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    renderer.setSize(w, h);
+    renderer.setSize(width, height);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, effectiveQuality === 'mobile' ? 1.5 : 2));
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.08;
     container.innerHTML = '';
     container.appendChild(renderer.domElement);
 
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color('#02040a');
+
+    // 레퍼런스처럼 태양계를 비스듬히 내려다보는 광활한 시네마틱 카메라
+    const camera = new THREE.PerspectiveCamera(46, width / height, 0.2, 1600);
+    camera.position.set(0, 30, 82);
+
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
-    controls.dampingFactor = 0.075;
-    controls.minDistance = 8;
-    controls.maxDistance = 240;
+    controls.dampingFactor = 0.065;
+    controls.maxDistance = 320;
+    controls.minDistance = 4.5;
+    controls.target.set(0, -1.5, 0);
 
-    // 절제된 태양 조명 (과도한 블룸/파티클 금지)
-    scene.add(new THREE.AmbientLight(0xdbeafe, 0.55));
-    scene.add(new THREE.HemisphereLight(0xfef3c7, 0x1e293b, 0.45));
-    const sunLight = new THREE.PointLight(0xfff4d4, 2.6, 320, 0.45);
+    // 은하수 + 성운 + 다층 별빛 우주 환경 (바닥 격자·좌표축 완전 배제)
+    const cosmos = createCosmicEnvironment(effectiveQuality);
+    scene.add(cosmos);
+
+    // 태양 중심 조명 + 행성 밤 쪽이 까맣게 뭉개지지 않도록 은은한 우주 청색 반사광 보강
+    scene.add(new THREE.AmbientLight('#4a6696', 0.48));
+    scene.add(new THREE.HemisphereLight('#7aa6e8', '#1c2944', 0.36));
+    const sunLight = new THREE.PointLight('#fff4dc', 4.4, 0, 0.08);
     sunLight.position.set(0, 0, 0);
     scene.add(sunLight);
-    const rimLight = new THREE.DirectionalLight(0x93c5fd, 0.45);
-    rimLight.position.set(-40, 35, -40);
-    scene.add(rimLight);
 
     const solarGroup = new THREE.Group();
     scene.add(solarGroup);
@@ -383,10 +268,13 @@ export const SolarSystemView: React.FC<SolarSystemViewProps> = ({
       renderer,
       controls,
       solarGroup,
+      sunHandle: null,
       pickables: [],
-      planetRotators: [],
+      planetOrbits: [],
       satelliteOrbits: [],
       labelAnchors: [],
+      hoveredPlanetId: null,
+      hoveredSatId: null,
       camTargetGoal: null,
       camPosGoal: null,
     };
@@ -395,17 +283,19 @@ export const SolarSystemView: React.FC<SolarSystemViewProps> = ({
     const pointer = new THREE.Vector2();
     let downPos = { x: 0, y: 0 };
 
-    const pickHit = (clientX: number, clientY: number): Record<string, unknown> | null => {
+    const pickHit = (clientX: number, clientY: number) => {
+      const refs = sceneRefs.current;
+      if (!refs) return null;
       const rect = renderer.domElement.getBoundingClientRect();
       pointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
       pointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
       raycaster.setFromCamera(pointer, camera);
-      const hits = raycaster.intersectObjects(sceneRefs.current?.pickables ?? [], true);
-      for (const hit of hits) {
-        let cur: THREE.Object3D | null = hit.object;
-        while (cur) {
-          if (cur.userData?.pickType) return cur.userData;
-          cur = cur.parent;
+      const hits = raycaster.intersectObjects(refs.pickables, true);
+      for (const h of hits) {
+        let obj: THREE.Object3D | null = h.object;
+        while (obj) {
+          if (obj.userData?.pickType) return obj.userData;
+          obj = obj.parent;
         }
       }
       return null;
@@ -413,12 +303,22 @@ export const SolarSystemView: React.FC<SolarSystemViewProps> = ({
 
     const onPointerDown = (e: PointerEvent) => {
       downPos = { x: e.clientX, y: e.clientY };
-      if (sceneRefs.current) sceneRefs.current.camPosGoal = null;
+      const refs = sceneRefs.current;
+      if (refs) {
+        refs.camTargetGoal = null;
+        refs.camPosGoal = null;
+      }
     };
 
     const onPointerMove = (e: PointerEvent) => {
       const hit = pickHit(e.clientX, e.clientY);
       renderer.domElement.style.cursor = hit ? 'pointer' : 'grab';
+      const refs = sceneRefs.current;
+      if (refs) {
+        // 행성이나 위성에 커서를 올리면 해당 천체의 공전을 잠시 멈춰 클릭 편의성 확보
+        refs.hoveredPlanetId = hit?.projectId ? String(hit.projectId) : null;
+        refs.hoveredSatId = hit?.pickType === 'satellite' ? String(hit.satId) : null;
+      }
     };
 
     const onClick = (e: MouseEvent) => {
@@ -431,7 +331,16 @@ export const SolarSystemView: React.FC<SolarSystemViewProps> = ({
         return;
       }
       if (hit.pickType === 'planet') {
-        setSelectedPlanetId(String(hit.projectId));
+        const clickedId = String(hit.projectId);
+        // 이미 선택해 근접 관찰 중인 행성을 한 번 더 클릭하면 바로 Code World로 진입
+        if (stateRef.current.selectedPlanetId === clickedId && !stateRef.current.selectedSatelliteId) {
+          const target = stateRef.current.planets.find((p) => p.summary.projectId === clickedId);
+          if (target) {
+            stateRef.current.onEnterCodeWorld(target.summary.project.slug);
+            return;
+          }
+        }
+        setSelectedPlanetId(clickedId);
         setSelectedSatelliteId(null);
         setShowAddService(false);
       } else if (hit.pickType === 'satellite') {
@@ -455,11 +364,17 @@ export const SolarSystemView: React.FC<SolarSystemViewProps> = ({
     resizeObserver.observe(container);
 
     let rafId = 0;
+    let isDisposed = false;
     let frame = 0;
+    let elapsedSec = 0;
     let prevTime = performance.now();
     const tmpProj = new THREE.Vector3();
 
     const animate = () => {
+      if (isDisposed || document.hidden) {
+        rafId = 0;
+        return;
+      }
       rafId = requestAnimationFrame(animate);
       const now = performance.now();
       const dt = Math.min(0.05, (now - prevTime) / 1000);
@@ -469,223 +384,320 @@ export const SolarSystemView: React.FC<SolarSystemViewProps> = ({
       if (!refs) return;
 
       if (refs.camTargetGoal) {
-        controls.target.lerp(refs.camTargetGoal, 0.085);
-        if (controls.target.distanceTo(refs.camTargetGoal) < 0.12) refs.camTargetGoal = null;
+        controls.target.lerp(refs.camTargetGoal, 0.08);
+        if (controls.target.distanceTo(refs.camTargetGoal) < 0.1) refs.camTargetGoal = null;
       }
       if (refs.camPosGoal) {
-        camera.position.lerp(refs.camPosGoal, 0.075);
-        if (camera.position.distanceTo(refs.camPosGoal) < 0.25) refs.camPosGoal = null;
+        camera.position.lerp(refs.camPosGoal, 0.07);
+        if (camera.position.distanceTo(refs.camPosGoal) < 0.2) refs.camPosGoal = null;
       }
 
-      // 행성 느린 자전 + 위성 공전 (행성 공전 위치는 고정해 클릭 안정성 보장)
       if (stateRef.current.animateMotion) {
-        for (const pRot of refs.planetRotators) {
-          pRot.rotation.y += dt * 0.14;
+        elapsedSec += dt;
+        refs.sunHandle?.update(elapsedSec);
+
+        const activeSelectedPlanetId = stateRef.current.selectedPlanetId;
+        for (const p of refs.planetOrbits) {
+          // 행성 자전 + 구름 회전
+          p.rotator.rotation.y += dt * p.rotSpeed;
+          if (p.cloud) {
+            p.cloud.rotation.y += dt * (p.rotSpeed * 0.45);
+          }
+
+          // 케플러식 느린 공전 (커서를 올린 행성만 클릭 안정성을 위해 잠시 일시정지)
+          if (refs.hoveredPlanetId !== p.projectId) {
+            const prevX = p.pivot.position.x;
+            const prevZ = p.pivot.position.z;
+            p.angle += dt * p.orbitSpeed;
+            planetAnglesRef.current.set(p.projectId, p.angle);
+            const nextX = Math.cos(p.angle) * p.orbitRadius;
+            const nextZ = Math.sin(p.angle) * p.orbitRadius;
+            p.pivot.position.set(nextX, 0, nextZ);
+
+            // 현재 근접 관찰 중인 행성이 공전할 때 카메라·타겟도 함께 유려하게 추적
+            if (activeSelectedPlanetId === p.projectId) {
+              const dx = nextX - prevX;
+              const dz = nextZ - prevZ;
+              controls.target.x += dx;
+              controls.target.z += dz;
+              camera.position.x += dx;
+              camera.position.z += dz;
+              if (refs.camTargetGoal) {
+                refs.camTargetGoal.x += dx;
+                refs.camTargetGoal.z += dz;
+              }
+              if (refs.camPosGoal) {
+                refs.camPosGoal.x += dx;
+                refs.camPosGoal.z += dz;
+              }
+            }
+          }
         }
+
         for (const sat of refs.satelliteOrbits) {
-          sat.angle += dt * sat.speed;
-          sat.mesh.position.set(
-            sat.center.x + Math.cos(sat.angle) * sat.radius,
-            sat.center.y + Math.sin(sat.angle) * sat.radius * Math.sin(sat.tilt),
-            sat.center.z + Math.sin(sat.angle) * sat.radius * Math.cos(sat.tilt),
-          );
-          sat.mesh.rotation.y = -sat.angle;
+          // 사용자가 마우스를 올렸거나 선택 중인 위성은 공전을 멈춰 클릭/탐색 방해 방지
+          const pauseThis =
+            refs.hoveredSatId === sat.satId || stateRef.current.selectedSatelliteId === sat.satId;
+          if (!pauseThis) {
+            sat.angle += dt * sat.speed;
+            satAnglesRef.current.set(sat.satId, sat.angle);
+            sat.mesh.position.set(
+              Math.cos(sat.angle) * sat.radius,
+              Math.sin(sat.angle) * sat.radius * Math.sin(sat.tilt),
+              Math.sin(sat.angle) * sat.radius * Math.cos(sat.tilt),
+            );
+            sat.mesh.rotation.y = -sat.angle;
+          }
         }
+      }
+
+      // 카메라 거리 기반 위성 LOD: 행성을 선택했을 때만 소궤도 링을 표시해 전체 태양계 가독성 극대화
+      const selPlanet = stateRef.current.selectedPlanetId;
+      for (const sat of refs.satelliteOrbits) {
+        const distToCam = camera.position.distanceTo(sat.pivot.position);
+        sat.ring.visible = sat.projectId === selPlanet;
+        sat.mesh.visible = sat.projectId === selPlanet || distToCam < 115;
       }
 
       controls.update();
       renderer.render(scene, camera);
 
-      // 5프레임마다 화면 크기·선택 기반 간결 라벨 투영
+      // 5프레임마다 거리 기반 간결 라벨 투영 (행성 이름 중심, 최소 HUD)
       frame += 1;
       if (frame % 5 === 0) {
         const cw = container.clientWidth || 800;
         const ch = container.clientHeight || 600;
         const isSmallScreen = cw < 640;
-        const selPlanet = stateRef.current.selectedPlanetId;
         const nextLabels: ProjectedSolarLabel[] = [];
 
         for (const a of refs.labelAnchors) {
-          if (a.kind === 'satellite' && a.projectId !== selPlanet && !a.highlighted) continue;
-          if (isSmallScreen && a.kind === 'satellite' && !a.highlighted) continue;
+          const worldPos = a.getPos();
+          const dist = camera.position.distanceTo(worldPos);
 
-          tmpProj.copy(a.getPos()).project(camera);
+          if (a.kind === 'satellite') {
+            if (a.projectId !== selPlanet && !a.highlighted) continue;
+            if (isSmallScreen && !a.highlighted) continue;
+            if (dist > 52 && !a.highlighted) continue;
+          }
+
+          tmpProj.copy(worldPos).project(camera);
           if (tmpProj.z > 1) continue;
           const sx = (tmpProj.x * 0.5 + 0.5) * cw;
           const sy = (-tmpProj.y * 0.5 + 0.5) * ch;
           if (sx < -40 || sx > cw + 40 || sy < -20 || sy > ch + 20) continue;
 
+          const opacity = a.highlighted
+            ? 1
+            : a.kind === 'planet'
+              ? Math.max(0.42, Math.min(0.95, 1.15 - dist / 240))
+              : 0.88;
+
           nextLabels.push({
             id: a.id,
             text: a.text,
-            sub: a.sub,
             x: sx,
             y: sy,
             kind: a.kind,
             highlighted: a.highlighted,
+            opacity,
           });
         }
-        setLabels(nextLabels.slice(0, isSmallScreen ? 10 : 24));
+        setLabels(nextLabels.slice(0, isSmallScreen ? 8 : 20));
       }
     };
+
+    // 브라우저 탭 비활성화 시 렌더링 완전 중지 -> 배터리·GPU 절약
+    const onVisibilityChange = () => {
+      if (!document.hidden && !isDisposed && rafId === 0) {
+        prevTime = performance.now();
+        animate();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
     animate();
 
     return () => {
-      cancelAnimationFrame(rafId);
+      isDisposed = true;
+      if (rafId) cancelAnimationFrame(rafId);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       resizeObserver.disconnect();
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       renderer.domElement.removeEventListener('pointermove', onPointerMove);
       renderer.domElement.removeEventListener('click', onClick);
+      disposeCelestialTree(cosmos);
+      disposeCelestialTree(solarGroup);
       controls.dispose();
-      disposeTree(scene);
       renderer.dispose();
       renderer.domElement.remove();
       sceneRefs.current = null;
     };
-  }, [canRender3d]);
+  }, [canRender3d, effectiveQuality]);
 
-  // 2. 태양 + 프로젝트 행성 + 공전 궤도 + 외부 서비스 위성 구성
+  // 2. 태양 + 프로젝트 행성 + 금빛 궤도 + 인공위성 구성
   useEffect(() => {
     const refs = sceneRefs.current;
-    if (!refs || viewMode !== '3d') return;
+    if (!refs || !canRender3d) return;
 
     const { solarGroup } = refs;
     while (solarGroup.children.length > 0) {
       const c = solarGroup.children.pop()!;
       solarGroup.remove(c);
-      disposeTree(c);
+      disposeCelestialTree(c);
     }
 
     const pickables: THREE.Object3D[] = [];
-    const planetRotators: THREE.Object3D[] = [];
+    const planetOrbits: typeof refs.planetOrbits = [];
     const satelliteOrbits: typeof refs.satelliteOrbits = [];
     const labelAnchors: typeof refs.labelAnchors = [];
 
-    // 중앙 태양 (Astroneer 스타일 절제된 로우폴리 별)
-    const sunCore = new THREE.Mesh(
-      new THREE.IcosahedronGeometry(4.4, 2),
-      new THREE.MeshStandardMaterial({
-        color: '#fcd34d',
-        emissive: '#f59e0b',
-        emissiveIntensity: 0.65,
-        roughness: 0.35,
-        flatShading: true,
-      }),
-    );
-    solarGroup.add(sunCore);
-    planetRotators.push(sunCore);
+    // 발광 태양 (GLSL 플라즈마 광구 + 다층 코로나)
+    const sunHandle = createSunSystem(effectiveQuality);
+    solarGroup.add(sunHandle.group);
+    refs.sunHandle = sunHandle;
 
-    const sunHalo = new THREE.Mesh(
-      new THREE.SphereGeometry(5.5, 24, 16),
-      new THREE.MeshBasicMaterial({
-        color: '#fbbf24',
-        transparent: true,
-        opacity: 0.12,
-        depthWrite: false,
-      }),
-    );
-    solarGroup.add(sunHalo);
+    const orbitSegs = effectiveQuality === 'mobile' ? 72 : 128;
 
     for (const model of planets) {
-      const { summary, x, z, radius, satellites } = model;
+      const { summary, radius, satellites } = model;
       const isSelected = selectedPlanetId === summary.projectId;
+      const liveAngle = planetAnglesRef.current.get(summary.projectId) ?? summary.angleRad;
+      planetAnglesRef.current.set(summary.projectId, liveAngle);
+      const px = Math.cos(liveAngle) * summary.orbitRadius;
+      const pz = Math.sin(liveAngle) * summary.orbitRadius;
 
-      // 얇고 은은한 공전 궤도 링
-      const orbitRing = new THREE.Mesh(
-        new THREE.RingGeometry(summary.orbitRadius - 0.08, summary.orbitRadius + 0.08, 72),
-        new THREE.MeshBasicMaterial({
-          color: isSelected ? '#38bdf8' : '#475569',
+      // 레퍼런스 스타일의 섬세한 황금·샴페인 동심원 공전 궤도선
+      const orbitPts: THREE.Vector3[] = [];
+      for (let i = 0; i <= orbitSegs; i += 1) {
+        const a = (i / orbitSegs) * Math.PI * 2;
+        orbitPts.push(new THREE.Vector3(Math.cos(a) * summary.orbitRadius, 0, Math.sin(a) * summary.orbitRadius));
+      }
+      const orbitLine = new THREE.Line(
+        new THREE.BufferGeometry().setFromPoints(orbitPts),
+        new THREE.LineBasicMaterial({
+          color: isSelected ? '#7dd3fc' : '#c9a66b',
           transparent: true,
-          opacity: isSelected ? 0.45 : 0.2,
-          side: THREE.DoubleSide,
+          opacity: isSelected ? 0.65 : 0.26,
           depthWrite: false,
         }),
       );
-      orbitRing.rotation.x = -Math.PI / 2;
-      solarGroup.add(orbitRing);
+      solarGroup.add(orbitLine);
 
-      // Universim 스타일 디오라마 행성
-      const planetGroup = createDioramaPlanetMesh(model);
-      planetGroup.position.set(x, 0, z);
-      planetGroup.userData = { pickType: 'planet', projectId: summary.projectId };
-      solarGroup.add(planetGroup);
-      pickables.push(planetGroup);
-      planetRotators.push(planetGroup);
+      // 행성·선택링·인공위성을 하나로 묶어 공전시키는 피벗 그룹
+      const planetPivot = new THREE.Group();
+      planetPivot.position.set(px, 0, pz);
+      solarGroup.add(planetPivot);
 
-      // Outer Wilds 스타일 타겟 선택 하이라이트 링
+      // 실사 절차적 천체 행성 (구면 텍스처 + 대기 산란 셰이더 + 구름 + 고리 + 은은한 MiniPoly 디테일)
+      const celestial = createCelestialPlanet(model, effectiveQuality);
+      celestial.root.userData = { pickType: 'planet', projectId: summary.projectId };
+      planetPivot.add(celestial.root);
+      pickables.push(celestial.root);
+
+      // 안쪽 궤도는 조금 더 경쾌하게, 바깥쪽 궤도는 유유히 공전 (케플러식 완만한 속도)
+      const orbitSpeed = 0.055 / Math.pow(Math.max(10, summary.orbitRadius) / 18, 0.72);
+      planetOrbits.push({
+        projectId: summary.projectId,
+        pivot: planetPivot,
+        orbitRadius: summary.orbitRadius,
+        angle: liveAngle,
+        orbitSpeed,
+        rotator: celestial.rotator,
+        cloud: celestial.cloudMesh,
+        rotSpeed: 0.075 + (summary.planetSeed % 5) * 0.014,
+      });
+
+      // 행성 선택 시 절제된 시안 오비탈 타겟 링
       if (isSelected) {
-        const targetRing = new THREE.Mesh(
-          new THREE.RingGeometry(radius + 0.55, radius + 0.8, 36),
-          new THREE.MeshBasicMaterial({
+        const ringR = model.biome.hasRing ? radius * 2.4 : radius * 1.38;
+        const selPts: THREE.Vector3[] = [];
+        for (let i = 0; i <= 64; i += 1) {
+          const a = (i / 64) * Math.PI * 2;
+          selPts.push(new THREE.Vector3(Math.cos(a) * ringR, 0, Math.sin(a) * ringR));
+        }
+        const targetRing = new THREE.Line(
+          new THREE.BufferGeometry().setFromPoints(selPts),
+          new THREE.LineBasicMaterial({
             color: '#38bdf8',
             transparent: true,
-            opacity: 0.8,
-            side: THREE.DoubleSide,
+            opacity: 0.72,
+            depthWrite: false,
           }),
         );
-        targetRing.rotation.x = -Math.PI / 2;
-        targetRing.position.set(x, 0, z);
-        solarGroup.add(targetRing);
+        planetPivot.add(targetRing);
       }
 
       labelAnchors.push({
         id: summary.projectId,
         text: summary.project.name,
-        sub: summary.fileCount > 0 ? `파일 ${summary.fileCount}` : '미분석',
-        getPos: () => new THREE.Vector3(x, radius + 1.35, z),
+        getPos: () => new THREE.Vector3(planetPivot.position.x, radius + 0.88, planetPivot.position.z),
         kind: 'planet',
         projectId: summary.projectId,
         highlighted: isSelected,
       });
 
-      // 행성 주변 외부 서비스 위성
-      const centerVec = new THREE.Vector3(x, 0, z);
-      for (const sat of satellites) {
-        const isSatSel = selectedSatelliteId === sat.id;
-
-        // 위성 소궤도 링 (선택된 행성 주변에서 선명하게 표시)
-        const satRing = new THREE.Mesh(
-          new THREE.RingGeometry(sat.orbitRadius - 0.035, sat.orbitRadius + 0.035, 40),
-          new THREE.MeshBasicMaterial({
-            color: sat.color,
+      // 행성 주변 인공위성 (단일 공유 소궤도 링으로 겹침 제거 + 최대 4개 위성 균등 배치)
+      const satBaseBoost = model.biome.hasRing ? radius * 0.85 : 0;
+      let sharedSatRing: THREE.Object3D | null = null;
+      if (satellites.length > 0) {
+        const sharedR = satellites[0]!.orbitRadius + satBaseBoost;
+        const satPts: THREE.Vector3[] = [];
+        for (let i = 0; i <= 56; i += 1) {
+          const a = (i / 56) * Math.PI * 2;
+          satPts.push(new THREE.Vector3(Math.cos(a) * sharedR, 0, Math.sin(a) * sharedR));
+        }
+        sharedSatRing = new THREE.Line(
+          new THREE.BufferGeometry().setFromPoints(satPts),
+          new THREE.LineBasicMaterial({
+            color: '#94a3b8',
             transparent: true,
-            opacity: isSelected || isSatSel ? 0.4 : 0.14,
-            side: THREE.DoubleSide,
+            opacity: isSelected ? 0.34 : 0.0,
             depthWrite: false,
           }),
         );
-        satRing.position.copy(centerVec);
-        satRing.rotation.x = -Math.PI / 2 + sat.orbitTilt;
-        solarGroup.add(satRing);
+        planetPivot.add(sharedSatRing);
+      }
 
-        const satMesh = createSatelliteMesh(sat.color, sat.isGroup);
+      for (const sat of satellites) {
+        const isSatSel = selectedSatelliteId === sat.id;
+        const satOrbitR = sat.orbitRadius + satBaseBoost;
+        const liveSatAngle = satAnglesRef.current.get(sat.id) ?? sat.initialAngle;
+        satAnglesRef.current.set(sat.id, liveSatAngle);
+
+        const satMesh = createSpaceSatelliteMesh(sat.color, sat.isGroup);
         satMesh.position.set(
-          x + Math.cos(sat.initialAngle) * sat.orbitRadius,
-          Math.sin(sat.initialAngle) * sat.orbitRadius * Math.sin(sat.orbitTilt),
-          z + Math.sin(sat.initialAngle) * sat.orbitRadius * Math.cos(sat.orbitTilt),
+          Math.cos(liveSatAngle) * satOrbitR,
+          Math.sin(liveSatAngle) * satOrbitR * Math.sin(sat.orbitTilt),
+          Math.sin(liveSatAngle) * satOrbitR * Math.cos(sat.orbitTilt),
         );
         satMesh.userData = {
           pickType: 'satellite',
           projectId: summary.projectId,
           satId: sat.id,
         };
-        solarGroup.add(satMesh);
+        planetPivot.add(satMesh);
         pickables.push(satMesh);
 
         satelliteOrbits.push({
           mesh: satMesh,
-          center: centerVec,
-          radius: sat.orbitRadius,
-          angle: sat.initialAngle,
+          ring: sharedSatRing!,
+          pivot: planetPivot,
+          radius: satOrbitR,
+          angle: liveSatAngle,
           tilt: sat.orbitTilt,
-          speed: 0.35,
+          speed: 0.2,
           satId: sat.id,
+          projectId: summary.projectId,
         });
 
         labelAnchors.push({
           id: sat.id,
           text: sat.label,
-          getPos: () => satMesh.position.clone().add(new THREE.Vector3(0, 0.85, 0)),
+          getPos: () =>
+            new THREE.Vector3(
+              planetPivot.position.x + satMesh.position.x,
+              planetPivot.position.y + satMesh.position.y + 0.65,
+              planetPivot.position.z + satMesh.position.z,
+            ),
           kind: 'satellite',
           projectId: summary.projectId,
           highlighted: isSatSel,
@@ -694,43 +706,50 @@ export const SolarSystemView: React.FC<SolarSystemViewProps> = ({
     }
 
     refs.pickables = pickables;
-    refs.planetRotators = planetRotators;
+    refs.planetOrbits = planetOrbits;
     refs.satelliteOrbits = satelliteOrbits;
     refs.labelAnchors = labelAnchors;
-  }, [planets, selectedPlanetId, selectedSatelliteId, viewMode]);
+  }, [planets, selectedPlanetId, selectedSatelliteId, canRender3d, effectiveQuality]);
 
-  // 3. 행성 선택 시 부드러운 카메라 이동
+  // 3. 시네마틱 기본 카메라 & 행성 근접 관찰(현재 공전 위치 기준 태양빛 3/4 앵글) 부드러운 이동
   useEffect(() => {
     const refs = sceneRefs.current;
-    if (!refs || viewMode !== '3d') return;
+    if (!refs || !canRender3d) return;
 
     if (selectedPlanet) {
-      const dist = Math.max(13, selectedPlanet.radius * 4.2);
-      refs.camTargetGoal = new THREE.Vector3(selectedPlanet.x, 0, selectedPlanet.z);
+      const liveAngle =
+        planetAnglesRef.current.get(selectedPlanet.summary.projectId) ?? selectedPlanet.summary.angleRad;
+      const curX = Math.cos(liveAngle) * selectedPlanet.summary.orbitRadius;
+      const curZ = Math.sin(liveAngle) * selectedPlanet.summary.orbitRadius;
+      const dist = Math.max(6.8, selectedPlanet.radius * (selectedPlanet.biome.hasRing ? 4.4 : 3.4));
+      // 태양(0,0,0)에서 행성으로 향하는 벡터 기준으로 약 52° 측면에서 바라봐 낮/밤 명암과 대기를 극적으로 표현
+      const toSunAngle = Math.atan2(-curZ, -curX);
+      const viewAngle = toSunAngle + 0.9;
+      refs.camTargetGoal = new THREE.Vector3(curX, 0, curZ);
       refs.camPosGoal = new THREE.Vector3(
-        selectedPlanet.x + dist * 0.55,
-        dist * 0.62,
-        selectedPlanet.z + dist * 0.85,
+        curX + Math.cos(viewAngle) * dist,
+        dist * 0.34,
+        curZ + Math.sin(viewAngle) * dist,
       );
     } else {
       const maxOrbit = planets.reduce((m, p) => Math.max(m, p.summary.orbitRadius), 24);
-      const dist = Math.min(140, Math.max(46, maxOrbit * 1.65));
-      refs.camTargetGoal = new THREE.Vector3(0, 0, 0);
-      refs.camPosGoal = new THREE.Vector3(0, dist * 0.65, dist * 0.92);
+      const dist = Math.min(165, Math.max(54, maxOrbit * 1.48));
+      refs.camTargetGoal = new THREE.Vector3(0, -1.5, 0);
+      refs.camPosGoal = new THREE.Vector3(0, dist * 0.36, dist * 0.96);
     }
-  }, [selectedPlanet, planets, viewMode]);
+  }, [selectedPlanet, planets, canRender3d, effectiveQuality]);
 
   if (isLoading) {
     return (
-      <div className="flex h-full items-center justify-center text-sm text-[var(--text-secondary)]">
-        태양계 워크스페이스를 불러오는 중...
+      <div className="flex h-full items-center justify-center bg-[#02040a] text-sm text-slate-400">
+        태양계 공간을 불러오는 중...
       </div>
     );
   }
 
   if (error) {
     return (
-      <div className="flex h-full items-center justify-center p-6 text-sm text-rose-300">
+      <div className="flex h-full items-center justify-center bg-[#02040a] p-6 text-sm text-rose-300">
         태양계 조회 오류: {error instanceof Error ? error.message : String(error)}
       </div>
     );
@@ -738,12 +757,12 @@ export const SolarSystemView: React.FC<SolarSystemViewProps> = ({
 
   if (planets.length === 0) {
     return (
-      <div className="flex h-full flex-col items-center justify-center gap-4 p-6 text-center">
-        <Orbit className="h-14 w-14 text-amber-400/80" />
+      <div className="flex h-full flex-col items-center justify-center gap-4 bg-[#02040a] p-6 text-center">
+        <Orbit className="h-14 w-14 text-amber-300/80" />
         <div>
-          <h2 className="text-base font-semibold">아직 태양계에 등록된 프로젝트 행성이 없습니다</h2>
-          <p className="mt-1 max-w-md text-xs text-[var(--text-secondary)]">
-            프로젝트를 등록하면 태양계에 고유한 행성이 생성되고, 정적 코드 분석 후 행성 내부의 Code World와 외부 서비스 위성을 탐색할 수 있습니다.
+          <h2 className="text-base font-semibold text-slate-100">아직 태양계에 등록된 프로젝트 행성이 없습니다</h2>
+          <p className="mt-1 max-w-md text-xs text-slate-400">
+            프로젝트를 등록하면 태양계에 고유한 천체 행성이 생성되고, 정적 분석 후 Code World와 외부 서비스 위성을 탐색할 수 있습니다.
           </p>
         </div>
         {isAdmin && (
@@ -760,95 +779,105 @@ export const SolarSystemView: React.FC<SolarSystemViewProps> = ({
   }
 
   return (
-    <div className="relative flex h-full flex-col overflow-hidden">
-      {/* 상단 태양계 컨트롤 바 */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] p-0.5 text-xs">
-            <button
-              type="button"
-              onClick={() => setViewMode('3d')}
-              className={`inline-flex items-center gap-1 rounded px-2.5 py-1 cursor-pointer ${
-                viewMode === '3d' ? 'bg-[var(--bg-elevated)] text-amber-300 font-medium' : 'text-[var(--text-secondary)]'
-              }`}
-            >
-              <Orbit className="h-3.5 w-3.5" /> 3D 태양계
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewMode('list')}
-              className={`inline-flex items-center gap-1 rounded px-2.5 py-1 cursor-pointer ${
-                viewMode === 'list' ? 'bg-[var(--bg-elevated)] text-amber-300 font-medium' : 'text-[var(--text-secondary)]'
-              }`}
-            >
-              <List className="h-3.5 w-3.5" /> 프로젝트 목록
-            </button>
-          </div>
-
-          {viewMode === '3d' && (
-            <>
-              <button
-                type="button"
-                onClick={() => setAnimateMotion((v) => !v)}
-                className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs cursor-pointer ${
-                  animateMotion
-                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
-                    : 'border-[var(--border-subtle)] text-[var(--text-secondary)]'
-                }`}
-              >
-                {animateMotion ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
-                자전·위성 {animateMotion ? 'ON' : 'OFF'}
-              </button>
-
-              {selectedPlanet && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedPlanetId(null);
-                    setSelectedSatelliteId(null);
-                  }}
-                  className="rounded-md border border-[var(--border-subtle)] px-2 py-1 text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"
-                >
-                  전체 태양계 보기
-                </button>
-              )}
-            </>
-          )}
+    <div className="relative flex h-full flex-col overflow-hidden bg-[#02040a]">
+      {/* 최소화된 우상단 플로팅 컨트롤 (우주 공간 몰입감 극대화) */}
+      <div className="pointer-events-auto absolute right-3 top-3 z-20 flex flex-wrap items-center gap-1.5 rounded-xl border border-white/10 bg-slate-950/65 px-2 py-1.5 text-xs text-slate-200 shadow-lg backdrop-blur-md">
+        <div className="inline-flex rounded-lg bg-white/5 p-0.5">
+          <button
+            type="button"
+            onClick={() => setViewMode('3d')}
+            className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] cursor-pointer ${
+              viewMode === '3d' ? 'bg-white/15 font-medium text-amber-200' : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Orbit className="h-3.5 w-3.5" /> 우주
+          </button>
+          <button
+            type="button"
+            onClick={() => setViewMode('list')}
+            className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] cursor-pointer ${
+              viewMode === 'list' ? 'bg-white/15 font-medium text-amber-200' : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <List className="h-3.5 w-3.5" /> 목록
+          </button>
         </div>
 
-        <span className="text-xs text-[var(--text-muted)]">
-          행성(프로젝트) {planets.length}개 · 위성 그룹 임계값 {solarData?.satelliteGroupThreshold ?? 4}개 초과 시 자동 그룹화
-        </span>
+        {viewMode === '3d' && (
+          <>
+            <button
+              type="button"
+              onClick={() => setAnimateMotion((v) => !v)}
+              title="행성 자전 및 위성 공전 애니메이션 전환"
+              className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] cursor-pointer ${
+                animateMotion
+                  ? 'bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
+                  : 'bg-white/5 text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              {animateMotion ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
+              <span className="hidden sm:inline">{animateMotion ? '모션 ON' : '정지'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() =>
+                setQualityPref((q) => (q === 'auto' ? 'high' : q === 'high' ? 'mobile' : 'auto'))
+              }
+              title="그래픽 품질 전환 (자동 / 높음 / 모바일 절전)"
+              className="inline-flex items-center gap-1 rounded-lg bg-white/5 px-2 py-1 text-[11px] text-slate-300 hover:bg-white/10 cursor-pointer"
+            >
+              <Sparkles className="h-3 w-3 text-amber-300" />
+              <span className="hidden sm:inline">
+                {qualityPref === 'auto' ? '자동' : qualityPref === 'high' ? '고화질' : '절전'}
+              </span>
+            </button>
+
+            {selectedPlanet && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedPlanetId(null);
+                  setSelectedSatelliteId(null);
+                  setShowAddService(false);
+                }}
+                className="inline-flex items-center gap-1 rounded-lg bg-sky-500/20 px-2 py-1 text-[11px] text-sky-200 hover:bg-sky-500/30 cursor-pointer"
+              >
+                <RotateCcw className="h-3 w-3" /> 전체 시점
+              </button>
+            )}
+          </>
+        )}
       </div>
 
-      {/* 메인 3D 태양계 또는 WebGL 미지원 기기용 목록 폴백 */}
+      {/* 메인 3D 태양계 또는 WebGL 미지원·모바일용 목록 폴백 */}
       {viewMode === 'list' ? (
-        <div className="flex-1 overflow-y-auto p-4">
+        <div className="flex-1 overflow-y-auto p-4 pt-16">
           <div className="mx-auto grid max-w-5xl gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {planets.map((p) => (
               <div
                 key={p.summary.projectId}
-                className="flex flex-col justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4"
+                className="flex flex-col justify-between rounded-xl border border-white/10 bg-slate-900/75 p-4 backdrop-blur"
               >
                 <div>
                   <div className="flex items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-1.5 text-sm font-bold">
+                    <span className="inline-flex items-center gap-2 text-sm font-semibold text-slate-100">
                       <span
-                        className="inline-block h-3 w-3 rounded-full"
-                        style={{ backgroundColor: p.biome.land }}
+                        className="inline-block h-3 w-3 rounded-full ring-2 ring-white/20"
+                        style={{ backgroundColor: p.biome.atmosphere }}
                       />
                       {p.summary.project.name}
                     </span>
-                    <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                    <span className="font-mono text-[11px] text-slate-400">
                       궤도 #{p.summary.orbitIndex}
                     </span>
                   </div>
                   {p.summary.project.description && (
-                    <p className="mt-1 text-xs text-[var(--text-secondary)]">
+                    <p className="mt-1.5 text-xs text-slate-400">
                       {p.summary.project.description}
                     </p>
                   )}
-                  <div className="mt-2.5 flex flex-wrap gap-1.5 text-[11px] text-[var(--text-muted)]">
+                  <div className="mt-3 flex flex-wrap gap-2 text-[11px] text-slate-400">
                     <span>국가 {p.summary.countryCount}</span>
                     <span>· 도시 {p.summary.cityCount}</span>
                     <span>· 파일 {p.summary.fileCount}</span>
@@ -858,7 +887,7 @@ export const SolarSystemView: React.FC<SolarSystemViewProps> = ({
                 <button
                   type="button"
                   onClick={() => onEnterCodeWorld(p.summary.project.slug)}
-                  className="mt-3 inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-500 cursor-pointer"
+                  className="mt-3 inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-sky-600/90 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-500 cursor-pointer"
                 >
                   <Globe className="h-3.5 w-3.5" /> Code World 진입
                 </button>
@@ -870,187 +899,188 @@ export const SolarSystemView: React.FC<SolarSystemViewProps> = ({
         <div className="relative flex-1 overflow-hidden">
           <div ref={containerRef} className="h-full w-full touch-none" />
 
-          {/* 3D 투영 라벨 */}
+          {/* 행성 이름 중심의 미니멀 3D 투영 라벨 */}
           <div className="pointer-events-none absolute inset-0 overflow-hidden">
             {labels.map((lbl) => (
               <div
                 key={lbl.id}
-                style={{ transform: `translate(${lbl.x}px, ${lbl.y}px) translate(-50%, -100%)` }}
-                className={`absolute whitespace-nowrap rounded-lg px-2 py-0.5 text-[11px] shadow ${
+                style={{
+                  transform: `translate(${lbl.x}px, ${lbl.y}px) translate(-50%, -100%)`,
+                  opacity: lbl.opacity,
+                }}
+                className={`absolute whitespace-nowrap transition-opacity duration-150 ${
                   lbl.kind === 'satellite'
                     ? lbl.highlighted
-                      ? 'z-20 border border-purple-400 bg-slate-900/95 font-semibold text-purple-100'
-                      : 'z-10 border border-slate-700 bg-slate-900/85 text-slate-200'
+                      ? 'z-20 rounded-md border border-purple-400/70 bg-slate-950/90 px-2 py-0.5 text-[11px] font-medium text-purple-100'
+                      : 'z-10 rounded-md bg-slate-950/65 px-1.5 py-0.5 text-[10px] text-slate-300'
                     : lbl.highlighted
-                      ? 'z-20 border border-sky-400 bg-slate-900/95 font-semibold text-sky-100'
-                      : 'z-10 border border-slate-700/80 bg-slate-950/80 font-medium text-slate-100'
+                      ? 'z-20 rounded-full border border-sky-400/60 bg-slate-950/85 px-2.5 py-0.5 text-xs font-semibold tracking-wide text-sky-100 shadow-lg'
+                      : 'z-10 px-1.5 py-0.5 text-[11px] font-medium tracking-wide text-slate-100/90 [text-shadow:0_1px_6px_rgba(0,0,0,0.95)]'
                 }`}
               >
-                <span>{lbl.text}</span>
-                {lbl.sub && <span className="ml-1.5 text-[10px] opacity-70">{lbl.sub}</span>}
+                {lbl.text}
               </div>
             ))}
           </div>
 
-          {/* 행성 선택 요약 카드 (Outer Wilds 스타일 간결한 정보 탐색 + Code World 진입) */}
+          {/* 행성 선택 시 우측 하단 반투명 미니멀 텔레메트리 HUD (국가·도시·파일·위성) */}
           {selectedPlanet && !selectedSatellite && (
-            <div className="absolute bottom-4 right-4 z-30 w-80 max-w-[calc(100%-2rem)] rounded-xl border border-slate-700 bg-slate-950/92 p-4 text-xs text-slate-100 shadow-2xl backdrop-blur">
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  <div className="flex items-center gap-1.5">
-                    <span
-                      className="inline-block h-2.5 w-2.5 rounded-full"
-                      style={{ backgroundColor: selectedPlanet.biome.land }}
-                    />
-                    <span className="text-sm font-bold">{selectedPlanet.summary.project.name}</span>
-                  </div>
-                  <div className="mt-0.5 font-mono text-[10px] text-slate-400">
-                    궤도 #{selectedPlanet.summary.orbitIndex} · {selectedPlanet.biome.name}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setSelectedPlanetId(null)}
-                  className="rounded p-1 text-slate-400 hover:bg-slate-800 cursor-pointer"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </div>
-
-              {selectedPlanet.summary.project.description && (
-                <p className="mt-2 text-slate-300">{selectedPlanet.summary.project.description}</p>
-              )}
-
-              <div className="mt-3 grid grid-cols-4 gap-1.5 rounded-lg bg-slate-900/90 p-2 text-center">
-                <div>
-                  <div className="text-[10px] text-slate-400">국가</div>
-                  <div className="font-semibold text-sky-300">{selectedPlanet.summary.countryCount}</div>
-                </div>
-                <div>
-                  <div className="text-[10px] text-slate-400">도시</div>
-                  <div className="font-semibold text-emerald-300">{selectedPlanet.summary.cityCount}</div>
-                </div>
-                <div>
-                  <div className="text-[10px] text-slate-400">파일</div>
-                  <div className="font-semibold text-amber-300">{selectedPlanet.summary.fileCount}</div>
-                </div>
-                <div>
-                  <div className="text-[10px] text-slate-400">위성</div>
-                  <div className="font-semibold text-purple-300">{selectedPlanet.summary.services.length}</div>
-                </div>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => onEnterCodeWorld(selectedPlanet.summary.project.slug)}
-                className="mt-3 inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-sky-600 px-3 py-2 text-xs font-semibold text-white hover:bg-sky-500 cursor-pointer"
-              >
-                <Globe className="h-4 w-4" /> 행성 착륙 · Code World 열기
-              </button>
-
-              {/* 외부 서비스 위성 목록 및 추가 */}
-              <div className="mt-3 border-t border-slate-800 pt-2.5">
-                <div className="flex items-center justify-between">
-                  <span className="inline-flex items-center gap-1 font-semibold text-slate-300">
-                    <Satellite className="h-3.5 w-3.5 text-purple-400" /> 외부 서비스 위성 ({selectedPlanet.summary.services.length})
+            <div className="absolute bottom-4 right-4 z-30 w-64 max-w-[calc(100%-2rem)] rounded-2xl border border-white/10 bg-slate-950/32 px-3.5 py-3 text-xs text-slate-100 shadow-lg backdrop-blur-md">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <span
+                    className="inline-block h-2 w-2 shrink-0 rounded-full"
+                    style={{
+                      backgroundColor: selectedPlanet.biome.atmosphere,
+                      boxShadow: `0 0 8px ${selectedPlanet.biome.atmosphere}`,
+                    }}
+                  />
+                  <span className="truncate text-xs font-medium tracking-wide text-slate-100/95">
+                    {selectedPlanet.summary.project.name}
                   </span>
+                </div>
+                <div className="flex shrink-0 items-center gap-0.5">
+                  <button
+                    type="button"
+                    onClick={() => onEnterCodeWorld(selectedPlanet.summary.project.slug)}
+                    title="Code World 진입 (행성 다시 클릭으로도 진입 가능)"
+                    className="rounded-md p-1 text-slate-300/80 hover:bg-white/10 hover:text-sky-200 cursor-pointer"
+                  >
+                    <Globe className="h-3.5 w-3.5" />
+                  </button>
                   <button
                     type="button"
                     onClick={() => setShowAddService((v) => !v)}
-                    className="inline-flex items-center gap-0.5 rounded bg-slate-800 px-2 py-0.5 text-[11px] text-sky-300 hover:bg-slate-700 cursor-pointer"
+                    title="외부 서비스 위성 추가"
+                    className="rounded-md p-1 text-slate-300/80 hover:bg-white/10 hover:text-purple-200 cursor-pointer"
                   >
-                    <Plus className="h-3 w-3" /> 추가
+                    <Plus className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedPlanetId(null)}
+                    title="닫기"
+                    className="rounded-md p-1 text-slate-400 hover:bg-white/10 hover:text-white cursor-pointer"
+                  >
+                    <X className="h-3.5 w-3.5" />
                   </button>
                 </div>
-
-                {showAddService && (
-                  <form
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      if (!svcName.trim()) return;
-                      createServiceMutation.mutate(selectedPlanet.summary.project.slug);
-                    }}
-                    className="mt-2 space-y-1.5 rounded-lg border border-slate-700 bg-slate-900 p-2"
-                  >
-                    <input
-                      value={svcName}
-                      onChange={(e) => setSvcName(e.target.value)}
-                      required
-                      placeholder="서비스명 (예: OpenAI API, Firebase)"
-                      className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs outline-none focus:border-sky-400"
-                    />
-                    <select
-                      value={svcCategory}
-                      onChange={(e) => setSvcCategory(e.target.value as ExternalServiceCategory)}
-                      className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs outline-none"
-                    >
-                      {(Object.keys(SERVICE_CATEGORY_META) as ExternalServiceCategory[]).map((cat) => (
-                        <option key={cat} value={cat}>
-                          {SERVICE_CATEGORY_META[cat].label}
-                        </option>
-                      ))}
-                    </select>
-                    <input
-                      value={svcRole}
-                      onChange={(e) => setSvcRole(e.target.value)}
-                      placeholder="프로젝트에서의 역할"
-                      className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs outline-none focus:border-sky-400"
-                    />
-                    <input
-                      value={svcDocsUrl}
-                      onChange={(e) => setSvcDocsUrl(e.target.value)}
-                      placeholder="공식 문서 URL (선택)"
-                      className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs outline-none focus:border-sky-400"
-                    />
-                    <div className="flex justify-end gap-1">
-                      <button
-                        type="button"
-                        onClick={() => setShowAddService(false)}
-                        className="rounded px-2 py-1 text-[11px] text-slate-400 hover:text-white cursor-pointer"
-                      >
-                        취소
-                      </button>
-                      <button
-                        type="submit"
-                        disabled={createServiceMutation.isPending}
-                        className="rounded bg-purple-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-purple-500 cursor-pointer"
-                      >
-                        위성 등록
-                      </button>
-                    </div>
-                  </form>
-                )}
-
-                {selectedPlanet.satellites.length > 0 && (
-                  <div className="mt-2 flex flex-wrap gap-1">
-                    {selectedPlanet.satellites.map((sat) => (
-                      <button
-                        key={sat.id}
-                        type="button"
-                        onClick={() => setSelectedSatelliteId(sat.id)}
-                        className="inline-flex items-center gap-1 rounded-full border border-slate-700 bg-slate-900 px-2 py-0.5 text-[11px] hover:border-purple-400 cursor-pointer"
-                      >
-                        <span
-                          className="inline-block h-2 w-2 rounded-full"
-                          style={{ backgroundColor: sat.color }}
-                        />
-                        {sat.label}
-                      </button>
-                    ))}
-                  </div>
-                )}
               </div>
+
+              <div className="mt-2.5 grid grid-cols-4 gap-1 text-center">
+                <div>
+                  <div className="text-[10px] text-slate-300/65">국가</div>
+                  <div className="text-sm font-semibold tabular-nums text-sky-300/95">
+                    {selectedPlanet.summary.countryCount}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] text-slate-300/65">도시</div>
+                  <div className="text-sm font-semibold tabular-nums text-emerald-300/95">
+                    {selectedPlanet.summary.cityCount}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] text-slate-300/65">파일</div>
+                  <div className="text-sm font-semibold tabular-nums text-amber-300/95">
+                    {selectedPlanet.summary.fileCount}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] text-slate-300/65">위성</div>
+                  <div className="text-sm font-semibold tabular-nums text-purple-300/95">
+                    {selectedPlanet.summary.services.length}
+                  </div>
+                </div>
+              </div>
+
+              {selectedPlanet.satellites.length > 0 && (
+                <div className="mt-2.5 flex flex-wrap gap-1 border-t border-white/10 pt-2">
+                  {selectedPlanet.satellites.map((sat) => (
+                    <button
+                      key={sat.id}
+                      type="button"
+                      onClick={() => setSelectedSatelliteId(sat.id)}
+                      className="inline-flex items-center gap-1 rounded-full border border-white/10 bg-white/5 px-2 py-0.5 text-[10px] text-slate-200 hover:border-purple-400/70 hover:bg-white/10 cursor-pointer"
+                    >
+                      <span
+                        className="inline-block h-1.5 w-1.5 rounded-full"
+                        style={{ backgroundColor: sat.color }}
+                      />
+                      {sat.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {showAddService && (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (!svcName.trim()) return;
+                    createServiceMutation.mutate(selectedPlanet.summary.project.slug);
+                  }}
+                  className="mt-2.5 space-y-1.5 rounded-xl border border-white/10 bg-slate-950/75 p-2.5"
+                >
+                  <input
+                    value={svcName}
+                    onChange={(e) => setSvcName(e.target.value)}
+                    required
+                    placeholder="서비스명 (예: OpenAI API, Firebase)"
+                    className="w-full rounded-md border border-white/10 bg-slate-950/90 px-2 py-1 text-xs outline-none focus:border-sky-400"
+                  />
+                  <select
+                    value={svcCategory}
+                    onChange={(e) => setSvcCategory(e.target.value as ExternalServiceCategory)}
+                    className="w-full rounded-md border border-white/10 bg-slate-950/90 px-2 py-1 text-xs outline-none"
+                  >
+                    {(Object.keys(SERVICE_CATEGORY_META) as ExternalServiceCategory[]).map((cat) => (
+                      <option key={cat} value={cat}>
+                        {SERVICE_CATEGORY_META[cat].label}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    value={svcRole}
+                    onChange={(e) => setSvcRole(e.target.value)}
+                    placeholder="프로젝트에서의 역할"
+                    className="w-full rounded-md border border-white/10 bg-slate-950/90 px-2 py-1 text-xs outline-none focus:border-sky-400"
+                  />
+                  <input
+                    value={svcDocsUrl}
+                    onChange={(e) => setSvcDocsUrl(e.target.value)}
+                    placeholder="공식 문서 URL (선택)"
+                    className="w-full rounded-md border border-white/10 bg-slate-950/90 px-2 py-1 text-xs outline-none focus:border-sky-400"
+                  />
+                  <div className="flex justify-end gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setShowAddService(false)}
+                      className="rounded px-2 py-1 text-[11px] text-slate-400 hover:text-white cursor-pointer"
+                    >
+                      취소
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={createServiceMutation.isPending}
+                      className="rounded-md bg-purple-600/90 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-purple-500 cursor-pointer"
+                    >
+                      위성 등록
+                    </button>
+                  </div>
+                </form>
+              )}
             </div>
           )}
 
-          {/* 위성 선택 상세 카드 (개별 위성 또는 기능별 그룹 위성) */}
+          {/* 위성 선택 상세 카드 */}
           {selectedSatellite && selectedPlanet && (
-            <div className="absolute bottom-4 right-4 z-30 max-h-[75%] w-96 max-w-[calc(100%-2rem)] overflow-y-auto rounded-xl border border-purple-500/40 bg-slate-950/95 p-4 text-xs text-slate-100 shadow-2xl backdrop-blur">
+            <div className="absolute bottom-4 right-4 z-30 max-h-[75%] w-96 max-w-[calc(100%-2rem)] overflow-y-auto rounded-2xl border border-purple-400/35 bg-slate-950/88 p-4 text-xs text-slate-100 shadow-2xl backdrop-blur-md">
               <div className="flex items-start justify-between gap-2">
                 <div>
                   <div className="flex items-center gap-1.5">
                     <Satellite className="h-4 w-4" style={{ color: selectedSatellite.color }} />
-                    <span className="text-sm font-bold">{selectedSatellite.label}</span>
+                    <span className="text-sm font-semibold">{selectedSatellite.label}</span>
                   </div>
                   <div className="mt-0.5 text-[11px] text-slate-400">
                     {selectedPlanet.summary.project.name} · {SERVICE_CATEGORY_META[selectedSatellite.category].label}
@@ -1060,17 +1090,17 @@ export const SolarSystemView: React.FC<SolarSystemViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setSelectedSatelliteId(null)}
-                  className="rounded p-1 text-slate-400 hover:bg-slate-800 cursor-pointer"
+                  className="rounded-lg p-1 text-slate-400 hover:bg-white/10 hover:text-white cursor-pointer"
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
               </div>
 
-              <div className="mt-3 space-y-3">
+              <div className="mt-3 space-y-2.5">
                 {selectedSatellite.services.map((svc) => (
                   <div
                     key={svc.id}
-                    className="rounded-lg border border-slate-800 bg-slate-900/80 p-3 space-y-2"
+                    className="space-y-2 rounded-xl border border-white/10 bg-white/5 p-3"
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-semibold text-slate-100">{svc.name}</span>
@@ -1085,9 +1115,9 @@ export const SolarSystemView: React.FC<SolarSystemViewProps> = ({
                           }`}
                         >
                           {svc.detectionSource === 'auto_detected'
-                            ? '자동 탐지 (미확인)'
+                            ? '자동 탐지'
                             : svc.detectionSource === 'user_confirmed'
-                              ? '사용자 확인됨'
+                              ? '확인됨'
                               : '수동 등록'}
                         </span>
                         <button
@@ -1108,7 +1138,6 @@ export const SolarSystemView: React.FC<SolarSystemViewProps> = ({
 
                     {svc.role && <p className="text-slate-300">{svc.role}</p>}
 
-                    {/* 분류 변경 + 자동 탐지 사용자 확인 버튼 */}
                     <div className="flex flex-wrap items-center gap-2">
                       <select
                         value={svc.category}
@@ -1119,7 +1148,7 @@ export const SolarSystemView: React.FC<SolarSystemViewProps> = ({
                             patch: { category: e.target.value as ExternalServiceCategory },
                           })
                         }
-                        className="rounded border border-slate-700 bg-slate-950 px-2 py-0.5 text-[11px] outline-none"
+                        className="rounded-md border border-white/10 bg-slate-950 px-2 py-0.5 text-[11px] outline-none"
                       >
                         {(Object.keys(SERVICE_CATEGORY_META) as ExternalServiceCategory[]).map((cat) => (
                           <option key={cat} value={cat}>
@@ -1138,7 +1167,7 @@ export const SolarSystemView: React.FC<SolarSystemViewProps> = ({
                               patch: { detectionSource: 'user_confirmed' },
                             })
                           }
-                          className="inline-flex items-center gap-1 rounded bg-emerald-600/80 px-2 py-0.5 text-[11px] text-white hover:bg-emerald-500 cursor-pointer"
+                          className="inline-flex items-center gap-1 rounded-md bg-emerald-600/80 px-2 py-0.5 text-[11px] text-white hover:bg-emerald-500 cursor-pointer"
                         >
                           <CheckCircle2 className="h-3 w-3" /> 실제 사용 확인
                         </button>
@@ -1159,7 +1188,7 @@ export const SolarSystemView: React.FC<SolarSystemViewProps> = ({
                     {svc.evidence.length > 0 && (
                       <div className="text-[11px] text-slate-400">
                         <div className="font-medium text-slate-300">탐지 근거:</div>
-                        <ul className="mt-0.5 list-disc pl-4 space-y-0.5">
+                        <ul className="mt-0.5 list-disc space-y-0.5 pl-4">
                           {svc.evidence.slice(0, 4).map((ev) => (
                             <li key={ev}>{ev}</li>
                           ))}
@@ -1176,7 +1205,7 @@ export const SolarSystemView: React.FC<SolarSystemViewProps> = ({
                               key={key}
                               type="button"
                               onClick={() => onJumpToProjectNode(selectedPlanet.summary.project.slug, key)}
-                              className="inline-flex items-center gap-1 rounded border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 font-mono text-[10px] text-sky-200 hover:bg-sky-500/20 cursor-pointer"
+                              className="inline-flex items-center gap-1 rounded border border-sky-400/30 bg-sky-500/10 px-1.5 py-0.5 font-mono text-[10px] text-sky-200 hover:bg-sky-500/20 cursor-pointer"
                             >
                               <Code2 className="h-3 w-3" /> {key.replace(/^file:/, '')}
                             </button>
@@ -1189,11 +1218,6 @@ export const SolarSystemView: React.FC<SolarSystemViewProps> = ({
               </div>
             </div>
           )}
-
-          {/* 좌하단 간결 조작 안내 */}
-          <div className="pointer-events-none absolute bottom-3 left-3 hidden rounded-lg border border-slate-800 bg-slate-950/80 px-3 py-1.5 text-[11px] text-slate-400 backdrop-blur sm:block">
-            행성 클릭: 프로젝트 요약 · 위성 클릭: 외부 API/서비스 상세 · 드래그/핀치: 회전 및 확대
-          </div>
         </div>
       )}
     </div>
