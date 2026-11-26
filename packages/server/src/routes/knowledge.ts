@@ -172,8 +172,16 @@ export function registerKnowledgeRoutes(app: FastifyInstance, core: CoreContext)
       try {
         const result = core.knowledge.readArtifact(project.id, req.params.id, req.params.relativePath);
         if (!result) return reply.code(404).send({ error: 'Artifact not found' });
-        reply.header('Content-Type', result.artifact.mimeType);
-        reply.header('Content-Disposition', `inline; filename="${encodeURIComponent(result.artifact.name)}"`);
+        // Attachments are untrusted, including MIME and names supplied by old clients.
+        const name = result.artifact.name.split(String.fromCharCode(92)).join('/').split('/').pop()!
+          .replace(/[\x00-\x1f\x7f]/g, '').slice(0, 160) || 'attachment';
+        const encoded = encodeURIComponent(name).replace(/['()*]/g, c => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+        reply.header('Content-Type', 'application/octet-stream');
+        reply.header('Content-Disposition', `attachment; filename="download"; filename*=UTF-8''${encoded}`);
+        reply.header('X-Content-Type-Options', 'nosniff');
+        reply.header('Content-Security-Policy', "sandbox; default-src 'none'; frame-ancestors 'none'");
+        reply.header('Cross-Origin-Resource-Policy', 'same-origin');
+        reply.header('Cache-Control', 'private, no-store');
         return reply.send(result.data);
       } catch (err) {
         return reply.code(403).send({ error: err instanceof Error ? err.message : String(err) });

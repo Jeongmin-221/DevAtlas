@@ -289,6 +289,8 @@ export const WikiBlockSchema = z.object({
   sourceKeys: z.array(z.string()),
   sourceHashes: z.record(z.string()),
   isStale: z.boolean(),
+  createdBy: z.string().optional(),
+  updatedBy: z.string().optional(),
   updatedAt: z.string(),
 });
 export type WikiBlock = z.infer<typeof WikiBlockSchema>;
@@ -302,6 +304,7 @@ export const WikiPageSchema = z.object({
   status: WikiStatusSchema,
   lastSyncedSnapshotId: z.string().nullable(),
   blocks: z.array(WikiBlockSchema),
+  revision: z.number().int().positive().default(1),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
@@ -323,7 +326,10 @@ export const UpsertWikiPageInputSchema = z.object({
   category: WikiCategorySchema,
   title: z.string().min(1).max(200),
   status: WikiStatusSchema.optional().default('draft'),
-  blocks: z.array(WikiBlockInputSchema),
+  blocks: z.array(WikiBlockInputSchema).default([]),
+  expectedRevision: z.number().int().positive().optional(),
+  operation: z.enum(['merge', 'delete_blocks', 'replace']).optional(),
+  deleteBlockIds: z.array(z.string().min(1)).optional(),
   linkedRefs: z
     .array(
       z.object({

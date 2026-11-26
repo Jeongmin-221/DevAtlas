@@ -64,6 +64,8 @@ export const WikiView: React.FC<WikiViewProps> = ({ projectSlug }) => {
   const clearPendingRefs = useWorkspaceStore((s) => s.clearPendingRefs);
 
   const [editingMode, setEditingMode] = useState<'none' | 'new' | 'edit'>('none');
+  const [editingRevision, setEditingRevision] = useState<number | undefined>();
+  const [editingBlock, setEditingBlock] = useState<WikiBlockInput | null>(null);
   const [formTitle, setFormTitle] = useState('');
   const [formSlug, setFormSlug] = useState('');
   const [formCategory, setFormCategory] = useState<WikiCategory>('feature');
@@ -131,6 +133,7 @@ export const WikiView: React.FC<WikiViewProps> = ({ projectSlug }) => {
       category: WikiCategory;
       title: string;
       blocks: WikiBlockInput[];
+      expectedRevision?: number;
     }) =>
       api.wiki.upsert(projectSlug, {
         slug: payload.slug || undefined,
@@ -138,6 +141,7 @@ export const WikiView: React.FC<WikiViewProps> = ({ projectSlug }) => {
         title: payload.title,
         status: 'published',
         blocks: payload.blocks,
+        expectedRevision: payload.expectedRevision,
       }),
     onSuccess: (res) => {
       void queryClient.invalidateQueries({ queryKey: ['wiki', projectSlug] });
@@ -159,6 +163,8 @@ export const WikiView: React.FC<WikiViewProps> = ({ projectSlug }) => {
     const editableBlock =
       page.blocks.find((b) => b.provenance !== 'static_analysis') ?? page.blocks[0];
     setEditingMode('edit');
+    setEditingRevision(page.revision);
+    setEditingBlock(editableBlock?.provenance !== 'static_analysis' ? editableBlock ?? null : null);
     setFormTitle(page.title);
     setFormSlug(page.slug);
     setFormCategory(page.category);
@@ -182,23 +188,9 @@ export const WikiView: React.FC<WikiViewProps> = ({ projectSlug }) => {
       .map((s) => s.trim())
       .filter(Boolean);
 
-    const existingPage = editingMode === 'edit' ? pageDetail?.page : null;
-    const preservedFactBlocks: WikiBlockInput[] = existingPage
-      ? existingPage.blocks
-          .filter((b) => b.provenance === 'static_analysis')
-          .map((b) => ({
-            id: b.id,
-            blockType: b.blockType,
-            heading: b.heading,
-            contentMd: b.contentMd,
-            provenance: b.provenance,
-            confidence: b.confidence,
-            sourceKeys: b.sourceKeys,
-          }))
-      : [];
-
     const newBlock: WikiBlockInput = {
-      blockType: formProvenance === 'ai_inferred' ? 'inference' : 'human_note',
+      id: editingMode === 'edit' ? editingBlock?.id : undefined,
+      blockType: editingMode === 'edit' && editingBlock ? editingBlock.blockType : formProvenance === 'ai_inferred' ? 'inference' : 'human_note',
       heading: formHeading.trim() || '설명',
       contentMd: formContent,
       provenance: formProvenance,
@@ -210,7 +202,8 @@ export const WikiView: React.FC<WikiViewProps> = ({ projectSlug }) => {
       slug: formSlug.trim() || undefined,
       category: formCategory,
       title: formTitle.trim(),
-      blocks: [...preservedFactBlocks, newBlock],
+      blocks: [newBlock],
+      expectedRevision: editingMode === 'edit' ? editingRevision : undefined,
     });
   };
 
@@ -388,6 +381,7 @@ export const WikiView: React.FC<WikiViewProps> = ({ projectSlug }) => {
               />
             </div>
 
+            {upsertMutation.error && <p role="alert" className="text-sm text-rose-300">{upsertMutation.error.message}</p>}
             <div className="flex justify-end gap-2">
               <button
                 type="submit"

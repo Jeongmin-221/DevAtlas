@@ -1,4 +1,5 @@
 import os from 'node:os';
+import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 
@@ -118,6 +119,10 @@ export function assertProjectPathAllowed(rootPath: string, config: AppConfig): s
     throw new Error(
       `Project path "${resolved}" is outside DEVATLAS_PROJECTS_BASE_DIR ("${config.projectsBaseDir}").`,
     );
+  }
+  if (config.projectsBaseDir && fs.existsSync(resolved) && fs.existsSync(config.projectsBaseDir) &&
+      !isPathInside(fs.realpathSync(resolved), fs.realpathSync(config.projectsBaseDir))) {
+    throw new Error('Project real path access denied');
   }
   return resolved;
 }

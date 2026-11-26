@@ -270,4 +270,13 @@ export const MIGRATIONS: Migration[] = [
         ON external_services(project_id, category);
     `,
   },
+  {
+    version: 5,
+    name: 'wiki_revisions_and_authorship',
+    sql: `
+      ALTER TABLE wiki_pages ADD COLUMN revision INTEGER NOT NULL DEFAULT 1;
+      ALTER TABLE wiki_blocks ADD COLUMN created_by TEXT NOT NULL DEFAULT 'legacy';
+      ALTER TABLE wiki_blocks ADD COLUMN updated_by TEXT NOT NULL DEFAULT 'legacy';
+    `,
+  },
 ];

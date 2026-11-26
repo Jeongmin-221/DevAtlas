@@ -8,6 +8,8 @@ export class DevAtlasDatabase {
   public readonly db: DatabaseSync;
   public readonly dbPath: string;
   private closed = false;
+  private transactionDepth = 0;
+  private savepointSequence = 0;
 
   constructor(dbPath: string) {
     this.dbPath = dbPath;
@@ -54,18 +56,26 @@ export class DevAtlasDatabase {
   }
 
   public transaction<T>(fn: () => T): T {
-    this.db.exec('BEGIN IMMEDIATE');
+    const nested = this.transactionDepth > 0;
+    const savepoint = `devatlas_${++this.savepointSequence}`;
+    this.db.exec(nested ? `SAVEPOINT ${savepoint}` : 'BEGIN IMMEDIATE');
+    this.transactionDepth++;
     try {
       const result = fn();
-      this.db.exec('COMMIT');
+      if (result && typeof (result as { then?: unknown }).then === 'function') {
+        throw new Error('Database transactions must be synchronous');
+      }
+      this.db.exec(nested ? `RELEASE SAVEPOINT ${savepoint}` : 'COMMIT');
       return result;
     } catch (err) {
       try {
-        this.db.exec('ROLLBACK');
+        this.db.exec(nested ? `ROLLBACK TO SAVEPOINT ${savepoint}; RELEASE SAVEPOINT ${savepoint}` : 'ROLLBACK');
       } catch {
         // ignore rollback error
       }
       throw err;
+    } finally {
+      this.transactionDepth--;
     }
   }
 

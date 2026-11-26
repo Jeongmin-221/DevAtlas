@@ -423,7 +423,10 @@ export function createDevAtlasMcpServer(core: CoreContext, options?: McpServerOp
       category: WikiCategorySchema,
       title: z.string().min(1),
       status: WikiStatusSchema.optional().default('draft'),
-      blocks: z.array(WikiBlockInputSchema),
+      blocks: z.array(WikiBlockInputSchema).optional().default([]),
+      expectedRevision: z.number().int().positive().optional(),
+      operation: z.enum(['merge', 'delete_blocks', 'replace']).optional(),
+      deleteBlockIds: z.array(z.string()).optional(),
       linkedRefs: z
         .array(
           z.object({
@@ -434,12 +437,12 @@ export function createDevAtlasMcpServer(core: CoreContext, options?: McpServerOp
         )
         .optional(),
     },
-    async ({ project: projectRef, slug, category, title, status, blocks, linkedRefs }) => {
+    async ({ project: projectRef, slug, category, title, status, blocks, linkedRefs, expectedRevision, operation, deleteBlockIds }) => {
       assertScope('write');
       const project = resolveProjectOrThrow(projectRef);
       const page = core.wiki.upsertPage(
         project.id,
-        { slug, category, title, status, blocks, linkedRefs },
+        { slug, category, title, status, blocks, linkedRefs, expectedRevision, operation, deleteBlockIds },
         {
           actor,
           protectFactBlocks: true,
