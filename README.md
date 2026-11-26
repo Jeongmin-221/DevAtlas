@@ -110,7 +110,8 @@ npm run dev:web
 ## 검증 명령
 
 ```bash
-npm run typecheck
-npm run build
-npm run test
+npm ci
+npm run verify  # build → typecheck → test
 ```
+
+내부 workspace의 `dist` 타입 선언이 필요하므로 깨끗한 설치 후에는 빌드가 먼저입니다. 개별 실행 시에도 `npm run build` → `npm run typecheck` → `npm test` 순서를 사용하세요. 위키 revision/API, 데이터 업그레이드, 파일 보안 및 의존성 경고는 [안정화 계약](docs/STABILITY_CONTRACTS.md)을 참고하세요.
