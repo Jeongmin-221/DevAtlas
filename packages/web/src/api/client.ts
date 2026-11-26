@@ -5,16 +5,20 @@ import type {
   CodeGraph,
   CodeNode,
   CreateEntityLinkInput,
+  CreateExternalServiceInput,
   CreateKnowledgeInput,
   CreateProjectInput,
   EntityLink,
   EntityType,
+  ExternalService,
   Job,
   KnowledgeItem,
   PersistedCodeWorld,
   Project,
   SearchResult,
+  SolarSystemOverview,
   TokenScope,
+  UpdateExternalServiceInput,
   UpdateKnowledgeInput,
   UpsertWikiPageInput,
   WikiPage,
@@ -115,6 +119,29 @@ export const api = {
       request<{ revoked: boolean }>(`/api/v1/auth/tokens/${encodeURIComponent(tokenId)}`, {
         method: 'DELETE',
       }),
+  },
+
+  solarSystem: {
+    get: () => request<SolarSystemOverview>('/api/v1/solar-system'),
+    listServices: (projectRef: string) =>
+      request<{ services: ExternalService[] }>(
+        `/api/v1/projects/${encodeURIComponent(projectRef)}/services`,
+      ),
+    createService: (projectRef: string, input: CreateExternalServiceInput) =>
+      request<{ service: ExternalService }>(
+        `/api/v1/projects/${encodeURIComponent(projectRef)}/services`,
+        { method: 'POST', body: JSON.stringify(input) },
+      ),
+    updateService: (projectRef: string, serviceId: string, input: UpdateExternalServiceInput) =>
+      request<{ service: ExternalService }>(
+        `/api/v1/projects/${encodeURIComponent(projectRef)}/services/${encodeURIComponent(serviceId)}`,
+        { method: 'PATCH', body: JSON.stringify(input) },
+      ),
+    deleteService: (projectRef: string, serviceId: string) =>
+      request<{ deleted: boolean; id: string }>(
+        `/api/v1/projects/${encodeURIComponent(projectRef)}/services/${encodeURIComponent(serviceId)}`,
+        { method: 'DELETE' },
+      ),
   },
 
   projects: {

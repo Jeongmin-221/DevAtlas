@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 
-export type WorkspaceView = 'graph' | 'wiki' | 'knowledge' | 'tokens';
+export type WorkspaceView = 'solar' | 'graph' | 'wiki' | 'knowledge' | 'tokens';
 
 interface WorkspaceState {
   selectedProjectSlug: string | null;
@@ -28,6 +28,8 @@ interface WorkspaceState {
   setSearchModalOpen: (open: boolean) => void;
 
   // 세 기능 간 양방향 통합 이동 액션
+  enterProjectCodeWorld: (slug: string) => void;
+  jumpToProjectCodeNode: (slug: string, canonicalKey: string) => void;
   jumpToCodeNode: (canonicalKey: string, categoryKey?: string) => void;
   jumpToWikiPage: (pageRef: string) => void;
   jumpToKnowledge: (id: string) => void;
@@ -38,7 +40,7 @@ interface WorkspaceState {
 
 export const useWorkspaceStore = create<WorkspaceState>((set) => ({
   selectedProjectSlug: null,
-  activeView: 'graph',
+  activeView: 'solar',
   selectedNodeKey: null,
   focusedNodeKey: null,
   expandedCategories: [],
@@ -93,6 +95,28 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
   selectWiki: (pageRef) => set({ selectedWikiRef: pageRef }),
   selectKnowledge: (id) => set({ selectedKnowledgeId: id }),
   setSearchModalOpen: (open) => set({ searchModalOpen: open }),
+
+  enterProjectCodeWorld: (slug) =>
+    set({
+      selectedProjectSlug: slug,
+      activeView: 'graph',
+      selectedNodeKey: null,
+      focusedNodeKey: null,
+      expandedCategories: [],
+      expandedFiles: [],
+      selectedWikiRef: 'overview',
+      selectedKnowledgeId: null,
+      searchModalOpen: false,
+    }),
+
+  jumpToProjectCodeNode: (slug, canonicalKey) =>
+    set({
+      selectedProjectSlug: slug,
+      activeView: 'graph',
+      selectedNodeKey: canonicalKey,
+      focusedNodeKey: canonicalKey,
+      searchModalOpen: false,
+    }),
 
   jumpToCodeNode: (canonicalKey, categoryKey) =>
     set((state) => {

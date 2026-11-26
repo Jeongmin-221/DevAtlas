@@ -6,6 +6,7 @@ import {
   BookOpen,
   ChevronRight,
   Globe,
+  Orbit,
   Pause,
   Play,
   Plus,
@@ -41,6 +42,7 @@ interface CodeWorldCanvasProps {
   onSelectNode: (key: string | null) => void;
   onOpenWikiPage: (slug: string) => void;
   onStartNewWiki: (canonicalKey: string) => void;
+  onBackToSolarSystem?: () => void;
   onRegenerateWorld?: () => void;
   isRegenerating?: boolean;
 }
@@ -145,6 +147,7 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
   onSelectNode,
   onOpenWikiPage,
   onStartNewWiki,
+  onBackToSolarSystem,
   onRegenerateWorld,
   isRegenerating = false,
 }) => {
@@ -1006,6 +1009,19 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
 
       {/* 상단 탐색 경로(Breadcrumb) 및 교통 제어 오버레이 */}
       <div className="absolute left-3 top-3 z-20 flex flex-wrap items-center gap-1.5 rounded-xl border border-slate-900/15 bg-white/88 px-2.5 py-1.5 text-xs text-slate-800 shadow-md backdrop-blur">
+        {onBackToSolarSystem && (
+          <>
+            <button
+              type="button"
+              onClick={onBackToSolarSystem}
+              className="inline-flex items-center gap-1 rounded-md bg-slate-900 px-2 py-1 font-medium text-sky-200 hover:bg-slate-800 cursor-pointer"
+              title="전체 프로젝트 태양계로 복귀"
+            >
+              <Orbit className="h-3.5 w-3.5" /> 태양계
+            </button>
+            <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
+          </>
+        )}
         {level !== 'world' && (
           <button
             type="button"

@@ -40,6 +40,7 @@ export const GraphView: React.FC<GraphViewProps> = ({ projectSlug }) => {
   const setExpandedCategories = useWorkspaceStore((s) => s.setExpandedCategories);
   const jumpToWikiPage = useWorkspaceStore((s) => s.jumpToWikiPage);
   const startWikiForNode = useWorkspaceStore((s) => s.startWikiForNode);
+  const setActiveView = useWorkspaceStore((s) => s.setActiveView);
 
   const [displayMode, setDisplayMode] = useState<'world' | 'tree'>('world');
   const [showAuxiliary, setShowAuxiliary] = useState<boolean>(false);
@@ -81,6 +82,7 @@ export const GraphView: React.FC<GraphViewProps> = ({ projectSlug }) => {
       void queryClient.invalidateQueries({ queryKey: ['wiki', projectSlug] });
       void queryClient.invalidateQueries({ queryKey: ['knowledge', projectSlug] });
       void queryClient.invalidateQueries({ queryKey: ['projects'] });
+      void queryClient.invalidateQueries({ queryKey: ['solar-system'] });
     },
   });
 
@@ -255,6 +257,7 @@ export const GraphView: React.FC<GraphViewProps> = ({ projectSlug }) => {
             onSelectNode={selectNode}
             onOpenWikiPage={jumpToWikiPage}
             onStartNewWiki={startWikiForNode}
+            onBackToSolarSystem={() => setActiveView('solar')}
             onRegenerateWorld={() => regenerateWorldMutation.mutate()}
             isRegenerating={regenerateWorldMutation.isPending}
           />

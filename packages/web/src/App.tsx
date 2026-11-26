@@ -7,6 +7,7 @@ import {
   FolderPlus,
   Lightbulb,
   LogOut,
+  Orbit,
   Search,
   Shield,
   X,
@@ -17,6 +18,7 @@ import { LoginView } from './components/LoginView';
 import { SearchModal } from './components/SearchModal';
 import { GraphView } from './features/graph/GraphView';
 import { KnowledgeView } from './features/knowledge/KnowledgeView';
+import { SolarSystemView } from './features/solar-system/SolarSystemView';
 import { TokensView } from './features/tokens/TokensView';
 import { WikiView } from './features/wiki/WikiView';
 import { useWorkspaceStore, type WorkspaceView } from './stores/workspace';
@@ -28,6 +30,8 @@ export const App: React.FC = () => {
   const activeView = useWorkspaceStore((s) => s.activeView);
   const setActiveView = useWorkspaceStore((s) => s.setActiveView);
   const setSearchModalOpen = useWorkspaceStore((s) => s.setSearchModalOpen);
+  const enterProjectCodeWorld = useWorkspaceStore((s) => s.enterProjectCodeWorld);
+  const jumpToProjectCodeNode = useWorkspaceStore((s) => s.jumpToProjectCodeNode);
 
   const [showNewProject, setShowNewProject] = useState(false);
   const [newProjName, setNewProjName] = useState('');
@@ -71,6 +75,7 @@ export const App: React.FC = () => {
       setNewProjPath('');
       setNewProjDesc('');
       void queryClient.invalidateQueries({ queryKey: ['projects'] });
+      void queryClient.invalidateQueries({ queryKey: ['solar-system'] });
       setProjectSlug(res.project.slug);
     },
     onError: (err) => {
@@ -100,7 +105,8 @@ export const App: React.FC = () => {
   const isAdmin = Boolean(authData?.principal?.scopes.includes('admin'));
 
   const navItems: Array<{ id: WorkspaceView; label: string; icon: React.ReactNode }> = [
-    { id: 'graph', label: '코드 시각화', icon: <Box className="h-4 w-4" /> },
+    { id: 'solar', label: '태양계', icon: <Orbit className="h-4 w-4" /> },
+    { id: 'graph', label: 'Code World', icon: <Box className="h-4 w-4" /> },
     { id: 'wiki', label: 'LLM 위키', icon: <BookOpen className="h-4 w-4" /> },
     { id: 'knowledge', label: '개발 지식', icon: <Lightbulb className="h-4 w-4" /> },
     ...(isAdmin ? [{ id: 'tokens' as const, label: '토큰·MCP', icon: <Shield className="h-4 w-4" /> }] : []),
@@ -196,6 +202,13 @@ export const App: React.FC = () => {
         <main className="min-w-0 flex-1 overflow-hidden pb-14 md:pb-0">
           {activeView === 'tokens' ? (
             <TokensView />
+          ) : activeView === 'solar' ? (
+            <SolarSystemView
+              isAdmin={isAdmin}
+              onOpenNewProject={() => setShowNewProject(true)}
+              onEnterCodeWorld={enterProjectCodeWorld}
+              onJumpToProjectNode={jumpToProjectCodeNode}
+            />
           ) : !selectedProjectSlug ? (
             <div className="flex h-full flex-col items-center justify-center gap-4 p-6 text-center">
               <Compass className="h-12 w-12 text-sky-400/70" />
