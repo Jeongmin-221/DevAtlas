@@ -124,7 +124,7 @@ describe('Phase 1C-2 owned work and atomic analysis publication',()=>{
    client=new Client({name:'c2-local',version:'1'});
    const transport=new StdioClientTransport({command:process.execPath,args:[path.resolve('packages/mcp/dist/stdio.js'),'--mode=local'],env:{PATH:process.env.PATH!,HOME:os.homedir(),DEVATLAS_DATA_DIR:f.config.dataDir,DEVATLAS_BOOTSTRAP_TOKEN:'phase1c-test-only'},stderr:'pipe'});
    transport.stderr?.on('data',()=>{});await client.connect(transport);
-   expect((await client.listTools()).tools.length).toBe(17);
+   expect((await client.listTools()).tools.length).toBe(20);
    expect(observer.jobs.getById(ready.job)?.status).toBe('running');
    expect(observer.codeGraph.getSnapshotById(ready.snapshot)?.status).toBe('running');
    await expect(observer.analysis.runAnalysisSync(f.project.id)).rejects.toMatchObject({statusCode:409});
