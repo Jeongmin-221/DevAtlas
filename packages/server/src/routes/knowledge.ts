@@ -58,7 +58,7 @@ export function registerKnowledgeRoutes(app: FastifyInstance, core: CoreContext)
             : undefined;
 
       const filters=KnowledgeQuerySchema.safeParse({type:req.query.type,status:req.query.status,docCategory:req.query.docCategory,
-        sessionId:req.query.sessionId==='none'?null:req.query.sessionId,tags:req.query.tags?.split(','),tag:req.query.tag,
+        sessionId:req.query.sessionId==='none'?null:req.query.sessionId,tags:req.query.tags?.split(',').map(tag=>tag.trim()).filter(Boolean),tag:req.query.tag,
         query:req.query.q,from:req.query.from,to:req.query.to,dateField:req.query.dateField,sortBy:req.query.sortBy,sortOrder:req.query.sortOrder,
         limit:req.query.limit,offset:req.query.offset,isAutoCollected,sourceExists});
       if(!filters.success)return reply.code(400).send({error:filters.error.flatten()});

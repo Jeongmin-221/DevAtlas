@@ -67,6 +67,8 @@ export const KnowledgeView: React.FC<KnowledgeViewProps> = ({ projectSlug }) => 
   const {data:sessionData}=useQuery({queryKey:['sessions',projectSlug],queryFn:()=>api.sessions.list(projectSlug)});
   const sessions=sessionData?.sessions??[];
   const sessionName=(id:string|null)=>sessions.find(s=>s.id===id)?.name??'프로젝트 자료';
+  const [pageOffset,setPageOffset]=useState(0);
+  const [dateField,setDateField]=useState<'updatedAt'|'createdAt'>('updatedAt');
   const [tagFilter,setTagFilter]=useState('');
   const [dateFrom,setDateFrom]=useState('');
   const [dateTo,setDateTo]=useState('');
@@ -96,10 +98,11 @@ export const KnowledgeView: React.FC<KnowledgeViewProps> = ({ projectSlug }) => 
   const [linkedCodeKey, setLinkedCodeKey] = useState('');
 
   const { data: listData, isLoading,error:listError } = useQuery({
-    queryKey: ['knowledge', projectSlug, typeFilter, docCategoryFilter, searchQuery, viewMode,sessionFilter,tagFilter,dateFrom,dateTo,sortBy,sortOrder],
+    queryKey: ['knowledge', projectSlug, typeFilter, docCategoryFilter, searchQuery, viewMode,sessionFilter,tagFilter,dateFrom,dateTo,dateField,sortBy,sortOrder,pageOffset],
     queryFn: () =>
       api.knowledge.list(projectSlug, {
-        sessionId:sessionFilter??undefined,tags:tagFilter||undefined,from:dateFrom||undefined,to:dateTo||undefined,sortBy,sortOrder,
+        sessionId:sessionFilter??undefined,tags:tagFilter||undefined,from:dateFrom||undefined,to:dateTo||undefined,dateField,sortBy,sortOrder,
+        offset:viewMode==='list'?pageOffset:0,
         type: viewMode === 'library3d' ? undefined : typeFilter || undefined,
         docCategory: viewMode === 'library3d' ? undefined : docCategoryFilter || undefined,
         q: searchQuery.trim() || undefined,
@@ -120,6 +123,10 @@ export const KnowledgeView: React.FC<KnowledgeViewProps> = ({ projectSlug }) => 
     return map;
   }, [graphData]);
 
+  useEffect(() => setPageOffset(0), [
+    projectSlug, sessionFilter, typeFilter, docCategoryFilter, searchQuery,
+    tagFilter, dateFrom, dateTo, dateField, sortBy, sortOrder,
+  ]);
   const items = listData?.items ?? [];
   const activeId =
     selectedKnowledgeId
@@ -368,6 +375,9 @@ export const KnowledgeView: React.FC<KnowledgeViewProps> = ({ projectSlug }) => 
           </div>
 
           <input aria-label="태그 필터" placeholder="태그 필터 (쉼표로 AND)" className="w-full bg-[var(--bg-app)] p-1 text-xs" value={tagFilter} onChange={e=>setTagFilter(e.target.value)}/>
+          <label className="text-xs">날짜 필터 기준 <select aria-label="날짜 필터 기준" value={dateField} onChange={e=>setDateField(e.target.value as typeof dateField)}>
+            <option value="updatedAt">수정일</option><option value="createdAt">생성일</option>
+          </select></label>
           <div className="flex gap-1 text-xs"><input aria-label="검색 시작일" type="date" value={dateFrom} onChange={e=>setDateFrom(e.target.value)}/><input aria-label="검색 종료일" type="date" value={dateTo} onChange={e=>setDateTo(e.target.value)}/></div>
           <div className="flex gap-1 text-xs"><select aria-label="정렬 기준" value={sortBy} onChange={e=>setSortBy(e.target.value as typeof sortBy)}><option value="updatedAt">수정일</option><option value="createdAt">생성일</option></select><select aria-label="정렬 방향" value={sortOrder} onChange={e=>setSortOrder(e.target.value as typeof sortOrder)}><option value="desc">최신순</option><option value="asc">오래된순</option></select></div>
           <div className="flex flex-wrap gap-1">
@@ -418,6 +428,10 @@ export const KnowledgeView: React.FC<KnowledgeViewProps> = ({ projectSlug }) => 
         </div>
 
         <div className="max-h-52 overflow-y-auto p-2 md:max-h-none md:flex-1">
+          {(pageOffset>0||items.length===200)&&<div className="mb-2 flex justify-between text-xs">
+            <button type="button" disabled={pageOffset===0} onClick={()=>setPageOffset(Math.max(0,pageOffset-200))}>이전 자료</button>
+            <button type="button" disabled={items.length<200} onClick={()=>setPageOffset(pageOffset+200)}>다음 자료</button>
+          </div>}
           {isLoading && <p className="p-2 text-xs text-[var(--text-muted)]">불러오는 중...</p>}
           {!isLoading && items.length === 0 && (
             <p className="p-2 text-xs text-[var(--text-muted)]">저장된 개발 지식이 없습니다.</p>
