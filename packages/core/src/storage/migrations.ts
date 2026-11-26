@@ -309,4 +309,25 @@ export const MIGRATIONS: Migration[] = [
       INSERT INTO entity_link_origins(link_id, origin) SELECT id, 'manual' FROM entity_links;
     `,
   },
+  {
+    version:8, name:'work_sessions_and_knowledge_revisions',
+    sql:`
+      CREATE TABLE work_sessions (
+        id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'active',
+        revision INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+      );
+      CREATE INDEX idx_sessions_project_recent ON work_sessions(project_id,updated_at DESC);
+      ALTER TABLE knowledge_items ADD COLUMN session_id TEXT REFERENCES work_sessions(id) ON DELETE SET NULL;
+      ALTER TABLE knowledge_items ADD COLUMN execution_json TEXT NOT NULL DEFAULT '{}';
+      ALTER TABLE knowledge_items ADD COLUMN revision INTEGER NOT NULL DEFAULT 1;
+      CREATE INDEX idx_knowledge_session ON knowledge_items(project_id,session_id);
+      CREATE TRIGGER knowledge_session_insert BEFORE INSERT ON knowledge_items
+      WHEN NEW.session_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM work_sessions WHERE id=NEW.session_id AND project_id=NEW.project_id)
+      BEGIN SELECT RAISE(ABORT,'Session must belong to the same project'); END;
+      CREATE TRIGGER knowledge_session_update BEFORE UPDATE OF session_id,project_id ON knowledge_items
+      WHEN NEW.session_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM work_sessions WHERE id=NEW.session_id AND project_id=NEW.project_id)
+      BEGIN SELECT RAISE(ABORT,'Session must belong to the same project'); END;
+    `,
+  },
 ];

@@ -65,6 +65,9 @@ export const KnowledgeView: React.FC<KnowledgeViewProps> = ({ projectSlug }) => 
   const [searchQuery, setSearchQuery] = useState('');
   const [formMode, setFormMode] = useState<'none' | 'create' | 'edit'>('none');
   const [userNotesDraft, setUserNotesDraft] = useState('');
+  const [editingId,setEditingId]=useState<string|null>(null);
+  const [editRevision,setEditRevision]=useState<number>();
+  const [notesRevision,setNotesRevision]=useState<number>();
   const [editingNotes, setEditingNotes] = useState(false);
 
   const [title, setTitle] = useState('');
@@ -109,6 +112,8 @@ export const KnowledgeView: React.FC<KnowledgeViewProps> = ({ projectSlug }) => 
     queryFn: () => api.knowledge.get(projectSlug, activeId!),
     enabled: Boolean(activeId),
   });
+
+  useEffect(()=>{setFormMode('none');setEditingNotes(false);setEditingId(null);},[projectSlug,activeId]);
 
   useEffect(() => {
     if (pendingNewKnowledgeRef) {
@@ -157,6 +162,7 @@ export const KnowledgeView: React.FC<KnowledgeViewProps> = ({ projectSlug }) => 
         .map((t) => t.trim())
         .filter(Boolean);
       return api.knowledge.update(projectSlug, id, {
+        expectedRevision:editRevision,
         type,
         title: title.trim(),
         summary: summary.trim(),
@@ -174,6 +180,7 @@ export const KnowledgeView: React.FC<KnowledgeViewProps> = ({ projectSlug }) => 
   const quickPatchMutation = useMutation({
     mutationFn: (params: { id: string; docCategory?: DocumentCategory; userNotesMd?: string }) =>
       api.knowledge.update(projectSlug, params.id, {
+        expectedRevision:params.userNotesMd !== undefined ? notesRevision : detailData?.item.revision,
         docCategory: params.docCategory,
         userNotesMd: params.userNotesMd,
       }),
@@ -216,6 +223,7 @@ export const KnowledgeView: React.FC<KnowledgeViewProps> = ({ projectSlug }) => 
 
   const startEdit = (item: KnowledgeItem) => {
     setFormMode('edit');
+    setEditRevision(item.revision);setEditingId(item.id);
     setTitle(item.title);
     setType(item.type);
     setSummary(item.summary);
@@ -227,8 +235,8 @@ export const KnowledgeView: React.FC<KnowledgeViewProps> = ({ projectSlug }) => 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!title.trim()) return;
-    if (formMode === 'edit' && detailData?.item) {
-      updateMutation.mutate(detailData.item.id);
+    if (formMode === 'edit' && editingId) {
+      updateMutation.mutate(editingId);
     } else {
       createMutation.mutate();
     }
@@ -236,6 +244,7 @@ export const KnowledgeView: React.FC<KnowledgeViewProps> = ({ projectSlug }) => 
 
   return (
     <div className="flex h-full flex-col">
+      {(updateMutation.error||quickPatchMutation.error) && <p role="alert" className="p-2 text-red-300">{String((updateMutation.error||quickPatchMutation.error)?.message)}</p>}
       {/* 상단 지식 저장소 보기 모드 전환 바 (기존 목록 보기 기본 유지 / 3D 도서관 전환) */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5">
         <div className="flex items-center gap-2">
@@ -635,7 +644,7 @@ export const KnowledgeView: React.FC<KnowledgeViewProps> = ({ projectSlug }) => 
                       type="button"
                       onClick={() => {
                         setUserNotesDraft(detailData.item.userNotesMd ?? '');
-                        setEditingNotes(true);
+                        setNotesRevision(detailData?.item.revision);setEditingNotes(true);
                       }}
                       className="rounded border border-amber-500/40 px-2 py-0.5 text-[11px] text-amber-200 hover:bg-amber-500/15 cursor-pointer"
                     >

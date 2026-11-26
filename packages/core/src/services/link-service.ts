@@ -42,6 +42,7 @@ export class LinkService {
         AND snapshot_id=(SELECT id FROM analysis_snapshots WHERE project_id=? AND status='completed'
           ORDER BY completed_at DESC, rowid DESC LIMIT 1)`).get(projectId, id, projectId) ? id : null;
     }
+    if (type === 'work_session') return this.database.db.prepare('SELECT id FROM work_sessions WHERE project_id=? AND id=?').get(projectId,id) ? id : null;
     if (type === 'wiki_page') {
       const row = this.database.db.prepare('SELECT id FROM wiki_pages WHERE project_id=? AND (id=? OR slug=?)')
         .get(projectId,id,id) as {id:string}|undefined;

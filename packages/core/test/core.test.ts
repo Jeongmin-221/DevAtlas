@@ -355,7 +355,7 @@ describe('@devatlas/core unified services', () => {
       expect(planDoc1.docCategory).toBe('planning_requirements');
       expect(planDoc1.sourceExists).toBe(true);
 
-      ctx.knowledge.update(project.id, planDoc1.id, {
+      ctx.knowledge.update(project.id, planDoc1.id, {expectedRevision:ctx.knowledge.getById(project.id,planDoc1.id)!.revision,
         docCategory: 'technical_design',
         userNotesMd: '실제 구현은 아직 50% 진행됨',
       });

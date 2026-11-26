@@ -4,6 +4,7 @@ import { AuthService } from './services/auth-service.js';
 import { CodeGraphService } from './services/code-graph-service.js';
 import { CodeWorldService } from './services/code-world-service.js';
 import { JobRunner } from './services/job-runner.js';
+import { WorkSessionService } from './services/work-session-service.js';
 import { KnowledgeService } from './services/knowledge-service.js';
 import { LinkService } from './services/link-service.js';
 import { ProjectService } from './services/project-service.js';
@@ -25,6 +26,7 @@ export interface CoreContext {
   codeWorld: CodeWorldService;
   solarSystem: SolarSystemService;
   knowledge: KnowledgeService;
+  sessions: WorkSessionService;
   wiki: WikiService;
   jobs: JobRunner;
   analysis: AnalysisService;
@@ -53,6 +55,7 @@ export function createCoreContext(
   const codeGraph = new CodeGraphService(database, search, links);
   const codeWorld = new CodeWorldService(database, codeGraph);
   const solarSystem = new SolarSystemService(database, projects, codeGraph, codeWorld);
+  const sessions = new WorkSessionService(database,links,search);
   const knowledge = new KnowledgeService(database, artifacts, links, search);
   const wiki = new WikiService(database, projects, codeGraph, links, search);
   const jobs = new JobRunner(database);
@@ -79,6 +82,7 @@ export function createCoreContext(
     codeWorld,
     solarSystem,
     knowledge,
+    sessions,
     wiki,
     jobs,
     analysis,

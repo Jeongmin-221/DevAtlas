@@ -182,7 +182,34 @@ export const KnowledgeArtifactSchema = z.object({
 });
 export type KnowledgeArtifact = z.infer<typeof KnowledgeArtifactSchema>;
 
+export const WorkSessionStatusSchema = z.enum(['active', 'closed']);
+export const WorkSessionSchema = z.object({
+  id:z.string(), projectId:z.string(), name:z.string(), description:z.string(),
+  status:WorkSessionStatusSchema, revision:z.number().int().positive(),
+  createdAt:z.string(), updatedAt:z.string(), itemCount:z.number().int().nonnegative(),
+});
+export type WorkSession = z.infer<typeof WorkSessionSchema>;
+export const CreateWorkSessionInputSchema = z.object({
+  name:z.string().trim().min(1).max(200), description:z.string().max(5000).optional(),
+});
+export type CreateWorkSessionInput = z.infer<typeof CreateWorkSessionInputSchema>;
+export const UpdateWorkSessionInputSchema = z.object({
+  name:z.string().trim().min(1).max(200).optional(), description:z.string().max(5000).optional(),
+  status:WorkSessionStatusSchema.optional(), expectedRevision:z.number().int().positive(),
+});
+export type UpdateWorkSessionInput = z.infer<typeof UpdateWorkSessionInputSchema>;
+export const KnowledgeExecutionSchema = z.object({
+  author:z.string().max(200).optional(), tool:z.string().max(200).optional(), model:z.string().max(200).optional(),
+  gitCommit:z.string().max(120).optional(), files:z.array(z.string().max(500)).max(200).optional(),
+  tests:z.array(z.object({name:z.string().max(200),status:z.enum(['PASS','FAIL','PARTIAL','UNVERIFIED']),details:z.string().max(5000).optional()})).max(200).optional(),
+  occurredAt:z.iso.datetime().optional(),
+});
+export type KnowledgeExecution = z.infer<typeof KnowledgeExecutionSchema>;
+
 export const KnowledgeItemSchema = z.object({
+  revision:z.number().int().positive().default(1),
+  sessionId:z.string().nullable().default(null),
+  execution:KnowledgeExecutionSchema.default({}),
   id: z.string(),
   projectId: z.string(),
   type: KnowledgeTypeSchema,
@@ -209,6 +236,8 @@ export const KnowledgeItemSchema = z.object({
 export type KnowledgeItem = z.infer<typeof KnowledgeItemSchema>;
 
 export const CreateKnowledgeInputSchema = z.object({
+  sessionId:z.string().min(1).nullable().optional(),
+  execution:KnowledgeExecutionSchema.optional(),
   type: KnowledgeTypeSchema,
   title: z.string().min(1).max(200),
   summary: z.string().max(1000).optional().default(''),
@@ -221,7 +250,7 @@ export const CreateKnowledgeInputSchema = z.object({
   linkedRefs: z
     .array(
       z.object({
-        targetType: z.enum(['code_node', 'knowledge', 'wiki_page']),
+        targetType: z.enum(['code_node', 'knowledge', 'wiki_page', 'work_session']),
         targetId: z.string().min(1),
         relation: z.enum(['documents', 'references', 'decides_for', 'discusses', 'derived_from']).optional(),
       }),
@@ -231,6 +260,9 @@ export const CreateKnowledgeInputSchema = z.object({
 export type CreateKnowledgeInput = z.infer<typeof CreateKnowledgeInputSchema>;
 
 export const UpdateKnowledgeInputSchema = z.object({
+  expectedRevision:z.number().int().positive().optional(),
+  sessionId:z.string().min(1).nullable().optional(),
+  execution:KnowledgeExecutionSchema.optional(),
   type: KnowledgeTypeSchema.optional(),
   title: z.string().min(1).max(200).optional(),
   summary: z.string().max(1000).optional(),
@@ -333,7 +365,7 @@ export const UpsertWikiPageInputSchema = z.object({
   linkedRefs: z
     .array(
       z.object({
-        targetType: z.enum(['code_node', 'knowledge', 'wiki_page']),
+        targetType: z.enum(['code_node', 'knowledge', 'wiki_page', 'work_session']),
         targetId: z.string().min(1),
         relation: z.enum(['documents', 'references', 'decides_for', 'discusses', 'derived_from']).optional(),
       }),
@@ -343,7 +375,7 @@ export const UpsertWikiPageInputSchema = z.object({
 export type UpsertWikiPageInput = z.infer<typeof UpsertWikiPageInputSchema>;
 
 // --- Unified Entity Links ---
-export const EntityTypeSchema = z.enum(['code_node', 'knowledge', 'wiki_page']);
+export const EntityTypeSchema = z.enum(['code_node', 'knowledge', 'wiki_page', 'work_session']);
 export type EntityType = z.infer<typeof EntityTypeSchema>;
 
 export const LinkRelationSchema = z.enum([

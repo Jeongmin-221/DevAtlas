@@ -14,3 +14,4 @@ export * from './services/solar-system-service.js';
 export * from './services/wiki-service.js';
 export * from './services/job-runner.js';
 export * from './services/analysis-service.js';
+export * from './services/work-session-service.js';

@@ -21,11 +21,11 @@ describe('Phase 1C-3 link integrity and recursive graph data',()=>{
    const target=core.knowledge.create(project.id,{type:'note',title:'target'});
    const source=core.knowledge.create(project.id,{type:'note',title:'source',contentMd:`[[knowledge:${target.id}]]`});
    const automatic=links(core,project.id,source.id)[0];expect(automatic.origins).toEqual(['inline']);
-   core.knowledge.update(project.id,source.id,{contentMd:'removed'});expect(links(core,project.id,source.id)).toEqual([]);
-   core.knowledge.update(project.id,source.id,{contentMd:`[[knowledge:${target.id}]]`});
+   core.knowledge.update(project.id,source.id,{expectedRevision:core.knowledge.getById(project.id,source.id)!.revision,contentMd:'removed'});expect(links(core,project.id,source.id)).toEqual([]);
+   core.knowledge.update(project.id,source.id,{expectedRevision:core.knowledge.getById(project.id,source.id)!.revision,contentMd:`[[knowledge:${target.id}]]`});
    const manual=core.links.createLink(project.id,{sourceType:'knowledge',sourceId:source.id,targetType:'knowledge',targetId:target.id});
    expect(manual.origins).toEqual(['inline','manual']);
-   core.knowledge.update(project.id,source.id,{contentMd:''});expect(links(core,project.id,source.id)).toMatchObject([{id:manual.id,origins:['manual']}]);
+   core.knowledge.update(project.id,source.id,{expectedRevision:core.knowledge.getById(project.id,source.id)!.revision,contentMd:''});expect(links(core,project.id,source.id)).toMatchObject([{id:manual.id,origins:['manual']}]);
    core.knowledge.delete(project.id,target.id);expect(links(core,project.id,source.id)).toEqual([]);expect(core.knowledge.getById(project.id,source.id)).not.toBeNull();
   }finally{core.close();}
  });
@@ -38,7 +38,7 @@ describe('Phase 1C-3 link integrity and recursive graph data',()=>{
    expect(()=>core.knowledge.create(project.id,{type:'note',title:'rollback-marker',linkedRefs:[{targetType:'knowledge',targetId:dst.id}]})).toThrow();
    expect(core.search.search(project.id,'rollback-marker')).toEqual([]);
    expect(core.database.db.prepare("SELECT id FROM knowledge_items WHERE title='rollback-marker'").get()).toBeUndefined();
-   core.knowledge.update(project.id,src.id,{contentMd:'[[knowledge:missing]]'});expect(links(core,project.id,src.id)).toEqual([]);
+   core.knowledge.update(project.id,src.id,{expectedRevision:core.knowledge.getById(project.id,src.id)!.revision,contentMd:'[[knowledge:missing]]'});expect(links(core,project.id,src.id)).toEqual([]);
   }finally{core.close();}
  });
  it('reconciles wiki blocks as a whole and keeps stale code evidence through reanalysis and restart',async()=>{
@@ -87,7 +87,7 @@ describe('Phase 1C-3 link integrity and recursive graph data',()=>{
   db.prepare(`INSERT INTO entity_links(id,project_id,source_type,source_id,target_type,target_id,relation,created_by,created_at) VALUES('old','p','knowledge','a','knowledge','b','references','web',?)`).run(now);db.close();
   const core=createCoreContext({dataDir:dir,dbPath,artifactsDir:path.join(dir,'artifacts'),bootstrapToken:'test-only'});try{
    expect(links(core,'p','a')).toMatchObject([{id:'old',status:'active',origins:['manual']}]);
-   core.knowledge.update('p','a',{contentMd:'no inline refs'});expect(links(core,'p','a')[0].id).toBe('old');
+   core.knowledge.update('p','a',{expectedRevision:core.knowledge.getById('p','a')!.revision,contentMd:'no inline refs'});expect(links(core,'p','a')[0].id).toBe('old');
   }finally{core.close();}
  });
 });

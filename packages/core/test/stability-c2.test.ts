@@ -84,7 +84,7 @@ describe('Phase 1C-2 owned work and atomic analysis publication',()=>{
   core.wiki.syncFactsFromSnapshot=()=>{throw new Error('late failure');};
   const job=core.analysis.enqueueAnalysis(project.id);let edited=false;
   const unsubscribe=core.jobs.subscribe(job.id,event=>{
-   if(!edited&&event.job.progress===10){edited=true;core.knowledge.update(project.id,note.id,{contentMd:'user edit during analysis'});
+   if(!edited&&event.job.progress===10){edited=true;core.knowledge.update(project.id,note.id,{expectedRevision:core.knowledge.getById(project.id,note.id)!.revision,contentMd:'user edit during analysis'});
     const page=core.wiki.getPage(project.id,'overview')!;
     core.wiki.upsertPage(project.id,{slug:'overview',category:'overview',title:page.title,expectedRevision:page.revision,blocks:[{blockType:'human_note',heading:'Concurrent user note',contentMd:'keep this latest text'}]});}
   });
