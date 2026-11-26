@@ -14,6 +14,7 @@ import type { CodeEdgeKind } from '@devatlas/shared';
 import { api } from '../../api/client';
 import { useWorkspaceStore } from '../../stores/workspace';
 import { CodeWorldCanvas } from '../code-world/CodeWorldCanvas';
+import { PLANET_BIOMES } from '../solar-system/solar-model';
 import {
   buildCodeWorldModel,
   hydratePersistedCodeWorld,
@@ -66,6 +67,17 @@ export const GraphView: React.FC<GraphViewProps> = ({ projectSlug }) => {
     queryKey: ['code-world', projectSlug],
     queryFn: () => api.analysis.getCodeWorld(projectSlug),
   });
+
+  const { data: solarData } = useQuery({
+    queryKey: ['solar-system'],
+    queryFn: () => api.solarSystem.get(),
+  });
+
+  const planetBiome = useMemo(() => {
+    const planet = solarData?.planets.find((p) => p.project.slug === projectSlug);
+    if (!planet) return PLANET_BIOMES[0]!;
+    return PLANET_BIOMES[planet.biomeIndex % PLANET_BIOMES.length]!;
+  }, [solarData, projectSlug]);
 
   const regenerateWorldMutation = useMutation({
     mutationFn: () => api.analysis.regenerateCodeWorld(projectSlug),
@@ -253,6 +265,7 @@ export const GraphView: React.FC<GraphViewProps> = ({ projectSlug }) => {
         {displayMode === 'world' ? (
           <CodeWorldCanvas
             world={codeWorld}
+            planetBiome={planetBiome}
             selectedNodeKey={selectedNodeKey}
             onSelectNode={selectNode}
             onOpenWikiPage={jumpToWikiPage}

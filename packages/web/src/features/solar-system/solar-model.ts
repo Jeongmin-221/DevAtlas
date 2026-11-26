@@ -18,13 +18,26 @@ export interface SatelliteNode {
   orbitTilt: number;
 }
 
+export type CelestialArchetype =
+  | 'terrestrial'
+  | 'ringed_giant'
+  | 'gas_giant'
+  | 'ice_giant'
+  | 'desert'
+  | 'silicate';
+
 export interface PlanetBiomePalette {
   name: string;
+  archetype: CelestialArchetype;
   ocean: string;
   land: string;
   mountain: string;
   forest: string;
   accent: string;
+  atmosphere: string;
+  hasClouds: boolean;
+  hasRing: boolean;
+  ringColor?: string;
 }
 
 export interface SolarPlanetRenderModel {
@@ -50,23 +63,91 @@ export const SERVICE_CATEGORY_META: Record<
   other: { label: '기타', shortLabel: '외부 위성', color: '#94a3b8' },
 };
 
-// Astroneer & The Universim에서 영감을 받은 구분력 높은 6종 로우폴리 행성 바이옴
+// 커스텀 로우폴리 조각 행성 6종 바이옴 (선명한 플랫 셰이딩 대륙·바다·고리·설산·크리스탈)
 export const PLANET_BIOMES: PlanetBiomePalette[] = [
-  { name: 'Sylva Meadow', ocean: '#3b82a6', land: '#7db87e', mountain: '#98a69a', forest: '#4d8a5e', accent: '#6ee7b7' },
-  { name: 'Calidor Terracotta', ocean: '#4a7d91', land: '#d99b6c', mountain: '#b87654', forest: '#7a9e68', accent: '#fdba74' },
-  { name: 'Glacio Alpine', ocean: '#4d7da8', land: '#c8dce8', mountain: '#8ea8bd', forest: '#5d8a87', accent: '#93c5fd' },
-  { name: 'Vesania Pastel', ocean: '#5c6ea8', land: '#9db89c', mountain: '#9c8db8', forest: '#5f8f79', accent: '#c4b5fd' },
-  { name: 'Novus Savanna', ocean: '#3c8c9c', land: '#c9bd7f', mountain: '#a89268', forest: '#6e9962', accent: '#fde047' },
-  { name: 'Desolo Coral', ocean: '#477694', land: '#d49a9a', mountain: '#9e7c85', forest: '#6f9c88', accent: '#fda4af' },
+  {
+    name: 'Emerald Oasis',
+    archetype: 'terrestrial',
+    ocean: '#2382b8',
+    land: '#55b868',
+    mountain: '#7c8b99',
+    forest: '#2d8a56',
+    accent: '#6ee7b7',
+    atmosphere: '#67c8ff',
+    hasClouds: true,
+    hasRing: false,
+  },
+  {
+    name: 'Aurelia Ringed',
+    archetype: 'ringed_giant',
+    ocean: '#d9964e',
+    land: '#f0c47a',
+    mountain: '#b86c3b',
+    forest: '#e3a85b',
+    accent: '#fde68a',
+    atmosphere: '#ffd08a',
+    hasClouds: false,
+    hasRing: true,
+    ringColor: '#ebd09e',
+  },
+  {
+    name: 'Coral Isles',
+    archetype: 'gas_giant',
+    ocean: '#1f7a9c',
+    land: '#e8966b',
+    mountain: '#b86252',
+    forest: '#5fb07a',
+    accent: '#fda4af',
+    atmosphere: '#ffae8a',
+    hasClouds: true,
+    hasRing: false,
+  },
+  {
+    name: 'Glacio Crystal',
+    archetype: 'ice_giant',
+    ocean: '#1e5fa8',
+    land: '#bfe6f7',
+    mountain: '#74b8e6',
+    forest: '#4fa3d9',
+    accent: '#7dd3fc',
+    atmosphere: '#70d6ff',
+    hasClouds: true,
+    hasRing: true,
+    ringColor: '#9be0ff',
+  },
+  {
+    name: 'Terracotta Mesa',
+    archetype: 'desert',
+    ocean: '#a64b2a',
+    land: '#df7a47',
+    mountain: '#7a3322',
+    forest: '#f0a663',
+    accent: '#fdba74',
+    atmosphere: '#ff9c66',
+    hasClouds: false,
+    hasRing: false,
+  },
+  {
+    name: 'Amethyst Spire',
+    archetype: 'silicate',
+    ocean: '#394680',
+    land: '#8c7ec7',
+    mountain: '#c3b8eb',
+    forest: '#63569e',
+    accent: '#c4b5fd',
+    atmosphere: '#b79cff',
+    hasClouds: true,
+    hasRing: false,
+  },
 ];
 
 /**
  * 로그 스케일 + 상하한 정규화로 행성 크기를 계산해
- * 초대형 프로젝트가 전체 태양계 화면을 지배하지 않도록 제어한다.
+ * 태양 대비 균형 잡힌 천체 비율을 유지한다.
  */
 export function computePlanetRadius(fileCount: number): number {
-  const raw = 1.85 + Math.log2(Math.max(0, fileCount) + 2) * 0.34;
-  return Math.round(Math.min(4.1, Math.max(1.85, raw)) * 100) / 100;
+  const raw = 1.05 + Math.log2(Math.max(0, fileCount) + 2) * 0.19;
+  return Math.round(Math.min(2.35, Math.max(1.05, raw)) * 100) / 100;
 }
 
 export function computeCivilizationTier(summary: SolarPlanetSummary): 0 | 1 | 2 | 3 {
@@ -101,14 +182,14 @@ export function buildPlanetSatellites(
         color: meta.color,
         isGroup: false,
         services: [svc],
-        orbitRadius: planetRadius + 2.1 + (idx % 2) * 0.85,
+        orbitRadius: planetRadius + 1.55,
         initialAngle: (idx / services.length) * Math.PI * 2,
-        orbitTilt: ((idx % 3) - 1) * 0.16,
+        orbitTilt: ((idx % 2) === 0 ? 1 : -1) * 0.05,
       };
     });
   }
 
-  // 기능별(category) 그룹화
+  // 기능별(category) 그룹화 (시각적 과밀 방지를 위해 3D 궤도 위성은 최대 4개로 통합)
   const byCategory = new Map<ExternalServiceCategory, ExternalService[]>();
   for (const svc of services) {
     const list = byCategory.get(svc.category) ?? [];
@@ -116,21 +197,39 @@ export function buildPlanetSatellites(
     byCategory.set(svc.category, list);
   }
 
-  const entries = Array.from(byCategory.entries());
-  return entries.map(([category, groupServices], idx) => {
+  const sortedEntries = Array.from(byCategory.entries()).sort((a, b) => b[1].length - a[1].length);
+  const consolidated: Array<{ category: ExternalServiceCategory; services: ExternalService[]; labelOverride?: string }> = [];
+
+  if (sortedEntries.length <= 4) {
+    for (const [category, groupServices] of sortedEntries) {
+      consolidated.push({ category, services: groupServices });
+    }
+  } else {
+    for (const [category, groupServices] of sortedEntries.slice(0, 3)) {
+      consolidated.push({ category, services: groupServices });
+    }
+    const overflow = sortedEntries.slice(3).flatMap(([, list]) => list);
+    consolidated.push({
+      category: 'other',
+      services: overflow,
+      labelOverride: `기타 서비스 (${overflow.length})`,
+    });
+  }
+
+  return consolidated.map(({ category, services: groupServices, labelOverride }, idx) => {
     const meta = SERVICE_CATEGORY_META[category] ?? SERVICE_CATEGORY_META.other;
-    const isGroup = groupServices.length > 1;
+    const isGroup = groupServices.length > 1 || Boolean(labelOverride);
     return {
-      id: `sat-group:${projectId}:${category}`,
+      id: `sat-group:${projectId}:${category}:${idx}`,
       projectId,
-      label: isGroup ? `${meta.shortLabel} (${groupServices.length})` : groupServices[0]!.name,
+      label: labelOverride ?? (isGroup ? `${meta.shortLabel} (${groupServices.length})` : groupServices[0]!.name),
       category,
       color: meta.color,
       isGroup,
       services: groupServices,
-      orbitRadius: planetRadius + 2.25 + (idx % 2) * 0.85,
-      initialAngle: (idx / entries.length) * Math.PI * 2,
-      orbitTilt: ((idx % 3) - 1) * 0.16,
+      orbitRadius: planetRadius + 1.62,
+      initialAngle: (idx / consolidated.length) * Math.PI * 2,
+      orbitTilt: ((idx % 2) === 0 ? 1 : -1) * 0.05,
     };
   });
 }
