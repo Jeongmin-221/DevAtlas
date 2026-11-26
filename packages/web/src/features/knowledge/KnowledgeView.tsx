@@ -12,6 +12,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import {KnowledgeExecutionSchema} from '@devatlas/shared';
+import {KnowledgeGraphView} from './KnowledgeGraphView';
 import {WorkSessionPanel} from './WorkSessionPanel';
 import type { DocumentCategory, KnowledgeItem, KnowledgeType } from '@devatlas/shared';
 import { api } from '../../api/client';
@@ -76,7 +77,7 @@ export const KnowledgeView: React.FC<KnowledgeViewProps> = ({ projectSlug }) => 
   const [formDocCategory,setFormDocCategory]=useState<DocumentCategory|null>(null);
   const executionInput=()=>executionText.trim()?KnowledgeExecutionSchema.parse(JSON.parse(executionText)):{};
 
-  const [viewMode, setViewMode] = useState<'list' | 'library3d'>('list');
+  const [viewMode, setViewMode] = useState<'list' | 'library3d' | 'graph'>('list');
   const [typeFilter, setTypeFilter] = useState<string>('');
   const [docCategoryFilter, setDocCategoryFilter] = useState<string>('');
   const [searchQuery, setSearchQuery] = useState('');
@@ -299,6 +300,8 @@ export const KnowledgeView: React.FC<KnowledgeViewProps> = ({ projectSlug }) => 
             >
               3D 지식 도서관
             </button>
+            <button type="button" className="rounded px-2.5 py-1" aria-pressed={viewMode==='graph'} onClick={()=>setViewMode('graph')}>관계 그래프</button>
+
           </div>
         </div>
         <button
@@ -322,7 +325,21 @@ export const KnowledgeView: React.FC<KnowledgeViewProps> = ({ projectSlug }) => 
 
       <WorkSessionPanel projectSlug={projectSlug} sessions={sessions} selected={sessionFilter} onSelect={selectSession}/>
 
-      {viewMode === 'library3d' ? (
+      {viewMode === 'graph' ? (
+        <KnowledgeGraphView key={projectSlug+'-'+(selectedKnowledgeId??sessionFilter??activeId)}
+          projectSlug={projectSlug}
+          root={selectedKnowledgeId ? {type:'knowledge',id:selectedKnowledgeId}
+            : sessionFilter && sessionFilter!=='none' ? {type:'work_session',id:sessionFilter}
+            : activeId ? {type:'knowledge',id:activeId}:null}
+          sessionNames={new Map(sessions.map(session=>[session.id,session.name]))}
+          onOpen={node=>{
+            if(node.type==='code_node')jumpToCodeNode(node.id,categoryLookup.get(node.id));
+            if(node.type==='wiki_page')jumpToWikiPage(node.id);
+            if(node.type==='work_session')selectSession(node.id);
+            if(node.type==='knowledge')selectKnowledge(node.id);
+            setViewMode('list');
+          }}/>
+      ) : viewMode === 'library3d' ? (
         <div className="min-h-0 flex-1 overflow-hidden">
           <KnowledgeLibrary3D
             items={items}

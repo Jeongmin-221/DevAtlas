@@ -16,6 +16,7 @@ import type {
   ExternalService,
   Job,
   KnowledgeItem,
+  KnowledgeGraph,
   PersistedCodeWorld,
   Project,
   SearchResult,
@@ -204,6 +205,9 @@ export const api = {
     delete:(p:string,id:string,revision:number)=>request<{deleted:boolean}>(`/api/v1/projects/${encodeURIComponent(p)}/sessions/${encodeURIComponent(id)}?expectedRevision=${revision}`,{method:'DELETE'}),
   },
   knowledge: {
+    graph:(p:string,type:EntityType,id:string,depth:number)=>request<{graph:KnowledgeGraph}>(
+      `/api/v1/projects/${encodeURIComponent(p)}/knowledge-graph?${new URLSearchParams({type,id,depth:String(depth)})}`,
+    ),
     list: (
       projectRef: string,
       params?: {

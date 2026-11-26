@@ -139,22 +139,23 @@ export class LinkService {
     projectId: string,
     entityType: EntityType,
     entityId: string,
+    limit = -1,
   ): { outgoing: EntityLink[]; incoming: EntityLink[]; all: EntityLink[] } {
     const outRows = this.database.db
       .prepare(
         `SELECT * FROM entity_links
          WHERE project_id = ? AND source_type = ? AND source_id = ?
-         ORDER BY created_at DESC`,
+         ORDER BY created_at DESC, id DESC LIMIT ?`,
       )
-      .all(projectId, entityType, entityId) as unknown as EntityLinkRow[];
+      .all(projectId, entityType, entityId, limit) as unknown as EntityLinkRow[];
 
     const inRows = this.database.db
       .prepare(
         `SELECT * FROM entity_links
          WHERE project_id = ? AND target_type = ? AND target_id = ?
-         ORDER BY created_at DESC`,
+         ORDER BY created_at DESC, id DESC LIMIT ?`,
       )
-      .all(projectId, entityType, entityId) as unknown as EntityLinkRow[];
+      .all(projectId, entityType, entityId, limit) as unknown as EntityLinkRow[];
 
     const outgoing = outRows.map((r) => this.mapRow(r));
     const incoming = inRows.map((r) => this.mapRow(r));
