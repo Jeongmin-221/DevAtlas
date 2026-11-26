@@ -279,4 +279,20 @@ export const MIGRATIONS: Migration[] = [
       ALTER TABLE wiki_blocks ADD COLUMN updated_by TEXT NOT NULL DEFAULT 'legacy';
     `,
   },
+  {
+    version: 6,
+    name: 'process_owned_work_and_analysis_lock',
+    sql: `
+      CREATE TABLE worker_owners (
+        owner_id TEXT PRIMARY KEY, host_id TEXT NOT NULL, pid INTEGER NOT NULL,
+        start_token TEXT NOT NULL, last_seen_at TEXT NOT NULL, closed_at TEXT
+      );
+      ALTER TABLE jobs ADD COLUMN owner_id TEXT;
+      ALTER TABLE analysis_snapshots ADD COLUMN owner_id TEXT;
+      CREATE TABLE analysis_locks (
+        project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+        owner_id TEXT NOT NULL, acquired_at TEXT NOT NULL
+      );
+    `,
+  },
 ];

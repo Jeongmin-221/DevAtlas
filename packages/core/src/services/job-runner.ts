@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events';
 import type { Job, JobStatus } from '@devatlas/shared';
 import type { DevAtlasDatabase } from '../storage/db.js';
 import { newId, nowIso } from '../utils/id.js';
+import { hostIdentity, processStartToken } from '../utils/worker-owner.js';
 
 interface JobRow {
   id: string;
@@ -36,9 +37,24 @@ export type JobHandler = (
 export class JobRunner {
   private readonly handlers = new Map<string, JobHandler>();
   private readonly emitter = new EventEmitter();
+  private readonly ownerId = newId('worker');
+  private readonly recoveryTimer: ReturnType<typeof setInterval>;
+  private closed = false;
 
   constructor(private readonly database: DevAtlasDatabase) {
     this.emitter.setMaxListeners(100);
+    this.database.workerId = this.ownerId;
+    this.database.db.prepare(`INSERT INTO worker_owners
+      (owner_id,host_id,pid,start_token,last_seen_at) VALUES (?,?,?,?,?)`)
+      .run(this.ownerId,hostIdentity(),process.pid,processStartToken(process.pid),nowIso());
+    this.recoveryTimer = setInterval(() => {
+      if (this.closed) return;
+      try {
+        this.database.db.prepare('UPDATE worker_owners SET last_seen_at=? WHERE owner_id=?').run(nowIso(),this.ownerId);
+        this.database.recoverInterruptedWork();
+      } catch { /* A contended writer will be checked on the next interval. */ }
+    }, 5000);
+    this.recoveryTimer.unref();
   }
 
   public registerHandler(type: string, handler: JobHandler): void {
@@ -67,8 +83,8 @@ export class JobRunner {
       .prepare(
         `INSERT INTO jobs (
           id, project_id, type, worker_type, status, progress,
-          requested_by, payload_json, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, 'queued', 0, ?, ?, ?, ?)`,
+          requested_by, payload_json, created_at, updated_at, owner_id
+        ) VALUES (?, ?, ?, ?, 'queued', 0, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -79,6 +95,7 @@ export class JobRunner {
         JSON.stringify(params.payload ?? {}),
         now,
         now,
+        this.ownerId,
       );
 
     const job = this.getById(id)!;
@@ -102,8 +119,8 @@ export class JobRunner {
       .prepare(
         `INSERT INTO jobs (
           id, project_id, type, worker_type, status, progress,
-          requested_by, payload_json, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, 'queued', 0, ?, ?, ?, ?)`,
+          requested_by, payload_json, created_at, updated_at, owner_id
+        ) VALUES (?, ?, ?, ?, 'queued', 0, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -114,6 +131,7 @@ export class JobRunner {
         JSON.stringify(params.payload ?? {}),
         now,
         now,
+        this.ownerId,
       );
 
     await this.execute(id);
@@ -135,6 +153,7 @@ export class JobRunner {
   }
 
   private async execute(jobId: string): Promise<void> {
+    if (this.closed) return;
     const job = this.getById(jobId);
     if (!job) return;
 
@@ -171,6 +190,7 @@ export class JobRunner {
     },
     message?: string,
   ): void {
+    if (this.closed) return;
     const current = this.getById(jobId);
     if (!current) return;
 
@@ -200,6 +220,15 @@ export class JobRunner {
     if (updated) {
       this.emitter.emit(`job:${jobId}`, { job: updated, message } satisfies JobEvent);
     }
+  }
+
+  public close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    clearInterval(this.recoveryTimer);
+    this.database.db.prepare('UPDATE worker_owners SET closed_at=? WHERE owner_id=?').run(nowIso(),this.ownerId);
+    this.database.recoverInterruptedWork();
+    this.emitter.removeAllListeners();
   }
 
   private mapRow(row: JobRow): Job {

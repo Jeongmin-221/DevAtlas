@@ -116,10 +116,10 @@ export class CodeGraphService {
       .prepare(
         `INSERT INTO analysis_snapshots (
           id, project_id, status, git_commit, git_branch,
-          file_count, node_count, edge_count, stats_json, started_at
-        ) VALUES (?, ?, 'running', ?, ?, 0, 0, 0, '{}', ?)`,
+          file_count, node_count, edge_count, stats_json, started_at, owner_id
+        ) VALUES (?, ?, 'running', ?, ?, 0, 0, 0, '{}', ?, ?)`,
       )
-      .run(id, projectId, gitMeta?.commit ?? null, gitMeta?.branch ?? null, startedAt);
+      .run(id, projectId, gitMeta?.commit ?? null, gitMeta?.branch ?? null, startedAt, this.database.workerId);
 
     return this.getSnapshotById(id)!;
   }

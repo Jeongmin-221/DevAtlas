@@ -56,7 +56,7 @@ export function createCoreContext(
   const knowledge = new KnowledgeService(database, artifacts, links, search);
   const wiki = new WikiService(database, projects, codeGraph, links, search);
   const jobs = new JobRunner(database);
-  const analysis = new AnalysisService(projects, codeGraph, codeWorld, solarSystem, knowledge, wiki, jobs);
+  const analysis = new AnalysisService(projects, codeGraph, codeWorld, solarSystem, knowledge, wiki, jobs, database);
 
   let bootstrapTokenGenerated: string | null = null;
   if (config.bootstrapToken) {
@@ -83,6 +83,6 @@ export function createCoreContext(
     jobs,
     analysis,
     bootstrapTokenGenerated,
-    close: () => database.checkpointAndClose(),
+    close: () => { jobs.close(); database.checkpointAndClose(); },
   };
 }

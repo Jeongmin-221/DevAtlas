@@ -1,3 +1,4 @@
+import type { DevAtlasDatabase } from '../storage/db.js';
 import { analyzeCodebase } from '@devatlas/analyzer';
 import type { AnalysisSnapshot, Job, WorldGrowthEvent } from '@devatlas/shared';
 import type { CodeGraphService } from './code-graph-service.js';
@@ -26,6 +27,7 @@ export class AnalysisService {
     private readonly knowledge: KnowledgeService,
     private readonly wiki: WikiService,
     private readonly jobs: JobRunner,
+    private readonly database: DevAtlasDatabase,
   ) {
     this.jobs.registerHandler(AnalysisService.JOB_TYPE, async (job, reportProgress) => {
       const res = await this.executeAnalysis(job.projectId, reportProgress);
@@ -69,7 +71,7 @@ export class AnalysisService {
     });
 
     if (job.status === 'failed') {
-      throw new Error(job.errorMessage ?? 'Codebase analysis failed');
+      throw Object.assign(new Error(job.errorMessage ?? 'Codebase analysis failed'), { statusCode: job.errorMessage?.startsWith('Analysis already running') ? 409 : 500 });
     }
 
     const snapshotId = String(job.result?.snapshotId ?? '');
@@ -104,43 +106,52 @@ export class AnalysisService {
       throw new Error(`Project not found: ${projectId}`);
     }
 
-    const gitMeta = this.projects.detectGitMetadata(project.rootPath);
-    const runningSnapshot = this.codeGraph.createRunningSnapshot(project.id, {
-      commit: gitMeta.commit,
-      branch: gitMeta.branch,
-    });
-
+    this.database.recoverInterruptedWork();
+    const acquired = this.database.db.prepare(`INSERT OR IGNORE INTO analysis_locks
+      (project_id,owner_id,acquired_at) VALUES (?,?,?)`).run(project.id,this.database.workerId,new Date().toISOString());
+    if (!acquired.changes) throw new Error('Analysis already running for this project');
+    let runningSnapshot: AnalysisSnapshot | undefined;
     try {
+      const gitMeta = this.projects.detectGitMetadata(project.rootPath);
+      runningSnapshot = this.codeGraph.createRunningSnapshot(project.id, {
+        commit: gitMeta.commit,
+        branch: gitMeta.branch,
+      });
+      const snapshotId = runningSnapshot.id;
       const result = await analyzeCodebase(project.rootPath, {
         onProgress: (pct, msg) => reportProgress(Math.min(85, pct), msg),
       });
 
-      reportProgress(88, '분석 스냅샷 저장 중...');
-      const completed = this.codeGraph.completeSnapshot(project.id, runningSnapshot.id, {
-        fileCount: result.fileCount,
-        nodes: result.nodes,
-        edges: result.edges,
-        stats: result.stats,
+      return this.database.transaction(() => {
+        reportProgress(88, '분석 스냅샷 저장 중...');
+        const completed = this.codeGraph.completeSnapshot(project.id, snapshotId, {
+          fileCount: result.fileCount,
+          nodes: result.nodes,
+          edges: result.edges,
+          stats: result.stats,
+        });
+
+        reportProgress(92, `개발 문서 자동 수집·동기화 중 (${result.documents.length}건)...`);
+        const docSync = this.knowledge.syncCollectedDocuments(project.id, result.documents);
+
+        reportProgress(94, 'Code World 영속 도시 상태 증분 성장 반영 중...');
+        const { growth: worldGrowth } = this.codeWorld.syncFromSnapshot(project.id, completed.id);
+
+        reportProgress(96, '태양계 행성 및 외부 서비스 위성 동기화 중...');
+        this.solarSystem.ensurePlanetPlacement(project.id);
+        this.solarSystem.syncDetectedServices(project.id, result.detectedServices);
+
+        reportProgress(98, 'LLM 위키 Fact 블록 동기화 및 변경 감지 중...');
+        const wikiSync = this.wiki.syncFactsFromSnapshot(project.id, completed.id);
+
+        return { snapshot: completed, wikiSync, docSync, worldGrowth };
       });
-
-      reportProgress(92, `개발 문서 자동 수집·동기화 중 (${result.documents.length}건)...`);
-      const docSync = this.knowledge.syncCollectedDocuments(project.id, result.documents);
-
-      reportProgress(94, 'Code World 영속 도시 상태 증분 성장 반영 중...');
-      const { growth: worldGrowth } = this.codeWorld.syncFromSnapshot(project.id, completed.id);
-
-      reportProgress(96, '태양계 행성 및 외부 서비스 위성 동기화 중...');
-      this.solarSystem.ensurePlanetPlacement(project.id);
-      this.solarSystem.syncDetectedServices(project.id, result.detectedServices);
-
-      reportProgress(98, 'LLM 위키 Fact 블록 동기화 및 변경 감지 중...');
-      const wikiSync = this.wiki.syncFactsFromSnapshot(project.id, completed.id);
-
-      return { snapshot: completed, wikiSync, docSync, worldGrowth };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      this.codeGraph.failSnapshot(runningSnapshot.id, msg);
+      if (runningSnapshot) this.codeGraph.failSnapshot(runningSnapshot.id, msg);
       throw err;
+    } finally {
+      this.database.db.prepare('DELETE FROM analysis_locks WHERE project_id=? AND owner_id=?').run(project.id,this.database.workerId);
     }
   }
 }

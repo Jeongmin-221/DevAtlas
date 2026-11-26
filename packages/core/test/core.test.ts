@@ -297,7 +297,7 @@ describe('@devatlas/core unified services', () => {
           `INSERT INTO jobs (id, project_id, type, worker_type, status, progress, requested_by, payload_json, created_at, updated_at)
            VALUES ('job_stuck', ?, 'analyze_codebase', 'analyzer', 'running', 40, 'test', '{}', ?, ?)`,
         )
-        .run(project.id, new Date().toISOString(), new Date().toISOString());
+        .run(project.id, new Date(Date.now() - 10 * 60_000).toISOString(), new Date(Date.now() - 10 * 60_000).toISOString());
       const recovered = ctx.database.recoverInterruptedWork();
       expect(recovered.jobsRecovered).toBe(1);
       expect(ctx.jobs.getById('job_stuck')?.status).toBe('interrupted');
