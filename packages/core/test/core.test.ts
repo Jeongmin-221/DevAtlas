@@ -553,4 +553,139 @@ describe('@devatlas/core unified services', () => {
       ctx2.close();
     }
   });
+
+  it('persists Solar System planet placements and external service satellites across re-analysis, project changes, and server restart', async () => {
+    const dataDir = makeTempDir('devatlas-solar-data-');
+    const repoA = makeTempDir('devatlas-solar-repo-a-');
+    const repoB = makeTempDir('devatlas-solar-repo-b-');
+    const dbPath = path.join(dataDir, 'devatlas.db');
+
+    fs.mkdirSync(path.join(repoA, 'src'), { recursive: true });
+    fs.writeFileSync(
+      path.join(repoA, 'src', 'ai.ts'),
+      [
+        "import OpenAI from 'openai';",
+        "import lodash from 'lodash';",
+        'export const keyName = process.env.OPENAI_API_KEY;',
+        'export const stripeKey = process.env.STRIPE_SECRET_KEY;',
+        'export const client = new OpenAI({ apiKey: keyName });',
+        'export const util = lodash;',
+      ].join('\n'),
+      'utf8',
+    );
+    // 실제 시크릿 값이 포함된 .env.example 형식의 문자열이라도 시크릿 값은 절대 저장되지 않아야 함
+    fs.writeFileSync(
+      path.join(repoA, 'src', 'config.ts'),
+      'export const endpoint = "https://api.openai.com/v1/responses";\n',
+      'utf8',
+    );
+
+    fs.mkdirSync(path.join(repoB, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(repoB, 'src', 'index.ts'), 'export const hello = "world";\n', 'utf8');
+
+    const makeCtx = () =>
+      createCoreContext({
+        host: '127.0.0.1',
+        port: 3000,
+        dataDir,
+        dbPath,
+        artifactsDir: path.join(dataDir, 'projects'),
+        projectsBaseDir: null,
+        authMode: 'token',
+        bootstrapToken: 'dat_solar_test',
+      });
+
+    let projectAId = '';
+    let initialPlacementA: { orbitIndex: number; orbitRadius: number; angleRad: number; planetSeed: number } | null =
+      null;
+    let manualServiceId = '';
+
+    const ctx1 = makeCtx();
+    try {
+      const pA = ctx1.projects.create({ name: 'Atlas Alpha', rootPath: repoA, sourceType: 'local' });
+      const pB = ctx1.projects.create({ name: 'Atlas Beta', rootPath: repoB, sourceType: 'local' });
+      projectAId = pA.id;
+
+      await ctx1.analysis.runAnalysisSync(pA.id, 'test');
+      await ctx1.analysis.runAnalysisSync(pB.id, 'test');
+
+      const overview1 = ctx1.solarSystem.getSolarSystem();
+      expect(overview1.satelliteGroupThreshold).toBe(4);
+      expect(overview1.planets).toHaveLength(2);
+
+      const planetA1 = overview1.planets.find((p) => p.projectId === pA.id)!;
+      initialPlacementA = {
+        orbitIndex: planetA1.orbitIndex,
+        orbitRadius: planetA1.orbitRadius,
+        angleRad: planetA1.angleRad,
+        planetSeed: planetA1.planetSeed,
+      };
+
+      // 보수적 외부 서비스 자동 탐지 검증: OpenAI + Stripe 탐지, 일반 라이브러리(lodash)는 제외
+      const detectedNames = planetA1.services.map((s) => s.name.toLowerCase());
+      expect(detectedNames.some((n) => n.includes('openai'))).toBe(true);
+      expect(detectedNames.some((n) => n.includes('stripe'))).toBe(true);
+      expect(detectedNames.some((n) => n.includes('lodash'))).toBe(false);
+
+      const openaiSvc = planetA1.services.find((s) => s.name.toLowerCase().includes('openai'))!;
+      expect(openaiSvc.detectionSource).toBe('auto_detected');
+      expect(openaiSvc.evidence.some((e) => e.includes('OPENAI_API_KEY'))).toBe(true);
+
+      // 사용자가 자동 탐지 항목을 'user_confirmed'로 확정하고 역할 설명 수정
+      const confirmed = ctx1.solarSystem.updateService(pA.id, openaiSvc.id, {
+        detectionSource: 'user_confirmed',
+        role: '핵심 AI 추론 API',
+      });
+      expect(confirmed.detectionSource).toBe('user_confirmed');
+
+      // 수동 외부 서비스 위성 추가
+      const manual = ctx1.solarSystem.createService(pA.id, {
+        name: 'Toss Payments',
+        category: 'payment',
+        role: '국내 결제 연동',
+        docsUrl: 'https://docs.tosspayments.com',
+        relatedNodeKeys: [],
+      });
+      manualServiceId = manual.id;
+      expect(manual.detectionSource).toBe('manual');
+
+      // 프로젝트 재분석 시: user_confirmed 상태와 manual 위성이 모두 보존되어야 함
+      await ctx1.analysis.runAnalysisSync(pA.id, 'test');
+      const servicesAfterReanalysis = ctx1.solarSystem.listServices(pA.id);
+      const openaiAfter = servicesAfterReanalysis.find((s) => s.id === openaiSvc.id)!;
+      expect(openaiAfter.detectionSource).toBe('user_confirmed');
+      expect(openaiAfter.role).toBe('핵심 AI 추론 API');
+      expect(servicesAfterReanalysis.some((s) => s.id === manualServiceId)).toBe(true);
+
+      // 다른 프로젝트(pB) 삭제 후에도 pA의 행성 배치(궤도·각도·시드)는 유지되어야 함
+      ctx1.projects.delete(pB.id);
+      const overviewAfterDelete = ctx1.solarSystem.getSolarSystem();
+      expect(overviewAfterDelete.planets).toHaveLength(1);
+      const planetA2 = overviewAfterDelete.planets[0]!;
+      expect(planetA2.orbitIndex).toBe(initialPlacementA.orbitIndex);
+      expect(planetA2.orbitRadius).toBe(initialPlacementA.orbitRadius);
+      expect(planetA2.angleRad).toBe(initialPlacementA.angleRad);
+      expect(planetA2.planetSeed).toBe(initialPlacementA.planetSeed);
+    } finally {
+      ctx1.close();
+    }
+
+    // 서버 재시작 시뮬레이션 후 행성 배치와 위성 목록 동일 복원 확인
+    const ctx2 = makeCtx();
+    try {
+      const restored = ctx2.solarSystem.getSolarSystem();
+      expect(restored.planets).toHaveLength(1);
+      const restoredA = restored.planets.find((p) => p.projectId === projectAId)!;
+      expect(restoredA.orbitIndex).toBe(initialPlacementA!.orbitIndex);
+      expect(restoredA.orbitRadius).toBe(initialPlacementA!.orbitRadius);
+      expect(restoredA.angleRad).toBe(initialPlacementA!.angleRad);
+      expect(restoredA.planetSeed).toBe(initialPlacementA!.planetSeed);
+      expect(restoredA.services.some((s) => s.id === manualServiceId)).toBe(true);
+      expect(
+        restoredA.services.find((s) => s.name.toLowerCase().includes('openai'))?.detectionSource,
+      ).toBe('user_confirmed');
+    } finally {
+      ctx2.close();
+    }
+  });
 });

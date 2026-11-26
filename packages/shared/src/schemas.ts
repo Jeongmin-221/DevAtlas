@@ -528,3 +528,83 @@ export const PersistedCodeWorldSchema = z.object({
   updatedAt: z.string(),
 });
 export type PersistedCodeWorld = z.infer<typeof PersistedCodeWorldSchema>;
+
+// --- Solar System & External Service Satellites ---
+export const ExternalServiceCategorySchema = z.enum([
+  'ai',
+  'data',
+  'auth',
+  'payment',
+  'ads',
+  'infra',
+  'other',
+]);
+export type ExternalServiceCategory = z.infer<typeof ExternalServiceCategorySchema>;
+
+export const ExternalServiceSourceSchema = z.enum([
+  'manual',
+  'auto_detected',
+  'user_confirmed',
+]);
+export type ExternalServiceSource = z.infer<typeof ExternalServiceSourceSchema>;
+
+export const ExternalServiceSchema = z.object({
+  id: z.string(),
+  projectId: z.string(),
+  name: z.string(),
+  category: ExternalServiceCategorySchema,
+  role: z.string(),
+  docsUrl: z.string().nullable(),
+  detectionSource: ExternalServiceSourceSchema,
+  evidence: z.array(z.string()),
+  relatedNodeKeys: z.array(z.string()),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type ExternalService = z.infer<typeof ExternalServiceSchema>;
+
+export const CreateExternalServiceInputSchema = z.object({
+  name: z.string().min(1).max(120),
+  category: ExternalServiceCategorySchema.optional().default('other'),
+  role: z.string().max(400).optional().default(''),
+  docsUrl: z.string().url().nullable().optional(),
+  relatedNodeKeys: z.array(z.string().min(1)).optional().default([]),
+});
+export type CreateExternalServiceInput = z.infer<typeof CreateExternalServiceInputSchema>;
+
+export const UpdateExternalServiceInputSchema = z.object({
+  name: z.string().min(1).max(120).optional(),
+  category: ExternalServiceCategorySchema.optional(),
+  role: z.string().max(400).optional(),
+  docsUrl: z.string().url().nullable().optional(),
+  detectionSource: ExternalServiceSourceSchema.optional(),
+  relatedNodeKeys: z.array(z.string().min(1)).optional(),
+});
+export type UpdateExternalServiceInput = z.infer<typeof UpdateExternalServiceInputSchema>;
+
+export const SolarPlanetPlacementSchema = z.object({
+  projectId: z.string(),
+  planetSeed: z.number().int(),
+  orbitIndex: z.number().int().min(1),
+  orbitRadius: z.number().positive(),
+  angleRad: z.number(),
+  biomeIndex: z.number().int().min(0),
+});
+export type SolarPlanetPlacement = z.infer<typeof SolarPlanetPlacementSchema>;
+
+export const SolarPlanetSummarySchema = SolarPlanetPlacementSchema.extend({
+  project: ProjectSchema,
+  fileCount: z.number().int().nonnegative(),
+  countryCount: z.number().int().nonnegative(),
+  cityCount: z.number().int().nonnegative(),
+  symbolCount: z.number().int().nonnegative(),
+  lastAnalyzedAt: z.string().nullable(),
+  services: z.array(ExternalServiceSchema),
+});
+export type SolarPlanetSummary = z.infer<typeof SolarPlanetSummarySchema>;
+
+export const SolarSystemOverviewSchema = z.object({
+  satelliteGroupThreshold: z.number().int().min(1),
+  planets: z.array(SolarPlanetSummarySchema),
+});
+export type SolarSystemOverview = z.infer<typeof SolarSystemOverviewSchema>;

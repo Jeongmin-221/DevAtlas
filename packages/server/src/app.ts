@@ -12,6 +12,7 @@ import { registerKnowledgeRoutes } from './routes/knowledge.js';
 import { registerLinkAndSearchRoutes } from './routes/links-search.js';
 import { registerMcpHttpRoutes } from './routes/mcp-http.js';
 import { registerProjectRoutes } from './routes/projects.js';
+import { registerSolarSystemRoutes } from './routes/solar-system.js';
 import { registerWikiRoutes } from './routes/wiki.js';
 
 export interface CreateServerOptions {
@@ -51,6 +52,7 @@ export async function createServerApp(
 
   registerAuthRoutes(app, core);
   registerProjectRoutes(app, core);
+  registerSolarSystemRoutes(app, core);
   registerAnalysisRoutes(app, core);
   registerKnowledgeRoutes(app, core);
   registerWikiRoutes(app, core);

@@ -1,4 +1,11 @@
-import type { CodeEdgeKind, CodeNodeKind, DocumentCategory, EdgeResolution, FileClass } from '@devatlas/shared';
+import type {
+  CodeEdgeKind,
+  CodeNodeKind,
+  DocumentCategory,
+  EdgeResolution,
+  ExternalServiceCategory,
+  FileClass,
+} from '@devatlas/shared';
 
 export interface ScannedFile {
   relativePath: string; // 항상 POSIX 경로 (예: packages/core/src/db.ts)
@@ -76,11 +83,21 @@ export interface AnalyzeOptions {
   onProgress?: (progress: number, message: string) => void;
 }
 
+export interface DetectedExternalService {
+  name: string;
+  category: ExternalServiceCategory;
+  role: string;
+  docsUrl: string | null;
+  evidence: string[];
+  relatedNodeKeys: string[];
+}
+
 export interface AnalyzerResult {
   fileCount: number;
   nodes: AnalyzedNode[];
   edges: AnalyzedEdge[];
   documents: CollectedDocument[];
+  detectedServices: DetectedExternalService[];
   stats: {
     languages: Record<string, number>;
     categories: number;

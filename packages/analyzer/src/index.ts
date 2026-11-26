@@ -4,6 +4,7 @@ import { FallbackFileAnalyzer } from './languages/fallback-analyzer.js';
 import { PythonAnalyzer } from './languages/python-analyzer.js';
 import { TypeScriptAnalyzer } from './languages/typescript-analyzer.js';
 import { scanProjectWorkspace } from './scanner.js';
+import { detectExternalServices } from './service-detector.js';
 import type {
   AnalyzedEdge,
   AnalyzedNode,
@@ -17,6 +18,7 @@ import type {
 export * from './types.js';
 export * from './categorizer.js';
 export * from './classifier.js';
+export * from './service-detector.js';
 export * from './scanner.js';
 
 export function createDefaultAnalyzers(): LanguageAnalyzer[] {
@@ -214,12 +216,15 @@ export async function analyzeCodebase(
     },
   };
 
+  const detectedServices = detectExternalServices(allFiles);
+
   report(98, '정적 분석 완료');
   return {
     fileCount: allFiles.length,
     nodes,
     edges,
     documents: scanResult.documents,
+    detectedServices,
     stats,
   };
 }

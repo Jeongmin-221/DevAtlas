@@ -10,6 +10,7 @@ export * from './services/link-service.js';
 export * from './services/knowledge-service.js';
 export * from './services/code-graph-service.js';
 export * from './services/code-world-service.js';
+export * from './services/solar-system-service.js';
 export * from './services/wiki-service.js';
 export * from './services/job-runner.js';
 export * from './services/analysis-service.js';

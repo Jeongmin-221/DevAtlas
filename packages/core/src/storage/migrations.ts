@@ -238,4 +238,36 @@ export const MIGRATIONS: Migration[] = [
       );
     `,
   },
+  {
+    version: 4,
+    name: 'solar_system_and_external_services',
+    sql: `
+      CREATE TABLE IF NOT EXISTS solar_planets (
+        project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+        planet_seed INTEGER NOT NULL,
+        orbit_index INTEGER NOT NULL,
+        orbit_radius REAL NOT NULL,
+        angle_rad REAL NOT NULL,
+        biome_index INTEGER NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS external_services (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        category TEXT NOT NULL DEFAULT 'other',
+        role TEXT NOT NULL DEFAULT '',
+        docs_url TEXT,
+        detection_source TEXT NOT NULL DEFAULT 'manual',
+        evidence_json TEXT NOT NULL DEFAULT '[]',
+        related_node_keys_json TEXT NOT NULL DEFAULT '[]',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_external_services_project
+        ON external_services(project_id, category);
+    `,
+  },
 ];

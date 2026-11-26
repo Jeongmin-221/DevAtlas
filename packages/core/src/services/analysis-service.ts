@@ -5,6 +5,7 @@ import type { CodeWorldService } from './code-world-service.js';
 import type { JobRunner } from './job-runner.js';
 import type { DocumentSyncSummary, KnowledgeService } from './knowledge-service.js';
 import type { ProjectService } from './project-service.js';
+import type { SolarSystemService } from './solar-system-service.js';
 import type { WikiService } from './wiki-service.js';
 
 export interface RunAnalysisResult {
@@ -21,6 +22,7 @@ export class AnalysisService {
     private readonly projects: ProjectService,
     private readonly codeGraph: CodeGraphService,
     private readonly codeWorld: CodeWorldService,
+    private readonly solarSystem: SolarSystemService,
     private readonly knowledge: KnowledgeService,
     private readonly wiki: WikiService,
     private readonly jobs: JobRunner,
@@ -127,7 +129,11 @@ export class AnalysisService {
       reportProgress(94, 'Code World 영속 도시 상태 증분 성장 반영 중...');
       const { growth: worldGrowth } = this.codeWorld.syncFromSnapshot(project.id, completed.id);
 
-      reportProgress(97, 'LLM 위키 Fact 블록 동기화 및 변경 감지 중...');
+      reportProgress(96, '태양계 행성 및 외부 서비스 위성 동기화 중...');
+      this.solarSystem.ensurePlanetPlacement(project.id);
+      this.solarSystem.syncDetectedServices(project.id, result.detectedServices);
+
+      reportProgress(98, 'LLM 위키 Fact 블록 동기화 및 변경 감지 중...');
       const wikiSync = this.wiki.syncFactsFromSnapshot(project.id, completed.id);
 
       return { snapshot: completed, wikiSync, docSync, worldGrowth };
