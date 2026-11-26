@@ -26,6 +26,7 @@ import type {
   UpdateKnowledgeInput,
   UpsertWikiPageInput,
   WikiPage,
+  WikiEvidenceReview,
   WorldGrowthEvent,
 } from '@devatlas/shared';
 
@@ -262,10 +263,10 @@ export const api = {
   },
 
   wiki: {
-    list: (projectRef: string) =>
-      request<{ pages: WikiPage[] }>(`/api/v1/projects/${encodeURIComponent(projectRef)}/wiki`),
+    list: (projectRef: string, query = '') =>
+      request<{ pages: WikiPage[] }>(`/api/v1/projects/${encodeURIComponent(projectRef)}/wiki${query ? '?q='+encodeURIComponent(query) : ''}`),
     get: (projectRef: string, pageRef: string) =>
-      request<{ page: WikiPage; related: RelatedEntitiesSummary }>(
+      request<{ page: WikiPage; related: RelatedEntitiesSummary; evidence: WikiEvidenceReview }>(
         `/api/v1/projects/${encodeURIComponent(projectRef)}/wiki/${encodeURIComponent(pageRef)}`,
       ),
     upsert: (projectRef: string, input: UpsertWikiPageInput) =>

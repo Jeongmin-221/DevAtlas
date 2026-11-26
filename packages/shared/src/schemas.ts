@@ -339,7 +339,20 @@ export const WikiBlockSchema = z.object({
 });
 export type WikiBlock = z.infer<typeof WikiBlockSchema>;
 
+export const WikiEvidenceStateSchema = z.enum(['current', 'changed', 'removed', 'unverified']);
+export const WikiListFilterSchema = z.object({
+  category: WikiCategorySchema.optional(),
+  status: WikiStatusSchema.optional(),
+  q: z.string().trim().min(1).max(500).optional(),
+});
+export type WikiListFilter = z.infer<typeof WikiListFilterSchema>;
+export interface WikiEvidenceReview {
+  snapshotId: string | null;
+  byBlock: Record<string, Record<string, z.infer<typeof WikiEvidenceStateSchema>>>;
+}
+
 export const WikiPageSchema = z.object({
+  parentId: z.string().nullable().optional(),
   id: z.string(),
   projectId: z.string(),
   slug: z.string(),
@@ -355,6 +368,7 @@ export const WikiPageSchema = z.object({
 export type WikiPage = z.infer<typeof WikiPageSchema>;
 
 export const WikiBlockInputSchema = z.object({
+  confirmEvidence: z.boolean().optional(),
   id: z.string().optional(),
   blockType: WikiBlockTypeSchema,
   heading: z.string().min(1).max(200),
@@ -366,10 +380,12 @@ export const WikiBlockInputSchema = z.object({
 export type WikiBlockInput = z.infer<typeof WikiBlockInputSchema>;
 
 export const UpsertWikiPageInputSchema = z.object({
+  parentId: z.string().min(1).nullable().optional(),
+  expectedSnapshotId: z.string().min(1).optional(),
   slug: z.string().min(1).max(120).optional(),
   category: WikiCategorySchema,
   title: z.string().min(1).max(200),
-  status: WikiStatusSchema.optional().default('draft'),
+  status: WikiStatusSchema.optional(),
   blocks: z.array(WikiBlockInputSchema).default([]),
   expectedRevision: z.number().int().positive().optional(),
   operation: z.enum(['merge', 'delete_blocks', 'replace']).optional(),

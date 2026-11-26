@@ -1,3 +1,4 @@
+import type { UpsertWikiPageInput, WikiStatus, WikiBlock } from '@devatlas/shared';
 import React, { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -54,12 +55,46 @@ const PROVENANCE_BADGE: Record<WikiProvenance, { label: string; className: strin
   },
 };
 
+function flattenHierarchy(pages: WikiPage[]) {
+  const byParent = new Map<string | null, WikiPage[]>();
+  const ids = new Set(pages.map((page) => page.id));
+  for (const page of pages) {
+    const parent = page.parentId && ids.has(page.parentId) ? page.parentId : null;
+    const siblings = byParent.get(parent) ?? [];
+    siblings.push(page);
+    byParent.set(parent, siblings);
+  }
+  const result: { page: WikiPage; depth: number }[] = [];
+  const visited = new Set<string>();
+  function visit(page: WikiPage, depth: number) {
+    if (visited.has(page.id)) return;
+    visited.add(page.id);
+    result.push({ page, depth });
+    for (const child of byParent.get(page.id) ?? []) visit(child, depth + 1);
+  }
+  for (const page of byParent.get(null) ?? []) visit(page, 0);
+  for (const page of pages) visit(page, 0);
+  return result;
+}
+
+const EVIDENCE_LABELS = {
+  current: '현재 근거', changed: '코드 변경', removed: '코드 삭제', unverified: '확인 필요',
+};
+
 export const WikiView: React.FC<WikiViewProps> = ({ projectSlug }) => {
   const queryClient = useQueryClient();
   const selectedWikiRef = useWorkspaceStore((s) => s.selectedWikiRef);
   const selectWiki = useWorkspaceStore((s) => s.selectWiki);
   const jumpToCodeNode = useWorkspaceStore((s) => s.jumpToCodeNode);
   const jumpToKnowledge = useWorkspaceStore((s) => s.jumpToKnowledge);
+  const jumpToWikiPage = useWorkspaceStore((s) => s.jumpToWikiPage);
+  const jumpToWorkSession = useWorkspaceStore((s) => s.jumpToWorkSession);
+  const [query, setQuery] = useState('');
+  const [reviewOnly, setReviewOnly] = useState(false);
+  const [formParent, setFormParent] = useState('');
+  const [formStatus, setFormStatus] = useState<WikiStatus>('published');
+  const [confirmEvidence, setConfirmEvidence] = useState(false);
+  const [editingSnapshot, setEditingSnapshot] = useState<string>();
   const pendingNewWikiRef = useWorkspaceStore((s) => s.pendingNewWikiRef);
   const clearPendingRefs = useWorkspaceStore((s) => s.clearPendingRefs);
 
@@ -79,6 +114,11 @@ export const WikiView: React.FC<WikiViewProps> = ({ projectSlug }) => {
     queryFn: () => api.wiki.list(projectSlug),
   });
 
+  const search = useQuery({
+    queryKey: ['wiki', projectSlug, 'search', query.trim()],
+    queryFn: () => api.wiki.list(projectSlug, query.trim()),
+    enabled: Boolean(query.trim()),
+  });
   const { data: graphData } = useQuery({
     queryKey: ['graph', projectSlug],
     queryFn: () => api.analysis.getGraph(projectSlug),
@@ -93,6 +133,9 @@ export const WikiView: React.FC<WikiViewProps> = ({ projectSlug }) => {
   }, [graphData]);
 
   const pages = listData?.pages ?? [];
+  const visiblePages = (query.trim() ? search.data?.pages ?? [] : pages)
+    .filter((page) => !reviewOnly || page.status === 'needs_review');
+  const navigation = flattenHierarchy(visiblePages);
   const activeSlug =
     selectedWikiRef && pages.some((p) => p.slug === selectedWikiRef || p.id === selectedWikiRef)
       ? selectedWikiRef
@@ -110,6 +153,10 @@ export const WikiView: React.FC<WikiViewProps> = ({ projectSlug }) => {
       setEditingMode('new');
       setFormTitle(`${pendingNewWikiRef.replace(/^(file|symbol|category|dir):/, '')} 문서`);
       setFormSlug('');
+      setFormParent('');
+      setFormStatus('published');
+      setConfirmEvidence(false);
+      setEditingSnapshot(undefined);
       setFormCategory('module');
       setFormHeading('모듈 역할 및 설계 의도');
       setFormContent(`관련 코드: [[${pendingNewWikiRef}]]\n\n이 모듈의 핵심 책임과 동작 방식을 정리합니다.`);
@@ -128,21 +175,7 @@ export const WikiView: React.FC<WikiViewProps> = ({ projectSlug }) => {
   });
 
   const upsertMutation = useMutation({
-    mutationFn: (payload: {
-      slug?: string;
-      category: WikiCategory;
-      title: string;
-      blocks: WikiBlockInput[];
-      expectedRevision?: number;
-    }) =>
-      api.wiki.upsert(projectSlug, {
-        slug: payload.slug || undefined,
-        category: payload.category,
-        title: payload.title,
-        status: 'published',
-        blocks: payload.blocks,
-        expectedRevision: payload.expectedRevision,
-      }),
+    mutationFn: (payload: UpsertWikiPageInput) => api.wiki.upsert(projectSlug, payload),
     onSuccess: (res) => {
       void queryClient.invalidateQueries({ queryKey: ['wiki', projectSlug] });
       void queryClient.invalidateQueries({ queryKey: ['wiki-detail', projectSlug] });
@@ -159,12 +192,15 @@ export const WikiView: React.FC<WikiViewProps> = ({ projectSlug }) => {
     },
   });
 
-  const openEditPage = (page: WikiPage) => {
-    const editableBlock =
-      page.blocks.find((b) => b.provenance !== 'static_analysis') ?? page.blocks[0];
+  const openEditPage = (page: WikiPage, block?: WikiBlock | null) => {
+    const editableBlock = block === undefined ? page.blocks.find((b) => b.provenance !== 'static_analysis') : block;
     setEditingMode('edit');
     setEditingRevision(page.revision);
-    setEditingBlock(editableBlock?.provenance !== 'static_analysis' ? editableBlock ?? null : null);
+    setEditingSnapshot(pageDetail?.evidence.snapshotId ?? undefined);
+    setEditingBlock(editableBlock ?? null);
+    setFormParent(page.parentId ?? '');
+    setFormStatus(page.status);
+    setConfirmEvidence(false);
     setFormTitle(page.title);
     setFormSlug(page.slug);
     setFormCategory(page.category);
@@ -194,7 +230,8 @@ export const WikiView: React.FC<WikiViewProps> = ({ projectSlug }) => {
       heading: formHeading.trim() || '설명',
       contentMd: formContent,
       provenance: formProvenance,
-      confidence: formProvenance === 'ai_inferred' ? 'medium' : null,
+      confidence: formProvenance === 'ai_inferred' ? editingBlock?.confidence ?? 'medium' : null,
+      confirmEvidence: confirmEvidence || undefined,
       sourceKeys,
     };
 
@@ -202,7 +239,10 @@ export const WikiView: React.FC<WikiViewProps> = ({ projectSlug }) => {
       slug: formSlug.trim() || undefined,
       category: formCategory,
       title: formTitle.trim(),
-      blocks: [newBlock],
+      blocks: editingMode === 'edit' && !editingBlock && !formContent.trim() ? [] : [newBlock],
+      parentId: formParent || null,
+      status: formStatus,
+      expectedSnapshotId: confirmEvidence ? editingSnapshot : undefined,
       expectedRevision: editingMode === 'edit' ? editingRevision : undefined,
     });
   };
@@ -231,6 +271,10 @@ export const WikiView: React.FC<WikiViewProps> = ({ projectSlug }) => {
                 setEditingMode('new');
                 setFormTitle('');
                 setFormSlug('');
+      setFormParent('');
+      setFormStatus('published');
+      setConfirmEvidence(false);
+      setEditingSnapshot(undefined);
                 setFormCategory('feature');
                 setFormHeading('핵심 설명');
                 setFormContent('');
@@ -244,6 +288,13 @@ export const WikiView: React.FC<WikiViewProps> = ({ projectSlug }) => {
           </div>
         </div>
 
+        <div className="space-y-2 px-3 py-2 text-xs">
+          <input aria-label="위키 검색" placeholder="문서 제목과 본문 검색" type="search" maxLength={500}
+            value={query} onChange={(event) => setQuery(event.target.value)} className="w-full rounded border p-1" />
+          <label className="flex gap-2"><input type="checkbox" checked={reviewOnly}
+            onChange={(event) => setReviewOnly(event.target.checked)} /> 검토 필요만 보기</label>
+          {search.isError && <p role="alert">{search.error.message}</p>}
+        </div>
         <div className="max-h-48 overflow-y-auto p-2 md:max-h-none md:flex-1">
           {isLoading && <p className="p-2 text-xs text-[var(--text-muted)]">위키 목록 불러오는 중...</p>}
           {!isLoading && pages.length === 0 && (
@@ -252,12 +303,16 @@ export const WikiView: React.FC<WikiViewProps> = ({ projectSlug }) => {
             </p>
           )}
           <div className="space-y-1">
-            {pages.map((p) => {
+            {!isLoading && !search.isFetching && visiblePages.length === 0 && pages.length > 0 && (
+              <p className="p-2 text-xs">조건에 맞는 문서가 없습니다.</p>
+            )}
+            {navigation.map(({ page: p, depth }) => {
               const hasStale = p.blocks.some((b) => b.isStale);
               const isSelected = activeSlug === p.slug || activeSlug === p.id;
               return (
                 <button
                   key={p.id}
+                  style={{ paddingInlineStart: 10 + Math.min(depth, 6) * 12 }}
                   type="button"
                   onClick={() => {
                     setEditingMode('none');
@@ -305,6 +360,21 @@ export const WikiView: React.FC<WikiViewProps> = ({ projectSlug }) => {
               </button>
             </div>
 
+            <div className="flex flex-wrap gap-4 text-xs">
+              <label>상위 문서 <select value={formParent} onChange={(event) => setFormParent(event.target.value)}>
+                <option value="">최상위</option>
+                {pages.filter((page) => editingMode !== 'edit' || page.slug !== formSlug)
+                  .map((page) => <option key={page.id} value={page.id}>{page.title}</option>)}
+              </select></label>
+              <label>문서 상태 <select value={formStatus} onChange={(event) => setFormStatus(event.target.value as WikiStatus)}>
+                <option value="draft">초안</option><option value="published">게시</option>
+                <option value="needs_review">검토 필요</option>
+              </select></label>
+              {editingBlock?.id && editingSnapshot && <label>
+                <input type="checkbox" checked={confirmEvidence} onChange={(event) => setConfirmEvidence(event.target.checked)} />
+                현재 스냅샷의 코드 근거를 확인했습니다
+              </label>}
+            </div>
             <div className="grid gap-3 sm:grid-cols-2">
               <div>
                 <label className="mb-1 block text-xs text-[var(--text-secondary)]">문서 제목</label>
@@ -434,6 +504,17 @@ export const WikiView: React.FC<WikiViewProps> = ({ projectSlug }) => {
               </div>
             </div>
 
+            <nav aria-label="문서 목차" className="flex flex-wrap gap-3 text-xs">
+              {pages.find((page) => page.id === pageDetail.page.parentId) && (
+                <button type="button" onClick={() => jumpToWikiPage(pageDetail.page.parentId!)}>상위 문서 열기</button>
+              )}
+              {pages.filter((page) => page.parentId === pageDetail.page.id).map((page) => (
+                <button type="button" key={page.id} onClick={() => jumpToWikiPage(page.id)}>하위 문서: {page.title}</button>
+              ))}
+              {pageDetail.page.blocks.map((block) => (
+                <a key={block.id} href={`#wiki-${block.id}`} className="underline">{block.heading}</a>
+              ))}
+            </nav>
             {/* 블록 단위 렌더링 (정적 분석 Fact vs AI 추론 vs 개발자 검증 명확히 구분) */}
             <div className="space-y-4">
               {pageDetail.page.blocks.map((block) => {
@@ -441,6 +522,7 @@ export const WikiView: React.FC<WikiViewProps> = ({ projectSlug }) => {
                 return (
                   <section
                     key={block.id}
+                    id={`wiki-${block.id}`}
                     className={`rounded-xl border p-4 ${
                       block.provenance === 'static_analysis'
                         ? 'border-emerald-500/30 bg-emerald-950/15'
@@ -462,14 +544,21 @@ export const WikiView: React.FC<WikiViewProps> = ({ projectSlug }) => {
                             신뢰도: {block.confidence}
                           </span>
                         )}
+                        {block.provenance !== 'static_analysis' && (
+                          <button type="button" aria-label={`블록 수정: ${block.heading}`}
+                            onClick={() => openEditPage(pageDetail.page, block)} className="underline text-xs">블록 수정</button>
+                        )}
                         {block.isStale && (
                           <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/50 bg-amber-500/20 px-2 py-0.5 text-[11px] font-medium text-amber-200">
-                            <AlertTriangle className="h-3 w-3" /> 코드 변경됨 (Stale)
+                            <AlertTriangle className="h-3 w-3" /> 근거 재검토 필요
                           </span>
                         )}
                       </div>
                     </div>
 
+                    <p className="mb-2 text-xs text-[var(--text-muted)]">
+                      작성 {block.createdBy ?? 'legacy'} · 수정 {block.updatedBy ?? 'legacy'}
+                    </p>
                     <EntityMarkdown content={block.contentMd} categoryLookup={categoryLookup} />
 
                     {block.sourceKeys.length > 0 && (
@@ -479,10 +568,12 @@ export const WikiView: React.FC<WikiViewProps> = ({ projectSlug }) => {
                           <button
                             key={k}
                             type="button"
+                            disabled={pageDetail.evidence.byBlock[block.id]?.[k] === 'removed'}
                             onClick={() => jumpToCodeNode(k, categoryLookup.get(k))}
                             className="inline-flex items-center gap-1 rounded border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 font-mono text-[11px] text-sky-200 hover:bg-sky-500/20 cursor-pointer"
                           >
                             <Code2 className="h-3 w-3" /> {k}
+                            {EVIDENCE_LABELS[pageDetail.evidence.byBlock[block.id]?.[k] ?? 'unverified']}
                           </button>
                         ))}
                       </div>
@@ -492,6 +583,16 @@ export const WikiView: React.FC<WikiViewProps> = ({ projectSlug }) => {
               })}
             </div>
 
+            {(pageDetail.related.wikiPages.length > 0 || pageDetail.related.sessions.length > 0) && (
+              <nav aria-label="관련 문서와 작업 세션" className="flex flex-wrap gap-3 text-xs">
+                {pageDetail.related.wikiPages.map((page) => (
+                  <button type="button" key={page.id} className="underline" onClick={() => jumpToWikiPage(page.id)}>위키: {page.title}</button>
+                ))}
+                {pageDetail.related.sessions.map((session) => (
+                  <button type="button" key={session.id} className="underline" onClick={() => jumpToWorkSession(session.id)}>작업 세션: {session.name}</button>
+                ))}
+              </nav>
+            )}
             {/* 연결된 지식 항목 */}
             {pageDetail.related.knowledgeItems.length > 0 && (
               <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">

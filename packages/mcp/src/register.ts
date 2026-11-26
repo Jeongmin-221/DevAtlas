@@ -7,12 +7,11 @@ import {
   CreateWorkSessionInputSchema,
   UpdateWorkSessionInputSchema,
   WorkSessionStatusSchema,
+  WikiListFilterSchema,
+  UpsertWikiPageInputSchema,
   CodeEdgeKindSchema,
   EntityTypeSchema,
   LinkRelationSchema,
-  WikiBlockInputSchema,
-  WikiCategorySchema,
-  WikiStatusSchema,
   type TokenScope,
 } from '@devatlas/shared';
 import type { AuthPrincipal, CoreContext } from '@devatlas/core';
@@ -384,17 +383,19 @@ export function createDevAtlasMcpServer(core: CoreContext, options?: McpServerOp
     '프로젝트의 LLM 위키 문서 목록과 Stale(코드 변경 드리프트) 여부를 조회합니다.',
     {
       project: z.string().describe('프로젝트 ID 또는 slug'),
-      category: WikiCategorySchema.optional(),
+      ...WikiListFilterSchema.shape,
     },
-    async ({ project: projectRef, category }) => {
+    async ({ project: projectRef, ...filter }) => {
       assertScope('read');
       const project = resolveProjectOrThrow(projectRef);
-      const pages = core.wiki.listPages(project.id, category).map((p) => ({
+      const pages = core.wiki.listPages(project.id, filter).map((p) => ({
         id: p.id,
         slug: p.slug,
         category: p.category,
         title: p.title,
         status: p.status,
+        parentId: p.parentId,
+        revision: p.revision,
         blockCount: p.blocks.length,
         staleBlockCount: p.blocks.filter((b) => b.isStale).length,
         updatedAt: p.updatedAt,
@@ -416,7 +417,7 @@ export function createDevAtlasMcpServer(core: CoreContext, options?: McpServerOp
       const page = core.wiki.getPage(project.id, pageRef);
       if (!page) throw new Error(`Wiki page not found: ${pageRef}`);
       const related = core.links.getRelatedSummary(project.id, 'wiki_page', page.id);
-      return asText({ page, related });
+      return asText({ page, related, evidence: core.wiki.evidenceForPage(page) });
     },
   );
 
@@ -425,30 +426,14 @@ export function createDevAtlasMcpServer(core: CoreContext, options?: McpServerOp
     'AI가 LLM 위키 문서를 생성하거나 추론/기획문서 블록을 갱신합니다. 정적 분석 Fact 블록(static_analysis)은 자동 보호되며, 기획·설계 문서 기반 내용은 development_doc, AI 추론은 ai_inferred로 구분 저장됩니다.',
     {
       project: z.string().describe('프로젝트 ID 또는 slug'),
-      slug: z.string().optional(),
-      category: WikiCategorySchema,
-      title: z.string().min(1),
-      status: WikiStatusSchema.optional().default('draft'),
-      blocks: z.array(WikiBlockInputSchema).optional().default([]),
-      expectedRevision: z.number().int().positive().optional(),
-      operation: z.enum(['merge', 'delete_blocks', 'replace']).optional(),
-      deleteBlockIds: z.array(z.string()).optional(),
-      linkedRefs: z
-        .array(
-          z.object({
-            targetType: EntityTypeSchema,
-            targetId: z.string(),
-            relation: LinkRelationSchema.optional(),
-          }),
-        )
-        .optional(),
+      ...UpsertWikiPageInputSchema.shape,
     },
-    async ({ project: projectRef, slug, category, title, status, blocks, linkedRefs, expectedRevision, operation, deleteBlockIds }) => {
+    async ({ project: projectRef, ...input }) => {
       assertScope('write');
       const project = resolveProjectOrThrow(projectRef);
       const page = core.wiki.upsertPage(
         project.id,
-        { slug, category, title, status, blocks, linkedRefs, expectedRevision, operation, deleteBlockIds },
+        input,
         {
           actor,
           protectFactBlocks: true,

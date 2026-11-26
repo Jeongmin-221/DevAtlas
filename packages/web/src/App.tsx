@@ -231,7 +231,7 @@ export const App: React.FC = () => {
           ) : activeView === 'graph' ? (
             <GraphView projectSlug={selectedProjectSlug} />
           ) : activeView === 'wiki' ? (
-            <WikiView projectSlug={selectedProjectSlug} />
+            <WikiView key={selectedProjectSlug} projectSlug={selectedProjectSlug} />
           ) : (
             <KnowledgeView projectSlug={selectedProjectSlug} />
           )}

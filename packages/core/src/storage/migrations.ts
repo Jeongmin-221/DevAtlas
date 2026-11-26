@@ -330,4 +330,12 @@ export const MIGRATIONS: Migration[] = [
       BEGIN SELECT RAISE(ABORT,'Session must belong to the same project'); END;
     `,
   },
+  {
+    version: 9,
+    name: 'wiki_page_hierarchy',
+    sql: `
+      ALTER TABLE wiki_pages ADD COLUMN parent_id TEXT REFERENCES wiki_pages(id) ON DELETE SET NULL;
+      CREATE INDEX idx_wiki_parent ON wiki_pages(project_id, parent_id);
+    `,
+  },
 ];

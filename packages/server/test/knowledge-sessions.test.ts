@@ -79,7 +79,10 @@ describe('work sessions and preserved knowledge',()=>{
   db.prepare("INSERT INTO fts_search VALUES('p','knowledge','old','기존 세션 자료','preserved','session')").run();
   const tables=['wiki_pages','wiki_blocks','entity_links','entity_link_origins','fts_search'];const before=Object.fromEntries(tables.map(t=>[t,db.prepare('SELECT * FROM '+t).all()]));db.close();
   const core=createCoreContext({dataDir:dir,dbPath,artifactsDir,bootstrapToken:'upgrade-test-only'});try{
-   for(const table of tables)expect(core.database.db.prepare('SELECT * FROM '+table).all()).toEqual(before[table]);
+   for (const table of tables) {
+     const expected = table === 'wiki_pages' ? before[table].map((page) => ({ ...page, parent_id: null })) : before[table];
+     expect(core.database.db.prepare('SELECT * FROM ' + table).all()).toEqual(expected);
+   }
    expect(core.knowledge.getById('p','old')).toMatchObject({id:'old',type:'session',createdAt:now,sourceTool:'old-MCP',sessionId:null,revision:1,execution:{},artifacts:[artifact]});
    expect(core.knowledge.readArtifact('p','old',artifact.relativePath)?.data.toString()).toBe('old preserved');expect(core.sessions.list('p')).toEqual([]);
   }finally{core.close();}
