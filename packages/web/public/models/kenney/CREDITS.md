@@ -10,6 +10,8 @@
 | `suburban/` | City Kit (Suburban) | https://kenney.nl/assets/city-kit-suburban | CC0 |
 | `industrial/` | City Kit (Industrial) | https://kenney.nl/assets/city-kit-industrial | CC0 |
 | `nature/` | Nature Kit | https://kenney.nl/assets/nature-kit | CC0 |
+| `furniture/` | Furniture Kit 2.0 | https://kenney.nl/assets/furniture-kit | CC0 (`LICENSE.txt` 동봉) |
+| `building/` | Building Kit | https://kenney.nl/assets/building-kit | CC0 (`LICENSE.txt` 동봉) |
 
 CC0 원문: http://creativecommons.org/publicdomain/zero/1.0/
 
@@ -17,3 +19,11 @@ CC0 원문: http://creativecommons.org/publicdomain/zero/1.0/
 - 건물(코드 파일)·배경 주택·상가·소품: GLB를 `GlbInstancer`로 에셋 종류별 `InstancedMesh`로 변환해 렌더링.
 - 지형·숲·바위·철도·역·공항·도서관·교통수단은 직접 제작한 절차적 로우폴리 모델(외부 에셋 아님).
 - Nature Kit의 나무 GLB는 비율이 도시 스케일과 맞지 않아(가늘고 긴 침엽수) 현재 렌더링에 사용하지 않음.
+
+## 3D 지식 도서관 (v3.1, 2026-11-28)
+- `furniture/`: 책장(bookcaseClosedWide·bookcaseOpen·bookcaseOpenLow), 책 더미, 책상·의자, 테이블, 조명(스탠드·테이블·벽등), 화분, 계단, 러그, 라운지 소파, 노트북·모니터, 쿠션 벤치, 보관 상자 등 28종.
+  재질 이름(wood·metal·lamp·plant·carpet 등)을 기준으로 도서관 팔레트로 재채색하고, 반복 배치는 에셋·재질별 `InstancedMesh`로 묶는다.
+- `building/`: 창문 벽(아치형·사각) 2종 + 공용 팔레트 텍스처 `Textures/colormap.png`.
+  팔레트 텍스처는 로드 시 따뜻한 사암 톤으로 색 재매핑, 노드 `(%ignore)`(편집용 보조 큐브)는 렌더링하지 않는다.
+- 실제 지식 자료 1건 = 책 1권(직접 만든 인스턴스 책 모형). 분류별 구획의 실제 책장 선반 높이에 꽂힌다.
+- Nature Kit 나무(`tree_oak`·`tree_detailed`·`tree_pineRoundA`)를 도서관 정원에 사용(도서관 스케일에서는 비율 문제가 없음).

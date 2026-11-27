@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useQueries } from '@tanstack/react-query';
-import { Box, List, Plus, Search } from 'lucide-react';
+import { Box, ChevronDown, Layers, List, Plus, Search } from 'lucide-react';
 import type { KnowledgeItem, KnowledgeType } from '@devatlas/shared';
 import { api } from '../../api/client';
 import { relativeTime, useIsMobile } from '../../components/space/primitives';
@@ -33,6 +33,8 @@ export const LibrarySpace: React.FC = () => {
   const [floorFilter, setFloorFilter] = useState<number | null>(null);
   const [typeFilter, setTypeFilter] = useState<KnowledgeType | null>(null);
   const [statusFilter, setStatusFilter] = useState<string | null>(null);
+  const [projectMenuOpen, setProjectMenuOpen] = useState(false);
+  const [projectQuery, setProjectQuery] = useState('');
 
   const results = useQueries({
     queries: metas.list.map((m) => ({
@@ -103,30 +105,72 @@ export const LibrarySpace: React.FC = () => {
 
   const startNew = () => setCreating({ project: metas.bySlug.get(projectFilter ?? '') ?? null });
 
+  const projectRows = [
+    { slug: null as string | null, name: '모든 프로젝트', color: 'transparent', n: all.length },
+    ...metas.list
+      .map((m) => ({ slug: m.slug as string | null, name: m.name, color: m.color, n: counts.get(m.slug) ?? 0 }))
+      .sort((a, b) => b.n - a.n || a.name.localeCompare(b.name)),
+  ];
+  const currentProject = projectRows.find((r) => r.slug === projectFilter) ?? projectRows[0]!;
+  const pq = projectQuery.trim().toLowerCase();
+  const visibleProjectRows = projectRows.filter((r) => !pq || r.slug === null || r.name.toLowerCase().includes(pq));
+
+  // 프로젝트 필터: 프로젝트가 많아도 한 줄을 넘지 않는 드롭다운 + 검색
   const chips = (
     <div
-      className="absolute z-20 flex gap-1.5 overflow-x-auto"
-      style={
-        mobile
-          ? { left: 0, right: 0, top: 'calc(58px + env(safe-area-inset-top))', padding: '0 12px' }
-          : { left: 14, top: 56, maxWidth: mode === 'list' ? 'calc(100% - 28px)' : 'calc(100% - 420px)', scrollbarWidth: 'none' }
-      }
+      className="absolute z-30"
+      style={mobile ? { left: 12, top: 'calc(62px + env(safe-area-inset-top))' } : { left: 14, top: 56 }}
     >
-      {[{ slug: null as string | null, name: '모든 프로젝트', color: 'transparent', n: all.length }, ...metas.list.map((m) => ({ slug: m.slug, name: m.name, color: m.color, n: counts.get(m.slug) ?? 0 }))].map(
-        (c) => (
-          <button
-            key={c.slug ?? 'all'}
-            type="button"
-            className={`chip ${projectFilter === c.slug ? 'on' : ''}`}
-            style={{ background: projectFilter === c.slug ? undefined : 'var(--bg-1)', height: mobile ? 34 : 26, flex: 'none' }}
-            aria-pressed={projectFilter === c.slug}
-            onClick={() => setProjectFilter(c.slug)}
-          >
-            {c.slug && <span className="dot" style={{ background: c.color }} />}
-            {c.name}
-            <span className="opacity-60">{c.n}</span>
-          </button>
-        ),
+      <button
+        type="button"
+        className="lib-proj-btn"
+        aria-haspopup="listbox"
+        aria-expanded={projectMenuOpen}
+        onClick={() => setProjectMenuOpen((v) => !v)}
+        style={mobile ? { height: 40, fontSize: 14 } : undefined}
+      >
+        {currentProject.slug ? <span className="dot" style={{ background: currentProject.color }} /> : <Layers className="h-4 w-4 opacity-70" />}
+        <span className="max-w-[220px] truncate">{currentProject.name}</span>
+        <span className="dim tabular-nums">{currentProject.n}</span>
+        <ChevronDown className="h-4 w-4 opacity-60" />
+      </button>
+      {projectMenuOpen && (
+        <div className="panel anim-card absolute left-0 top-[calc(100%+6px)] flex flex-col overflow-hidden" style={{ width: mobile ? 'calc(100vw - 24px)' : 300, maxHeight: mobile ? '60vh' : 420, boxShadow: 'var(--shadow)' }}>
+          {projectRows.length > 8 && (
+            <label className="input" style={{ margin: 8, height: mobile ? 40 : 32 }}>
+              <Search className="h-4 w-4" />
+              <input
+                autoFocus={!mobile}
+                placeholder={`프로젝트 ${metas.list.length}개 중 찾기`}
+                aria-label="프로젝트 찾기"
+                value={projectQuery}
+                onChange={(e) => setProjectQuery(e.target.value)}
+                style={{ fontSize: mobile ? 15 : 13.5 }}
+              />
+            </label>
+          )}
+          <div role="listbox" aria-label="프로젝트 필터" className="min-h-0 flex-1 overflow-y-auto pb-1">
+            {visibleProjectRows.map((c) => (
+              <button
+                key={c.slug ?? 'all'}
+                type="button"
+                role="option"
+                aria-selected={projectFilter === c.slug}
+                className={`ni ${projectFilter === c.slug ? 'on' : ''}`}
+                style={{ height: mobile ? 44 : 34, width: '100%', paddingInline: 12, fontSize: 13.5 }}
+                onClick={() => {
+                  setProjectFilter(c.slug);
+                  setProjectMenuOpen(false);
+                  setProjectQuery('');
+                }}
+              >
+                {c.slug ? <span className="dot" style={{ background: c.color }} /> : <Layers className="h-3.5 w-3.5 opacity-70" />}
+                <span className="min-w-0 flex-1 truncate text-left">{c.name}</span>
+                <span className="dim tabular-nums text-[12.5px]">{c.n}</span>
+              </button>
+            ))}
+          </div>
+        </div>
       )}
     </div>
   );
@@ -136,23 +180,24 @@ export const LibrarySpace: React.FC = () => {
       className="float absolute left-1/2 z-20 flex -translate-x-1/2 items-center gap-1.5 p-1"
       style={{ bottom: mobile ? 'calc(24px + env(safe-area-inset-bottom))' : 16, borderRadius: mobile ? 23 : 12, width: mobile ? 'calc(100% - 24px)' : undefined }}
     >
-      <label className="input" style={{ width: mobile ? undefined : 380, flex: mobile ? 1 : undefined, height: mobile ? 44 : 34, border: 0, background: 'transparent' }}>
+      <label className="input" style={{ width: mobile ? undefined : 420, flex: mobile ? 1 : undefined, height: mobile ? 44 : 38, border: 0, background: 'transparent' }}>
         <Search className="h-4 w-4" />
         <input
-          placeholder={`도서관 검색 — 제목 · 태그 · 내용 (${filtered.length}건)`}
+          placeholder={mobile ? '지식 검색' : '지식 검색 — 제목 · 태그 · 내용'}
           aria-label="도서관 검색"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          style={{ fontSize: mobile ? 15 : 13 }}
+          style={{ fontSize: mobile ? 15 : 14 }}
         />
       </label>
+      {q && <span className="dim shrink-0 pr-1 text-[12.5px] tabular-nums">{filtered.length}건</span>}
       <span className="h-5 w-px bg-[var(--line)]" />
       <div className="seg" style={{ border: 0 }}>
-        <button type="button" className={mode === '3d' ? 'on' : ''} onClick={() => setMode('3d')} style={mobile ? { height: 34 } : undefined}>
-          <Box className="h-3.5 w-3.5" /> 3D
+        <button type="button" className={mode === '3d' ? 'on' : ''} aria-label="3D 도서관" onClick={() => setMode('3d')} style={mobile ? { height: 36, width: 40, justifyContent: 'center' } : undefined}>
+          <Box className="h-4 w-4" /> {!mobile && '3D'}
         </button>
-        <button type="button" className={mode === 'list' ? 'on' : ''} onClick={() => setMode('list')} style={mobile ? { height: 34 } : undefined}>
-          <List className="h-3.5 w-3.5" /> 목록
+        <button type="button" className={mode === 'list' ? 'on' : ''} aria-label="목록 보기" onClick={() => setMode('list')} style={mobile ? { height: 36, width: 40, justifyContent: 'center' } : undefined}>
+          <List className="h-4 w-4" /> {!mobile && '목록'}
         </button>
       </div>
     </div>
@@ -299,8 +344,11 @@ export const LibrarySpace: React.FC = () => {
       {searchDock}
 
       {!loading && all.length === 0 && mode === '3d' && (
-        <div className="panel pointer-events-none absolute left-1/2 top-[45%] z-10 -translate-x-1/2 px-4 py-3 text-center text-[12.5px]" style={{ boxShadow: 'var(--shadow)' }}>
-          아직 도서관에 지식이 없습니다. 정적 분석이 개발 문서를 자동 수집하거나, MCP · 새 지식으로 기록할 수 있습니다.
+        <div
+          className="lib-empty-note absolute left-1/2 z-10 -translate-x-1/2"
+          style={{ bottom: mobile ? 'calc(84px + env(safe-area-inset-bottom))' : 64 }}
+        >
+          아직 꽂힌 지식이 없습니다 · 분석이 개발 문서를 자동 수집하거나 새 지식으로 기록할 수 있어요
         </div>
       )}
 

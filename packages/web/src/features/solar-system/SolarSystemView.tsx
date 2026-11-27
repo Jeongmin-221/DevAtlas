@@ -12,6 +12,7 @@ import {
   Plus,
   RefreshCw,
   Satellite,
+  Search,
   SlidersHorizontal,
   Trash2,
   X,
@@ -45,13 +46,30 @@ interface SolarSystemViewProps {
 
 interface ProjectedSolarLabel {
   id: string;
+  projectId: string;
   text: string;
   x: number;
   y: number;
   kind: 'planet' | 'satellite';
   highlighted: boolean;
+  hovered: boolean;
   opacity: number;
 }
+
+/** 라벨 폭 추정 (한글·전각은 글꼴 크기의 약 1배, 라틴 문자는 약 0.6배) */
+function estimateLabelWidth(text: string, fontPx: number): number {
+  let w = 0;
+  for (const ch of text) {
+    const code = ch.codePointAt(0) ?? 0;
+    w += code > 0x1100 ? fontPx * 0.98 : /[A-Z]/.test(ch) ? fontPx * 0.66 : fontPx * 0.56;
+  }
+  return w + 22; // 좌우 패딩 + 여유
+}
+
+/** 행성 최소 화면 반경(px): 멀리 있어도 클릭·인지 가능한 크기를 보장 */
+const MIN_PLANET_PX_DESKTOP = 11;
+const MIN_PLANET_PX_MOBILE = 8.5;
+const MAX_PLANET_DISPLAY_BOOST = 3.4;
 
 export const SolarSystemView: React.FC<SolarSystemViewProps> = ({
   isAdmin,
@@ -80,6 +98,9 @@ export const SolarSystemView: React.FC<SolarSystemViewProps> = ({
   const [selectedSatelliteId, setSelectedSatelliteId] = useState<string | null>(null);
   const [showAddService, setShowAddService] = useState<boolean>(false);
   const [labels, setLabels] = useState<ProjectedSolarLabel[]>([]);
+  const [showFinder, setShowFinder] = useState(false);
+  const [finderQuery, setFinderQuery] = useState('');
+  const [showHint, setShowHint] = useState(true);
 
   // 외부 서비스 추가 폼 상태
   const [svcName, setSvcName] = useState('');
@@ -187,7 +208,14 @@ export const SolarSystemView: React.FC<SolarSystemViewProps> = ({
       rotator: THREE.Object3D;
       cloud: THREE.Object3D | null;
       rotSpeed: number;
+      /** 행성 본체(대기·고리 포함) — 최소 화면 크기 보정 스케일 대상 */
+      body: THREE.Object3D;
+      radius: number;
+      displayScale: number;
+      orbitLine: THREE.Line;
+      trail: THREE.Line;
     }>;
+    halo: THREE.Mesh;
     satelliteOrbits: Array<{
       mesh: THREE.Object3D;
       ring: THREE.Object3D;
@@ -295,6 +323,15 @@ export const SolarSystemView: React.FC<SolarSystemViewProps> = ({
     const solarGroup = new THREE.Group();
     scene.add(solarGroup);
 
+    // 호버 행성 강조용 빌보드 헤일로 (하나를 재사용)
+    const halo = new THREE.Mesh(
+      new THREE.RingGeometry(1, 1.075, 72),
+      new THREE.MeshBasicMaterial({ color: '#cfe9ff', transparent: true, opacity: 0.85, depthWrite: false, side: THREE.DoubleSide }),
+    );
+    halo.visible = false;
+    halo.renderOrder = 5;
+    scene.add(halo);
+
     sceneRefs.current = {
       scene,
       camera,
@@ -304,6 +341,7 @@ export const SolarSystemView: React.FC<SolarSystemViewProps> = ({
       sunHandle: null,
       pickables: [],
       planetOrbits: [],
+      halo,
       satelliteOrbits: [],
       labelAnchors: [],
       hoveredPlanetId: null,
@@ -336,6 +374,7 @@ export const SolarSystemView: React.FC<SolarSystemViewProps> = ({
 
     const onPointerDown = (e: PointerEvent) => {
       downPos = { x: e.clientX, y: e.clientY };
+      setShowHint(false);
       const refs = sceneRefs.current;
       if (refs) {
         refs.camTargetGoal = null;
@@ -446,6 +485,7 @@ export const SolarSystemView: React.FC<SolarSystemViewProps> = ({
             const nextX = Math.cos(p.angle) * p.orbitRadius;
             const nextZ = Math.sin(p.angle) * p.orbitRadius;
             p.pivot.position.set(nextX, 0, nextZ);
+            p.trail.rotation.y = -p.angle;
 
             // 현재 근접 관찰 중인 행성이 공전할 때 카메라·타겟도 함께 유려하게 추적
             if (activeSelectedPlanetId === p.projectId) {
@@ -484,28 +524,67 @@ export const SolarSystemView: React.FC<SolarSystemViewProps> = ({
         }
       }
 
-      // 카메라 거리 기반 위성 LOD: 행성을 선택했을 때만 소궤도 링을 표시해 전체 태양계 가독성 극대화
       const selPlanet = stateRef.current.selectedPlanetId;
+      const hoverPlanet = refs.hoveredPlanetId;
+      const cw = container.clientWidth || 800;
+      const ch = container.clientHeight || 600;
+      const isSmallScreen = cw < 640;
+      // 픽셀/월드 단위 환산 초점거리
+      const focalPx = ch / 2 / Math.tan((camera.fov * Math.PI) / 360);
+      // 행성을 골라 근접 관찰 중이면 나머지 행성의 최소 크기 보정을 줄여 주인공을 가리지 않게
+      const minPx = (isSmallScreen ? MIN_PLANET_PX_MOBILE : MIN_PLANET_PX_DESKTOP) * (selPlanet ? 0.55 : 1);
+
+      // 행성 최소 화면 크기 보정 + 궤도선 강조/감쇠 + 호버 헤일로
+      let haloTarget: (typeof refs.planetOrbits)[number] | null = null;
+      for (const p of refs.planetOrbits) {
+        const dist = Math.max(0.001, camera.position.distanceTo(p.pivot.position));
+        const screenR = (p.radius * focalPx) / dist;
+        const goal = Math.min(MAX_PLANET_DISPLAY_BOOST, Math.max(1, minPx / Math.max(0.01, screenR)));
+        p.displayScale += (goal - p.displayScale) * 0.18;
+        p.body.scale.setScalar(p.displayScale);
+
+        const isSel = p.projectId === selPlanet;
+        const isHover = p.projectId === hoverPlanet;
+        const orbitGoal = isSel ? 0.5 : isHover ? 0.34 : selPlanet ? 0.045 : 0.085;
+        const orbitMat = p.orbitLine.material as THREE.LineBasicMaterial;
+        orbitMat.opacity += (orbitGoal - orbitMat.opacity) * 0.2;
+        const trailMat = p.trail.material as THREE.LineBasicMaterial;
+        const trailGoal = selPlanet && !isSel ? 0.35 : 1;
+        trailMat.opacity += (trailGoal - trailMat.opacity) * 0.2;
+        if (isHover && !isSel) haloTarget = p;
+      }
+      if (haloTarget) {
+        refs.halo.visible = true;
+        refs.halo.position.copy(haloTarget.pivot.position);
+        refs.halo.scale.setScalar(haloTarget.radius * haloTarget.displayScale * 1.55);
+        refs.halo.quaternion.copy(camera.quaternion);
+      } else {
+        refs.halo.visible = false;
+      }
+
+      // 카메라 거리 기반 위성 LOD: 선택 행성 또는 충분히 가까운 행성만 위성 표시
       for (const sat of refs.satelliteOrbits) {
         const distToCam = camera.position.distanceTo(sat.pivot.position);
+        const planet = refs.planetOrbits.find((p) => p.projectId === sat.projectId);
+        const boosted = (planet?.displayScale ?? 1) > 1.2;
         sat.ring.visible = sat.projectId === selPlanet;
-        sat.mesh.visible = sat.projectId === selPlanet || distToCam < 115;
+        sat.mesh.visible = sat.projectId === selPlanet || (distToCam < 115 && !boosted);
       }
 
       controls.update();
       renderer.render(scene, camera);
 
-      // 5프레임마다 거리 기반 간결 라벨 투영 (행성 이름 중심, 최소 HUD)
+      // 4프레임마다 라벨 투영: 우선순위(선택 > 호버 > 화면상 크기) 순으로 겹침 없이 배치
       frame += 1;
-      if (frame % 5 === 0) {
-        const cw = container.clientWidth || 800;
-        const ch = container.clientHeight || 600;
-        const isSmallScreen = cw < 640;
-        const nextLabels: ProjectedSolarLabel[] = [];
+      if (frame % 4 === 0) {
+        const fontPx = isSmallScreen ? 12.5 : 13;
+        const labelH = isSmallScreen ? 24 : 25;
+        const candidates: Array<ProjectedSolarLabel & { priority: number; w: number }> = [];
 
         for (const a of refs.labelAnchors) {
           const worldPos = a.getPos();
           const dist = camera.position.distanceTo(worldPos);
+          const isHover = a.kind === 'planet' && a.projectId === hoverPlanet;
 
           if (a.kind === 'satellite') {
             if (a.projectId !== selPlanet && !a.highlighted) continue;
@@ -516,26 +595,61 @@ export const SolarSystemView: React.FC<SolarSystemViewProps> = ({
           tmpProj.copy(worldPos).project(camera);
           if (tmpProj.z > 1) continue;
           const sx = (tmpProj.x * 0.5 + 0.5) * cw;
-          const sy = (-tmpProj.y * 0.5 + 0.5) * ch;
+          let sy = (-tmpProj.y * 0.5 + 0.5) * ch;
           if (sx < -40 || sx > cw + 40 || sy < -20 || sy > ch + 20) continue;
 
-          const opacity = a.highlighted
-            ? 1
-            : a.kind === 'planet'
-              ? Math.max(0.42, Math.min(0.95, 1.15 - dist / 240))
-              : 0.88;
-
-          nextLabels.push({
+          let priority = 0;
+          if (a.kind === 'planet') {
+            const p = refs.planetOrbits.find((o) => o.projectId === a.projectId);
+            const screenR = p ? (p.radius * p.displayScale * focalPx) / Math.max(0.001, dist) : 8;
+            sy += screenR + 5; // 행성 아래에 라벨
+            priority = (a.highlighted ? 1000 : 0) + (isHover ? 500 : 0) + screenR;
+          } else {
+            sy -= 8;
+            priority = a.highlighted ? 900 : 100;
+          }
+          const text = a.text;
+          const w = a.kind === 'planet' ? estimateLabelWidth(text, fontPx) : estimateLabelWidth(text, 11.5);
+          candidates.push({
             id: a.id,
-            text: a.text,
+            projectId: a.projectId,
+            text,
             x: sx,
             y: sy,
             kind: a.kind,
             highlighted: a.highlighted,
-            opacity,
+            hovered: isHover,
+            opacity: 1,
+            priority,
+            w,
           });
         }
-        setLabels(nextLabels.slice(0, isSmallScreen ? 8 : 20));
+
+        candidates.sort((a, b) => b.priority - a.priority);
+        const placed: Array<{ l: number; r: number; t: number; b: number }> = [];
+        const nextLabels: ProjectedSolarLabel[] = [];
+        const maxLabels = isSmallScreen ? 10 : 30;
+        for (const c of candidates) {
+          if (nextLabels.length >= maxLabels) break;
+          const h = c.kind === 'planet' ? labelH : 20;
+          const top = c.kind === 'planet' ? c.y : c.y - h;
+          const rect = { l: c.x - c.w / 2 - 3, r: c.x + c.w / 2 + 3, t: top - 2, b: top + h + 2 };
+          const overlaps = placed.some((p) => rect.l < p.r && rect.r > p.l && rect.t < p.b && rect.b > p.t);
+          if (overlaps && !c.highlighted && !c.hovered) continue;
+          placed.push(rect);
+          nextLabels.push({
+            id: c.id,
+            projectId: c.projectId,
+            text: c.text,
+            x: c.x,
+            y: c.y,
+            kind: c.kind,
+            highlighted: c.highlighted,
+            hovered: c.hovered,
+            opacity: c.opacity,
+          });
+        }
+        setLabels(nextLabels);
       }
     };
 
@@ -559,6 +673,7 @@ export const SolarSystemView: React.FC<SolarSystemViewProps> = ({
       renderer.domElement.removeEventListener('click', onClick);
       disposeCelestialTree(cosmos);
       disposeCelestialTree(solarGroup);
+      disposeCelestialTree(halo);
       controls.dispose();
       renderer.dispose();
       renderer.domElement.remove();
@@ -593,27 +708,49 @@ export const SolarSystemView: React.FC<SolarSystemViewProps> = ({
     for (const model of planets) {
       const { summary, radius, satellites } = model;
       const isSelected = selectedPlanetId === summary.projectId;
+      const orbitR = model.displayOrbitRadius;
       const liveAngle = planetAnglesRef.current.get(summary.projectId) ?? summary.angleRad;
       planetAnglesRef.current.set(summary.projectId, liveAngle);
-      const px = Math.cos(liveAngle) * summary.orbitRadius;
-      const pz = Math.sin(liveAngle) * summary.orbitRadius;
+      const px = Math.cos(liveAngle) * orbitR;
+      const pz = Math.sin(liveAngle) * orbitR;
 
-      // 레퍼런스 스타일의 섬세한 황금·샴페인 동심원 공전 궤도선
+      // 궤도선: 전체 원은 아주 옅게(선택·호버 시에만 또렷하게), 행성 뒤에는 짧은 빛 꼬리로 방향감만 전달
       const orbitPts: THREE.Vector3[] = [];
       for (let i = 0; i <= orbitSegs; i += 1) {
         const a = (i / orbitSegs) * Math.PI * 2;
-        orbitPts.push(new THREE.Vector3(Math.cos(a) * summary.orbitRadius, 0, Math.sin(a) * summary.orbitRadius));
+        orbitPts.push(new THREE.Vector3(Math.cos(a) * orbitR, 0, Math.sin(a) * orbitR));
       }
       const orbitLine = new THREE.Line(
         new THREE.BufferGeometry().setFromPoints(orbitPts),
         new THREE.LineBasicMaterial({
-          color: isSelected ? '#7dd3fc' : '#c9a66b',
+          color: isSelected ? '#7dd3fc' : '#a9bde0',
           transparent: true,
-          opacity: isSelected ? 0.65 : 0.26,
+          opacity: isSelected ? 0.5 : 0.085,
           depthWrite: false,
         }),
       );
       solarGroup.add(orbitLine);
+
+      const trailSegs = effectiveQuality === 'mobile' ? 20 : 36;
+      const trailSpan = Math.min(1.1, 9 / orbitR); // 궤도와 무관하게 비슷한 호 길이
+      const trailPos = new Float32Array((trailSegs + 1) * 3);
+      const trailCol = new Float32Array((trailSegs + 1) * 4);
+      const trailColor = new THREE.Color(isSelected ? '#7dd3fc' : model.biome.atmosphere);
+      for (let i = 0; i <= trailSegs; i += 1) {
+        const t = i / trailSegs;
+        const a = -trailSpan * (1 - t);
+        trailPos.set([Math.cos(a) * orbitR, 0, Math.sin(a) * orbitR], i * 3);
+        trailCol.set([trailColor.r, trailColor.g, trailColor.b, Math.pow(t, 1.7) * 0.62], i * 4);
+      }
+      const trailGeom = new THREE.BufferGeometry();
+      trailGeom.setAttribute('position', new THREE.BufferAttribute(trailPos, 3));
+      trailGeom.setAttribute('color', new THREE.BufferAttribute(trailCol, 4));
+      const trail = new THREE.Line(
+        trailGeom,
+        new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 1, depthWrite: false }),
+      );
+      trail.rotation.y = -liveAngle;
+      solarGroup.add(trail);
 
       // 행성·선택링·인공위성을 하나로 묶어 공전시키는 피벗 그룹
       const planetPivot = new THREE.Group();
@@ -627,17 +764,23 @@ export const SolarSystemView: React.FC<SolarSystemViewProps> = ({
       pickables.push(celestial.root);
 
       // 안쪽 궤도는 조금 더 경쾌하게, 바깥쪽 궤도는 유유히 공전 (케플러식 완만한 속도)
-      const orbitSpeed = 0.055 / Math.pow(Math.max(10, summary.orbitRadius) / 18, 0.72);
+      const orbitSpeed = 0.055 / Math.pow(Math.max(10, orbitR) / 18, 0.72);
       planetOrbits.push({
         projectId: summary.projectId,
         pivot: planetPivot,
-        orbitRadius: summary.orbitRadius,
+        orbitRadius: orbitR,
         angle: liveAngle,
         orbitSpeed,
         rotator: celestial.rotator,
         cloud: celestial.cloudMesh,
         rotSpeed: 0.075 + (summary.planetSeed % 5) * 0.014,
+        body: celestial.root,
+        radius,
+        displayScale: refs.planetOrbits.find((o) => o.projectId === summary.projectId)?.displayScale ?? 1,
+        orbitLine,
+        trail,
       });
+      celestial.root.scale.setScalar(planetOrbits[planetOrbits.length - 1]!.displayScale);
 
       // 행성 선택 시 절제된 시안 오비탈 타겟 링
       if (isSelected) {
@@ -662,7 +805,7 @@ export const SolarSystemView: React.FC<SolarSystemViewProps> = ({
       labelAnchors.push({
         id: summary.projectId,
         text: summary.project.name,
-        getPos: () => new THREE.Vector3(planetPivot.position.x, radius + 0.88, planetPivot.position.z),
+        getPos: () => new THREE.Vector3(planetPivot.position.x, 0, planetPivot.position.z),
         kind: 'planet',
         projectId: summary.projectId,
         highlighted: isSelected,
@@ -752,28 +895,39 @@ export const SolarSystemView: React.FC<SolarSystemViewProps> = ({
     if (selectedPlanet) {
       const liveAngle =
         planetAnglesRef.current.get(selectedPlanet.summary.projectId) ?? selectedPlanet.summary.angleRad;
-      const curX = Math.cos(liveAngle) * selectedPlanet.summary.orbitRadius;
-      const curZ = Math.sin(liveAngle) * selectedPlanet.summary.orbitRadius;
+      const curX = Math.cos(liveAngle) * selectedPlanet.displayOrbitRadius;
+      const curZ = Math.sin(liveAngle) * selectedPlanet.displayOrbitRadius;
       const portrait = Math.min(2.1, Math.max(1, 1.15 / Math.max(0.35, refs.camera.aspect)));
-      const dist = Math.max(6.8, selectedPlanet.radius * (selectedPlanet.biome.hasRing ? 4.4 : 3.4)) * portrait;
+      const dist = Math.max(11, selectedPlanet.radius * (selectedPlanet.biome.hasRing ? 7 : 6)) * portrait;
       // 태양(0,0,0)에서 행성으로 향하는 벡터 기준으로 약 52° 측면에서 바라봐 낮/밤 명암과 대기를 극적으로 표현
       const toSunAngle = Math.atan2(-curZ, -curX);
       const viewAngle = toSunAngle + 0.9;
-      refs.camTargetGoal = new THREE.Vector3(curX, 0, curZ);
-      refs.camPosGoal = new THREE.Vector3(
-        curX + Math.cos(viewAngle) * dist,
-        dist * 0.34,
-        curZ + Math.sin(viewAngle) * dist,
-      );
+      const target = new THREE.Vector3(curX, 0, curZ);
+      const pos = new THREE.Vector3(curX + Math.cos(viewAngle) * dist, dist * 0.34, curZ + Math.sin(viewAngle) * dist);
+      // 상세 카드(데스크톱: 우측, 모바일: 하단 시트)에 가리지 않도록 행성을 화면 좌측/상단으로 비켜 둔다
+      const forward = target.clone().sub(pos).normalize();
+      const offset = isMobile
+        ? new THREE.Vector3(0, -dist * 0.2, 0)
+        : forward.clone().cross(new THREE.Vector3(0, 1, 0)).normalize().multiplyScalar(dist * 0.2);
+      refs.camTargetGoal = target.add(offset);
+      refs.camPosGoal = pos.add(offset);
     } else {
-      const maxOrbit = planets.reduce((m, p) => Math.max(m, p.summary.orbitRadius), 24);
-      // 세로 화면(모바일)은 가로 시야가 좁으므로 궤도 전체가 들어오도록 거리를 늘린다
-      const aspectBoost = Math.min(2.1, Math.max(1, 1.15 / Math.max(0.35, refs.camera.aspect)));
-      const dist = Math.min(165, Math.max(54, maxOrbit * 1.48)) * aspectBoost;
-      refs.camTargetGoal = new THREE.Vector3(0, -1.5, 0);
-      refs.camPosGoal = new THREE.Vector3(0, dist * 0.36, dist * 0.96);
+      // 가장 바깥 표시 궤도 전체가 화면 가로·세로에 모두 들어오도록 거리를 계산 (약 50° 부감)
+      const maxOrbit = planets.reduce((m, p) => Math.max(m, p.displayOrbitRadius), 24) + 4;
+      const cam = refs.camera;
+      const vHalf = (cam.fov * Math.PI) / 360;
+      const hHalf = Math.atan(Math.tan(vHalf) * cam.aspect);
+      const portrait = cam.aspect < 0.9;
+      const elev = portrait ? 1.2 : 0.88; // 세로 화면은 더 내려다봐 궤도 원판이 화면 세로도 활용하도록
+      const distW = maxOrbit / Math.tan(hHalf);
+      const distH = (maxOrbit * Math.sin(elev)) / Math.tan(vHalf);
+      // 세로 화면은 가장 바깥 궤도 끝이 살짝 잘리는 대신 행성을 크게 (최소 화면 크기 보정이 원거리 행성을 보장)
+      const dist = Math.max(40, Math.max(distW, distH) * (portrait ? 0.86 : 1.1));
+      refs.controls.maxDistance = Math.max(320, dist * 1.7);
+      refs.camTargetGoal = new THREE.Vector3(0, 0, maxOrbit * 0.1); // 원근상 가까운 쪽 궤도가 화면 밖으로 나가지 않게
+      refs.camPosGoal = new THREE.Vector3(0, dist * Math.sin(elev), dist * Math.cos(elev));
     }
-  }, [selectedPlanet, planets, canRender3d, effectiveQuality]);
+  }, [selectedPlanet, planets, canRender3d, effectiveQuality, isMobile]);
 
   if (isLoading) {
     return <div className="flex h-full items-center justify-center bg-[#06080e] text-[#7f8799]">태양계 공간을 불러오는 중…</div>;
@@ -824,6 +978,31 @@ export const SolarSystemView: React.FC<SolarSystemViewProps> = ({
     setSelectedSatelliteId(null);
     setShowAddService(false);
   };
+
+  const setHoveredFromUi = (projectId: string | null) => {
+    const refs = sceneRefs.current;
+    if (refs) refs.hoveredPlanetId = projectId;
+  };
+
+  /** 라벨·행성 목록에서 선택: 이미 선택된 행성을 다시 누르면 행성 클릭과 동일하게 Code World 진입 */
+  const selectPlanetFromUi = (projectId: string) => {
+    setShowHint(false);
+    if (selectedPlanetId === projectId && !selectedSatelliteId) {
+      const target = planets.find((p) => p.summary.projectId === projectId);
+      if (target && target.summary.fileCount > 0) {
+        onEnterCodeWorld(target.summary.project.slug);
+        return;
+      }
+    }
+    setSelectedPlanetId(projectId);
+    setSelectedSatelliteId(null);
+    setShowAddService(false);
+  };
+
+  const finderTerm = finderQuery.trim().toLowerCase();
+  const finderRows = [...planets]
+    .sort((a, b) => a.summary.project.name.localeCompare(b.summary.project.name))
+    .filter((p) => !finderTerm || p.summary.project.name.toLowerCase().includes(finderTerm) || p.summary.project.slug.includes(finderTerm));
 
   const planetCardBody = selectedPlanet ? (
     <PlanetSummary
@@ -1001,26 +1180,34 @@ export const SolarSystemView: React.FC<SolarSystemViewProps> = ({
           <div aria-hidden="true" className="pointer-events-none absolute inset-0" style={{ background: 'radial-gradient(ellipse at 50% 45%, #141d3a, #06080e 72%)' }} />
           <div ref={containerRef} className="absolute inset-0 touch-none" />
 
-          {/* 행성 이름 라벨 (선택 시 나머지는 흐리게) */}
+          {/* 행성 이름 라벨: 행성 아래 알약형, 겹침 제거, 클릭·호버로 바로 선택 (선택 시 나머지는 흐리게) */}
           <div className="pointer-events-none absolute inset-0 overflow-hidden">
             {labels.map((lbl) => {
-              const dim = selectedPlanet && lbl.kind === 'planet' && !lbl.highlighted;
+              if (lbl.kind === 'satellite') {
+                return (
+                  <div
+                    key={lbl.id}
+                    style={{ transform: `translate(${lbl.x}px, ${lbl.y}px) translate(-50%, -100%)`, textShadow: '0 1px 3px rgba(0,0,0,.7)' }}
+                    className={`solar-sat-label absolute whitespace-nowrap ${lbl.highlighted ? 'on' : ''}`}
+                  >
+                    {lbl.text}
+                  </div>
+                );
+              }
+              const dim = Boolean(selectedPlanet) && !lbl.highlighted && !lbl.hovered;
               return (
-                <div
+                <button
                   key={lbl.id}
-                  style={{
-                    transform: `translate(${lbl.x}px, ${lbl.y}px) translate(-50%, -100%)`,
-                    opacity: dim ? Math.min(lbl.opacity, 0.55) : lbl.opacity,
-                    textShadow: '0 1px 3px rgba(0,0,0,.6)',
-                  }}
-                  className={`absolute whitespace-nowrap transition-opacity duration-150 ${
-                    lbl.kind === 'satellite'
-                      ? 'rounded px-1.5 py-0.5 text-[10.5px] text-[#c9ced8]'
-                      : `text-[12px] text-[#e8eaed] ${lbl.highlighted ? 'font-semibold' : 'font-medium'}`
-                  }`}
+                  type="button"
+                  tabIndex={-1}
+                  style={{ transform: `translate(${lbl.x}px, ${lbl.y}px) translate(-50%, 0)`, opacity: dim ? 0.5 : 1 }}
+                  className={`solar-label absolute ${lbl.highlighted ? 'sel' : ''} ${lbl.hovered ? 'hov' : ''}`}
+                  onMouseEnter={() => setHoveredFromUi(lbl.projectId)}
+                  onMouseLeave={() => setHoveredFromUi(null)}
+                  onClick={() => selectPlanetFromUi(lbl.projectId)}
                 >
                   {lbl.text}
-                </div>
+                </button>
               );
             })}
           </div>
@@ -1054,6 +1241,80 @@ export const SolarSystemView: React.FC<SolarSystemViewProps> = ({
       {/* 우하단: 보기 옵션 · 전체 보기 */}
       {!(isMobile && selectedPlanet) && (
         <div className="absolute bottom-3.5 right-3.5 z-30 flex gap-1.5" style={{ marginBottom: 'env(safe-area-inset-bottom)' }}>
+          {showFinder && viewMode === '3d' && (
+            <div
+              className="panel anim-card absolute bottom-12 right-0 flex flex-col overflow-hidden"
+              style={{ boxShadow: 'var(--shadow)', width: isMobile ? 'min(320px, calc(100vw - 28px))' : 288, maxHeight: isMobile ? '56vh' : 'min(440px, calc(100vh - 140px))' }}
+              role="dialog"
+              aria-label="행성 찾기"
+            >
+              <div className="flex items-center gap-2 border-b border-[var(--line)] px-3 py-2">
+                <Search className="h-4 w-4 shrink-0 opacity-60" />
+                <input
+                  autoFocus={!isMobile}
+                  className="min-w-0 flex-1 border-0 bg-transparent text-[14px] text-[var(--fg)] outline-none"
+                  placeholder={`프로젝트 ${planets.length}개 중 찾기`}
+                  aria-label="행성 이름 검색"
+                  value={finderQuery}
+                  onChange={(e) => setFinderQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && finderRows[0]) {
+                      selectPlanetFromUi(finderRows[0].summary.projectId);
+                      setShowFinder(false);
+                    } else if (e.key === 'Escape') setShowFinder(false);
+                  }}
+                />
+              </div>
+              <div className="min-h-0 flex-1 overflow-y-auto py-1">
+                {finderRows.length === 0 && <p className="dim m-0 px-3 py-3 text-[13px]">일치하는 프로젝트가 없습니다.</p>}
+                {finderRows.map((p) => {
+                  const on = selectedPlanetId === p.summary.projectId;
+                  return (
+                    <button
+                      key={p.summary.projectId}
+                      type="button"
+                      className={`ni ${on ? 'on' : ''}`}
+                      style={{ height: isMobile ? 44 : 34, width: '100%', paddingInline: 12 }}
+                      onMouseEnter={() => setHoveredFromUi(p.summary.projectId)}
+                      onMouseLeave={() => setHoveredFromUi(null)}
+                      onClick={() => {
+                        setSelectedPlanetId(p.summary.projectId);
+                        setSelectedSatelliteId(null);
+                        setShowAddService(false);
+                        setHoveredFromUi(null);
+                        if (isMobile) setShowFinder(false);
+                      }}
+                    >
+                      <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: p.biome.land, boxShadow: `0 0 6px ${p.biome.atmosphere}` }} />
+                      <span className="min-w-0 flex-1 truncate text-left text-[13.5px]">{p.summary.project.name}</span>
+                      <span className="dim text-[12px] tabular-nums">{p.summary.fileCount > 0 ? `파일 ${p.summary.fileCount}` : '분석 전'}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+          {viewMode === '3d' && (
+            <button
+              type="button"
+              className={`btn ${isMobile ? 'ic' : ''}`}
+              style={isMobile ? { width: 44, height: 44 } : { height: 34, paddingInline: 12, fontSize: 13 }}
+              aria-label="행성 찾기"
+              aria-expanded={showFinder}
+              title="행성 찾기"
+              onClick={() => {
+                setShowFinder((v) => !v);
+                setShowViewOptions(false);
+              }}
+            >
+              <Search className="h-4 w-4" strokeWidth={1.7} />
+              {!isMobile && (
+                <>
+                  행성 찾기 <span className="dim tabular-nums">{planets.length}</span>
+                </>
+              )}
+            </button>
+          )}
           {showViewOptions && (
             <div className="panel anim-card absolute bottom-12 right-0 flex w-60 flex-col gap-3 p-3" style={{ boxShadow: 'var(--shadow)' }}>
               <div className="flex flex-col gap-1.5">
@@ -1106,18 +1367,21 @@ export const SolarSystemView: React.FC<SolarSystemViewProps> = ({
           <button
             type="button"
             className="btn ic"
-            style={isMobile ? { width: 44, height: 44 } : undefined}
+            style={isMobile ? { width: 44, height: 44 } : { width: 34, height: 34 }}
             aria-label="보기 옵션 (그래픽 품질 · 모션)"
             aria-expanded={showViewOptions}
             title="보기 옵션"
-            onClick={() => setShowViewOptions((v) => !v)}
+            onClick={() => {
+              setShowViewOptions((v) => !v);
+              setShowFinder(false);
+            }}
           >
             <SlidersHorizontal className="h-4 w-4" strokeWidth={1.6} />
           </button>
           <button
             type="button"
             className="btn ic"
-            style={isMobile ? { width: 44, height: 44 } : undefined}
+            style={isMobile ? { width: 44, height: 44 } : { width: 34, height: 34 }}
             aria-label="전체 보기 (F)"
             title="전체 보기 (F)"
             onClick={clearSelection}
@@ -1127,9 +1391,10 @@ export const SolarSystemView: React.FC<SolarSystemViewProps> = ({
         </div>
       )}
 
-      {!isMobile && viewMode === '3d' && (
-        <div className="pointer-events-none absolute bottom-4 left-1/2 z-20 -translate-x-1/2 text-[11.5px] text-[#7f8799]">
-          드래그 회전 · 휠 확대 · Ctrl K 프로젝트 찾기
+      {/* 조작 안내: 첫 상호작용 전까지만 좌하단에 작게 */}
+      {!isMobile && viewMode === '3d' && showHint && !selectedPlanet && (
+        <div className="pointer-events-none absolute bottom-5 left-4 z-20 text-[12.5px] text-[#9aa3b5]">
+          드래그 회전 · 휠 확대 · 행성이나 이름을 눌러 선택
         </div>
       )}
     </div>
