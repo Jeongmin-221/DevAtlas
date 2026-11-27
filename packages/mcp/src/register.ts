@@ -1,15 +1,17 @@
 import { McpServer, ResourceTemplate } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import {
+  CreateKnowledgeInputSchema,
+  UpdateKnowledgeInputSchema,
+  KnowledgeQuerySchema,
+  CreateWorkSessionInputSchema,
+  UpdateWorkSessionInputSchema,
+  WorkSessionStatusSchema,
+  WikiListFilterSchema,
+  UpsertWikiPageInputSchema,
   CodeEdgeKindSchema,
-  DocumentCategorySchema,
   EntityTypeSchema,
-  KnowledgeStatusSchema,
-  KnowledgeTypeSchema,
   LinkRelationSchema,
-  WikiBlockInputSchema,
-  WikiCategorySchema,
-  WikiStatusSchema,
   type TokenScope,
 } from '@devatlas/shared';
 import type { AuthPrincipal, CoreContext } from '@devatlas/core';
@@ -253,28 +255,13 @@ export function createDevAtlasMcpServer(core: CoreContext, options?: McpServerOp
     '프로젝트의 개발 지식(자동 수집된 개발 문서, 세션, AI 결과, 의사결정, 실험, 메모) 목록을 조회합니다.',
     {
       project: z.string().describe('프로젝트 ID 또는 slug'),
-      type: KnowledgeTypeSchema.optional(),
-      status: KnowledgeStatusSchema.optional(),
-      docCategory: DocumentCategorySchema.optional().describe('자동 수집 문서 분류 필터'),
-      isAutoCollected: z.boolean().optional().describe('자동 수집 문서 여부 필터'),
-      sourceExists: z.boolean().optional().describe('원본 파일 존재 여부 필터'),
-      tag: z.string().optional(),
-      query: z.string().optional(),
-      limit: z.number().int().min(1).max(100).optional().default(30),
+      ...KnowledgeQuerySchema.shape,
+      limit: z.number().int().min(1).max(500).optional().default(30),
     },
-    async ({ project: projectRef, type, status, docCategory, isAutoCollected, sourceExists, tag, query, limit }) => {
+    async ({ project: projectRef, ...filters }) => {
       assertScope('read');
       const project = resolveProjectOrThrow(projectRef);
-      const items = core.knowledge.list(project.id, {
-        type,
-        status,
-        docCategory,
-        isAutoCollected,
-        sourceExists,
-        tag,
-        query,
-        limit,
-      });
+      const items = core.knowledge.list(project.id, KnowledgeQuerySchema.parse(filters));
       return asText({ count: items.length, items });
     },
   );
@@ -301,34 +288,12 @@ export function createDevAtlasMcpServer(core: CoreContext, options?: McpServerOp
     '작업 세션, AI 결과, 기술적 의사결정, 실험 기록 등을 Git 외부 지식 저장소에 저장하고 코드/위키와 연결합니다.',
     {
       project: z.string().describe('프로젝트 ID 또는 slug'),
-      type: KnowledgeTypeSchema,
-      title: z.string().min(1),
-      summary: z.string().optional().default(''),
-      contentMd: z.string().optional().default(''),
-      tags: z.array(z.string()).optional().default([]),
-      linkedRefs: z
-        .array(
-          z.object({
-            targetType: EntityTypeSchema,
-            targetId: z.string(),
-            relation: LinkRelationSchema.optional(),
-          }),
-        )
-        .optional(),
+      ...CreateKnowledgeInputSchema.omit({sourceTool:true}).shape,
     },
-    async ({ project: projectRef, type, title, summary, contentMd, tags, linkedRefs }) => {
+    async ({ project: projectRef, ...input }) => {
       assertScope('write');
       const project = resolveProjectOrThrow(projectRef);
-      const item = core.knowledge.create(project.id, {
-        type,
-        title,
-        summary,
-        contentMd,
-        status: 'active',
-        tags,
-        sourceTool: actor,
-        linkedRefs,
-      });
+      const item = core.knowledge.create(project.id, { ...input, sourceTool: actor });
       return asText({ item });
     },
   );
@@ -339,14 +304,7 @@ export function createDevAtlasMcpServer(core: CoreContext, options?: McpServerOp
     {
       project: z.string().describe('프로젝트 ID 또는 slug'),
       id: z.string(),
-      type: KnowledgeTypeSchema.optional(),
-      title: z.string().optional(),
-      summary: z.string().optional(),
-      contentMd: z.string().optional(),
-      userNotesMd: z.string().optional(),
-      docCategory: DocumentCategorySchema.nullable().optional(),
-      status: KnowledgeStatusSchema.optional(),
-      tags: z.array(z.string()).optional(),
+      ...UpdateKnowledgeInputSchema.shape,
     },
     async ({ project: projectRef, id, ...patch }) => {
       assertScope('write');
@@ -372,23 +330,72 @@ export function createDevAtlasMcpServer(core: CoreContext, options?: McpServerOp
     },
   );
 
+  server.tool('list_work_sessions', '프로젝트의 작업 세션을 최근 수정 순으로 조회합니다.', {
+    project: z.string(), status: WorkSessionStatusSchema.optional(),
+  }, async ({project,status}) => {
+    assertScope('read');
+    return asText({sessions:core.sessions.list(resolveProjectOrThrow(project).id,status)});
+  });
+
+  const getSessionDetails = (projectId:string,id:string) => {
+    const session=core.sessions.get(projectId,id);
+    if (!session) throw new Error('Work session not found in this project');
+    return {session, related:core.links.getRelatedSummary(projectId,'work_session',id)};
+  };
+
+  server.tool('get_work_session', '세션과 관련 링크를 조회합니다. 자료는 list_knowledge에 sessionId를 지정해 검색합니다.', {
+    project:z.string(), id:z.string(),
+  }, async ({project,id}) => {
+    assertScope('read');
+    return asText(getSessionDetails(resolveProjectOrThrow(project).id,id));
+  });
+
+  const sessionChange=z.discriminatedUnion('operation',[
+    CreateWorkSessionInputSchema.extend({operation:z.literal('create')}),
+    UpdateWorkSessionInputSchema.extend({operation:z.literal('update'),id:z.string()}),
+    z.object({operation:z.literal('delete'),id:z.string(),expectedRevision:z.number().int().positive()}),
+  ]);
+  server.tool('manage_work_session', '세션 생성·수정·종료·재개·삭제. 수정/삭제에 revision이 필요하며 삭제 시 자료를 보존합니다.', {
+    project:z.string(), change:sessionChange,
+  }, async ({project,change}) => {
+    assertScope('write');
+    const {id:projectId}=resolveProjectOrThrow(project);
+    if(change.operation==='create')return asText({session:core.sessions.create(projectId,change)});
+    if(change.operation==='delete'){
+      if(!core.sessions.delete(projectId,change.id,change.expectedRevision))throw new Error('Work session not found in this project');
+      return asText({deleted:true,id:change.id});
+    }
+    const session=core.sessions.update(projectId,change.id,change);
+    if(!session)throw new Error('Work session not found in this project');
+    return asText({session});
+  });
+
+  server.resource('project-work-session',new ResourceTemplate('devatlas://project/{slug}/sessions/{id}',{list:undefined}),
+    async (uri,{slug,id})=>{
+      assertScope('read');
+      const details=getSessionDetails(resolveProjectOrThrow(String(slug)).id,String(id));
+      return {contents:[{uri:uri.href,mimeType:'application/json',text:JSON.stringify(details)}]};
+    });
+
   // --- LLM Wiki Tools ---
   server.tool(
     'list_wiki_pages',
     '프로젝트의 LLM 위키 문서 목록과 Stale(코드 변경 드리프트) 여부를 조회합니다.',
     {
       project: z.string().describe('프로젝트 ID 또는 slug'),
-      category: WikiCategorySchema.optional(),
+      ...WikiListFilterSchema.shape,
     },
-    async ({ project: projectRef, category }) => {
+    async ({ project: projectRef, ...filter }) => {
       assertScope('read');
       const project = resolveProjectOrThrow(projectRef);
-      const pages = core.wiki.listPages(project.id, category).map((p) => ({
+      const pages = core.wiki.listPages(project.id, filter).map((p) => ({
         id: p.id,
         slug: p.slug,
         category: p.category,
         title: p.title,
         status: p.status,
+        parentId: p.parentId,
+        revision: p.revision,
         blockCount: p.blocks.length,
         staleBlockCount: p.blocks.filter((b) => b.isStale).length,
         updatedAt: p.updatedAt,
@@ -410,7 +417,7 @@ export function createDevAtlasMcpServer(core: CoreContext, options?: McpServerOp
       const page = core.wiki.getPage(project.id, pageRef);
       if (!page) throw new Error(`Wiki page not found: ${pageRef}`);
       const related = core.links.getRelatedSummary(project.id, 'wiki_page', page.id);
-      return asText({ page, related });
+      return asText({ page, related, evidence: core.wiki.evidenceForPage(page) });
     },
   );
 
@@ -419,27 +426,14 @@ export function createDevAtlasMcpServer(core: CoreContext, options?: McpServerOp
     'AI가 LLM 위키 문서를 생성하거나 추론/기획문서 블록을 갱신합니다. 정적 분석 Fact 블록(static_analysis)은 자동 보호되며, 기획·설계 문서 기반 내용은 development_doc, AI 추론은 ai_inferred로 구분 저장됩니다.',
     {
       project: z.string().describe('프로젝트 ID 또는 slug'),
-      slug: z.string().optional(),
-      category: WikiCategorySchema,
-      title: z.string().min(1),
-      status: WikiStatusSchema.optional().default('draft'),
-      blocks: z.array(WikiBlockInputSchema),
-      linkedRefs: z
-        .array(
-          z.object({
-            targetType: EntityTypeSchema,
-            targetId: z.string(),
-            relation: LinkRelationSchema.optional(),
-          }),
-        )
-        .optional(),
+      ...UpsertWikiPageInputSchema.shape,
     },
-    async ({ project: projectRef, slug, category, title, status, blocks, linkedRefs }) => {
+    async ({ project: projectRef, ...input }) => {
       assertScope('write');
       const project = resolveProjectOrThrow(projectRef);
       const page = core.wiki.upsertPage(
         project.id,
-        { slug, category, title, status, blocks, linkedRefs },
+        input,
         {
           actor,
           protectFactBlocks: true,

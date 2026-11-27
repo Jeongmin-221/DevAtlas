@@ -1,5 +1,8 @@
 import {
   slugify,
+  extractInlineEntityRefs,
+  type WikiListFilter,
+  type WikiEvidenceReview,
   type UpsertWikiPageInput,
   type WikiBlock,
   type WikiBlockInput,
@@ -18,6 +21,7 @@ import type { ProjectService } from './project-service.js';
 import type { SearchService } from './search-service.js';
 
 interface WikiPageRow {
+  parent_id: string | null;
   id: string;
   project_id: string;
   slug: string;
@@ -27,6 +31,7 @@ interface WikiPageRow {
   last_synced_snapshot_id: string | null;
   created_at: string;
   updated_at: string;
+  revision: number;
 }
 
 interface WikiBlockRow {
@@ -41,6 +46,8 @@ interface WikiBlockRow {
   source_keys_json: string;
   source_hashes_json: string;
   is_stale: number;
+  created_by: string;
+  updated_by: string;
   updated_at: string;
 }
 
@@ -65,24 +72,46 @@ export class WikiService {
     private readonly search: SearchService,
   ) {}
 
-  public listPages(projectId: string, category?: WikiCategory): WikiPage[] {
-    const rows = category
-      ? (this.database.db
-          .prepare(
-            `SELECT * FROM wiki_pages
-             WHERE project_id = ? AND category = ?
-             ORDER BY updated_at DESC`,
-          )
-          .all(projectId, category) as unknown as WikiPageRow[])
-      : (this.database.db
-          .prepare(
-            `SELECT * FROM wiki_pages
-             WHERE project_id = ?
-             ORDER BY category ASC, updated_at DESC`,
-          )
-          .all(projectId) as unknown as WikiPageRow[]);
+  public listPages(projectId: string, categoryOrFilter?: WikiCategory | WikiListFilter): WikiPage[] {
+    const filter = typeof categoryOrFilter === 'string' ? { category: categoryOrFilter } : categoryOrFilter;
+    const clauses = ['project_id = ?'];
+    const params = [projectId];
+    if (filter?.category) {
+      clauses.push('category = ?');
+      params.push(filter.category);
+    }
+    if (filter?.status) {
+      clauses.push('status = ?');
+      params.push(filter.status);
+    }
+    if (filter?.q) {
+      const matches = this.search.search(projectId, filter.q, { entityTypes: ['wiki_page'], limit: 100 });
+      if (!matches.length) return [];
+      clauses.push(`id IN (${matches.map(() => '?').join(',')})`);
+      params.push(...matches.map((match) => match.entityId));
+    }
+    const rows = this.database.db.prepare(
+      `SELECT * FROM wiki_pages WHERE ${clauses.join(' AND ')} ORDER BY category, updated_at DESC, id`,
+    ).all(...params) as unknown as WikiPageRow[];
+    return rows.map((row) => this.hydratePage(row));
+  }
 
-    return rows.map((r) => this.hydratePage(r));
+  public evidenceForPage(page: WikiPage): WikiEvidenceReview {
+    const snapshotId = this.codeGraph.getLatestCompletedSnapshot(page.projectId)?.id ?? null;
+    const hashes = snapshotId
+      ? this.codeGraph.getNodeHashesByKeys(page.projectId, page.blocks.flatMap((block) => block.sourceKeys), snapshotId)
+      : {};
+    const byBlock: WikiEvidenceReview['byBlock'] = {};
+    for (const block of page.blocks) {
+      byBlock[block.id] = Object.fromEntries(block.sourceKeys.map((key) => {
+        const recorded = Object.hasOwn(block.sourceHashes, key) ? block.sourceHashes[key] : undefined;
+        const current = Object.hasOwn(hashes, key) ? hashes[key] : undefined;
+        const state = !snapshotId ? 'unverified' : !current ? 'removed' :
+          !recorded ? 'unverified' : current !== recorded ? 'changed' : 'current';
+        return [key, state];
+      }));
+    }
+    return { snapshotId, byBlock };
   }
 
   public getPage(projectId: string, idOrSlug: string): WikiPage | null {
@@ -97,183 +126,180 @@ export class WikiService {
     input: UpsertWikiPageInput,
     options?: UpsertWikiOptions,
   ): WikiPage {
-    const slug = input.slug ? slugify(input.slug) : slugify(input.title);
-    const existing = this.getPage(projectId, slug);
-    const actor = options?.actor ?? 'web';
-    const now = nowIso();
-    const latestSnapshot = this.codeGraph.getLatestCompletedSnapshot(projectId);
-
-    const pageId = existing?.id ?? newId('wk');
-
-    // 보호 모드일 경우 기존 static_analysis 블록을 보존하고 AI 입력 블록은 ai_inferred 또는 development_doc로 태깅
-    const normalizedInputBlocks: WikiBlockInput[] = input.blocks
-      .filter((b) => !(options?.protectFactBlocks && b.provenance === 'static_analysis'))
-      .map((b) => {
-        const resolvedProvenance: WikiProvenance =
-          options?.forceProvenance === 'ai_inferred'
-            ? b.provenance === 'development_doc'
-              ? 'development_doc'
-              : 'ai_inferred'
-            : (options?.forceProvenance ?? b.provenance ?? 'human_verified');
-        return {
-          ...b,
-          blockType:
-            options?.forceProvenance === 'ai_inferred' && b.blockType === 'fact'
-              ? 'inference'
-              : b.blockType,
-          provenance: resolvedProvenance,
-          confidence:
-            resolvedProvenance === 'ai_inferred'
-              ? (b.confidence ?? 'medium')
-              : (b.confidence ?? null),
-        };
-      });
-
-    const preservedFactBlocks = options?.protectFactBlocks && existing
-      ? existing.blocks.filter((b) => b.provenance === 'static_analysis')
-      : [];
-
-    const allSourceKeys = Array.from(
-      new Set(normalizedInputBlocks.flatMap((b) => b.sourceKeys ?? [])),
-    );
-    const currentHashes = this.codeGraph.getNodeHashesByKeys(
-      projectId,
-      allSourceKeys,
-      latestSnapshot?.id,
-    );
-
-    this.database.transaction(() => {
-      if (existing) {
-        this.database.db
-          .prepare(
-            `UPDATE wiki_pages
-             SET category = ?, title = ?, status = ?, last_synced_snapshot_id = COALESCE(?, last_synced_snapshot_id), updated_at = ?
-             WHERE id = ?`,
-          )
-          .run(
-            input.category,
-            input.title.trim(),
-            input.status ?? existing.status,
-            latestSnapshot?.id ?? null,
-            now,
-            pageId,
-          );
-        this.database.db.prepare('DELETE FROM wiki_blocks WHERE page_id = ?').run(pageId);
-      } else {
-        this.database.db
-          .prepare(
-            `INSERT INTO wiki_pages (
-              id, project_id, slug, category, title, status,
-              last_synced_snapshot_id, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          )
-          .run(
-            pageId,
-            projectId,
-            slug,
-            input.category,
-            input.title.trim(),
-            input.status ?? 'draft',
-            latestSnapshot?.id ?? null,
-            now,
-            now,
-          );
+    return this.database.transaction(() => {
+      const slug = input.slug ? slugify(input.slug) : slugify(input.title);
+      const existing = this.getPage(projectId, slug);
+      const actor = options?.actor ?? 'web';
+      const ai = options?.forceProvenance === 'ai_inferred';
+      const operation = input.operation ?? 'merge';
+      const now = nowIso();
+      const pageId = existing?.id ?? newId('wk');
+      const current = existing?.blocks ?? [];
+      const byId = new Map(current.map(b => [b.id, b]));
+      const reject = (message: string, statusCode = 409): never => {
+        throw Object.assign(new Error(message), { statusCode });
+      };
+      if (existing && input.expectedRevision !== undefined && input.expectedRevision !== existing.revision) {
+        reject(`Wiki revision conflict: expected ${input.expectedRevision}, current ${existing.revision}`);
       }
-
-      const insertBlock = this.database.db.prepare(
-        `INSERT INTO wiki_blocks (
-          id, page_id, sort_order, block_type, heading, content_md,
-          provenance, confidence, source_keys_json, source_hashes_json,
-          is_stale, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      );
-
-      let sortOrder = 0;
-
-      for (const factBlock of preservedFactBlocks) {
-        insertBlock.run(
-          factBlock.id,
-          pageId,
-          sortOrder++,
-          factBlock.blockType,
-          factBlock.heading,
-          factBlock.contentMd,
-          factBlock.provenance,
-          factBlock.confidence,
-          JSON.stringify(factBlock.sourceKeys),
-          JSON.stringify(factBlock.sourceHashes),
-          factBlock.isStale ? 1 : 0,
-          factBlock.updatedAt,
-        );
+      if (!existing && (operation !== 'merge' || input.expectedRevision !== undefined)) {
+        reject('Wiki page no longer exists');
       }
+      if (existing && operation !== 'merge' && input.expectedRevision === undefined) {
+        reject('expectedRevision is required for destructive wiki operations', 428);
+      }
+      if (operation !== 'delete_blocks' && input.deleteBlockIds?.length) reject('Use operation=delete_blocks', 400);
+      if (operation === 'delete_blocks' && input.blocks.length) reject('Block deletion cannot include edits', 400);
+      if (ai && operation === 'replace') reject('MCP cannot replace an entire wiki page', 403);
 
-      for (const block of normalizedInputBlocks) {
-        const blockSourceKeys = Array.from(new Set(block.sourceKeys ?? []));
-        const blockHashes: Record<string, string> = {};
-        for (const key of blockSourceKeys) {
-          if (currentHashes[key]) blockHashes[key] = currentHashes[key]!;
+      const snapshotId = this.codeGraph.getLatestCompletedSnapshot(projectId)?.id ?? null;
+      if (input.expectedSnapshotId !== undefined && input.expectedSnapshotId !== snapshotId) {
+        reject('Wiki evidence snapshot conflict: inspect the latest completed analysis');
+      }
+      if (existing && input.parentId !== undefined && input.expectedRevision === undefined) {
+        reject('expectedRevision is required to move a wiki page', 428);
+      }
+      const parentId = input.parentId !== undefined ? input.parentId : existing?.parentId ?? null;
+      if (input.parentId) this.validateParent(projectId, pageId, input.parentId);
+
+      const assertEditable = (old: WikiBlock): void => {
+        if (old.provenance === 'static_analysis' && actor !== 'static_analyzer') reject('Static analysis blocks are protected', 403);
+        if (ai && old.provenance !== 'ai_inferred') reject('MCP cannot overwrite user or document blocks', 403);
+      };
+      let blocks = [...current];
+      if (operation === 'delete_blocks') {
+        for (const id of input.deleteBlockIds ?? []) {
+          const old = byId.get(id);
+          if (!old) reject('Wiki block not found', 404);
+          assertEditable(old!);
         }
-
-        insertBlock.run(
-          block.id || newId('wb'),
-          pageId,
-          sortOrder++,
-          block.blockType,
-          block.heading.trim(),
-          block.contentMd,
-          block.provenance ?? 'human_verified',
-          block.confidence ?? null,
-          JSON.stringify(blockSourceKeys),
-          JSON.stringify(blockHashes),
-          0,
-          now,
-        );
+        blocks = blocks.filter(b => !input.deleteBlockIds?.includes(b.id));
+      } else {
+        const seen = new Set<string>();
+        const updates: WikiBlock[] = [];
+        for (const raw of input.blocks) {
+          if (raw.id && seen.has(raw.id)) reject('Duplicate wiki block ID', 400);
+          if (raw.id) seen.add(raw.id);
+          const old = raw.id ? byId.get(raw.id) : undefined;
+          if (raw.id && !old) reject('Wiki block does not belong to this page', 404);
+          // An unchanged round trip preserves every metadata field and needs no write permission.
+          if (!raw.confirmEvidence && old && raw.blockType === old.blockType && raw.heading.trim() === old.heading &&
+              raw.contentMd === old.contentMd && (raw.provenance ?? 'human_verified') === old.provenance &&
+              (raw.confidence ?? null) === old.confidence &&
+              JSON.stringify(raw.sourceKeys ?? []) === JSON.stringify(old.sourceKeys)) {
+            updates.push(old);
+            continue;
+          }
+          if (old) {
+            if (input.expectedRevision === undefined) reject('expectedRevision is required to edit existing wiki blocks', 428);
+            assertEditable(old);
+          }
+          const provenance = ai
+            ? raw.provenance === 'development_doc' ? 'development_doc' : 'ai_inferred'
+            : options?.forceProvenance ?? raw.provenance ?? 'human_verified';
+          if (provenance === 'static_analysis' && actor !== 'static_analyzer') reject('Only the analyzer can author static facts', 403);
+          const inlineKeys = extractInlineEntityRefs(raw.contentMd)
+            .filter((ref) => ref.entityType === 'code_node').map((ref) => ref.targetId);
+          const keys = [...new Set([...(raw.sourceKeys ?? []), ...inlineKeys])];
+          const latest = this.codeGraph.getNodeHashesByKeys(projectId, keys, snapshotId ?? undefined);
+          const latestHash = (key: string) => Object.hasOwn(latest, key) ? latest[key] : undefined;
+          if (raw.confirmEvidence) {
+            if (!old || !input.expectedSnapshotId) reject('Evidence confirmation requires an existing block and expectedSnapshotId', 400);
+            if (!keys.length || keys.some((key) => !latestHash(key))) {
+              reject('Evidence confirmation requires current code references. Replace or remove outdated references first.', 400);
+            }
+          }
+          const hashes = Object.fromEntries(keys.flatMap((key) => {
+            const hash = !raw.confirmEvidence && old?.sourceKeys.includes(key)
+              ? (Object.hasOwn(old.sourceHashes, key) ? old.sourceHashes[key] : undefined) : latestHash(key);
+            return hash ? [[key, hash]] : [];
+          }));
+          const stale = keys.some((key) => !Object.hasOwn(hashes, key) || hashes[key] !== latestHash(key));
+          updates.push({
+            id: old?.id ?? newId('wb'), pageId, sortOrder: old?.sortOrder ?? blocks.length + updates.length,
+            blockType: ai && raw.blockType === 'fact' ? 'inference' : raw.blockType,
+            heading: raw.heading.trim(), contentMd: raw.contentMd, provenance,
+            confidence: provenance === 'ai_inferred' ? raw.confidence ?? 'medium' : raw.confidence ?? null,
+            sourceKeys: keys, sourceHashes: hashes, isStale: stale,
+            createdBy: old?.createdBy ?? actor, updatedBy: actor, updatedAt: now,
+          });
+        }
+        if (operation === 'replace') {
+          blocks = [...current.filter(b => b.provenance === 'static_analysis'),
+            ...updates.filter(b => b.provenance !== 'static_analysis')];
+          blocks = blocks.map((b, i) => ({ ...b, sortOrder: i }));
+        } else {
+          let nextOrder = Math.max(-1, ...current.map(b => b.sortOrder)) + 1;
+          for (const update of updates) {
+            const index = blocks.findIndex(b => b.id === update.id);
+            if (index >= 0) blocks[index] = update;
+            else blocks.push({ ...update, sortOrder: nextOrder++ });
+          }
+        }
       }
+
+      const requestedStatus = (!existing || input.expectedRevision !== undefined) ? input.status : undefined;
+      const status = blocks.some((block) => block.isStale)
+        ? 'needs_review' : requestedStatus ?? existing?.status ?? 'draft';
+      if (existing) {
+        // Legacy clients may append without a revision, but never overwrite page metadata.
+        const metadata = input.expectedRevision !== undefined;
+        this.database.db.prepare(`UPDATE wiki_pages SET category = ?, title = ?, status = ?, parent_id = ?,
+          revision = revision + 1, updated_at = ? WHERE id = ?`).run(
+          metadata ? input.category : existing.category,
+          metadata ? input.title.trim() : existing.title,
+          status, parentId, now, pageId);
+      } else {
+        this.database.db.prepare(`INSERT INTO wiki_pages
+          (id, project_id, slug, category, title, status, parent_id, last_synced_snapshot_id, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(pageId, projectId, slug, input.category,
+            input.title.trim(), status, parentId, snapshotId, now, now);
+      }
+      // Reinsert unchanged rows verbatim: IDs, ordering, hashes, ownership and timestamps survive.
+      this.database.db.prepare('DELETE FROM wiki_blocks WHERE page_id = ?').run(pageId);
+      const insert = this.database.db.prepare(`INSERT INTO wiki_blocks
+        (id, page_id, sort_order, block_type, heading, content_md, provenance, confidence,
+         source_keys_json, source_hashes_json, is_stale, updated_at, created_by, updated_by)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+      for (const b of blocks) insert.run(b.id, pageId, b.sortOrder, b.blockType, b.heading, b.contentMd,
+        b.provenance, b.confidence, JSON.stringify(b.sourceKeys), JSON.stringify(b.sourceHashes),
+        b.isStale ? 1 : 0, b.updatedAt, b.createdBy ?? 'legacy', b.updatedBy ?? 'legacy');
+      const saved = this.getPage(projectId, pageId)!;
+      this.reindexPage(saved);
+      for (const ref of input.linkedRefs ?? []) this.links.createLink(projectId, {
+        sourceType: 'wiki_page', sourceId: pageId, targetType: ref.targetType, targetId: ref.targetId,
+        relation: ref.relation ?? (ref.targetType === 'code_node' ? 'documents' : 'references'), createdBy: actor,
+      });
+      this.links.syncCodeEvidence(projectId, pageId, saved.blocks.flatMap(b => b.sourceKeys), actor);
+      this.links.syncInlineLinks(projectId, 'wiki_page', pageId, saved.blocks.map(b => b.contentMd).join('\n'), actor);
+      return saved;
     });
+  }
 
-    const saved = this.getPage(projectId, pageId)!;
-    this.reindexPage(saved);
-
-    if (input.linkedRefs) {
-      for (const ref of input.linkedRefs) {
-        this.links.createLink(projectId, {
-          sourceType: 'wiki_page',
-          sourceId: saved.id,
-          targetType: ref.targetType,
-          targetId: ref.targetId,
-          relation: ref.relation ?? (ref.targetType === 'code_node' ? 'documents' : 'references'),
-          createdBy: actor,
-        });
-      }
+  private validateParent(projectId: string, pageId: string, parentId: string): void {
+    const visited = new Set([pageId]);
+    const lookup = this.database.db.prepare('SELECT parent_id FROM wiki_pages WHERE project_id = ? AND id = ?');
+    let current: string | null = parentId;
+    while (current) {
+      if (visited.has(current)) throw Object.assign(new Error('Wiki hierarchy cannot contain a cycle'), { statusCode: 400 });
+      visited.add(current);
+      const parent = lookup.get(projectId, current) as { parent_id: string | null } | undefined;
+      if (!parent) throw Object.assign(new Error('Wiki parent not found in this project'), { statusCode: 400 });
+      current = parent.parent_id;
     }
-
-    for (const block of saved.blocks) {
-      for (const key of block.sourceKeys) {
-        this.links.createLink(projectId, {
-          sourceType: 'wiki_page',
-          sourceId: saved.id,
-          targetType: 'code_node',
-          targetId: key,
-          relation: 'documents',
-          createdBy: actor,
-        });
-      }
-      this.links.syncInlineLinks(projectId, 'wiki_page', saved.id, block.contentMd, actor);
-    }
-
-    return saved;
   }
 
   public deletePage(projectId: string, idOrSlug: string): boolean {
-    const existing = this.getPage(projectId, idOrSlug);
-    if (!existing) return false;
-
-    const res = this.database.db
-      .prepare('DELETE FROM wiki_pages WHERE project_id = ? AND id = ?')
-      .run(projectId, existing.id);
-    this.search.removeEntry(projectId, 'wiki_page', existing.id);
-    this.links.removeAllLinksForEntity(projectId, 'wiki_page', existing.id);
-    return Number(res.changes ?? 0) > 0;
+    return this.database.transaction(() => {
+      const existing = this.getPage(projectId, idOrSlug);
+      if (!existing) return false;
+      this.database.db.prepare(`UPDATE wiki_pages SET parent_id = NULL, revision = revision + 1, updated_at = ?
+        WHERE project_id = ? AND parent_id = ?`).run(nowIso(), projectId, existing.id);
+      this.database.db.prepare('DELETE FROM wiki_pages WHERE project_id = ? AND id = ?').run(projectId, existing.id);
+      this.search.removeEntry(projectId, 'wiki_page', existing.id);
+      this.links.removeAllLinksForEntity(projectId, 'wiki_page', existing.id);
+      return true;
+    });
   }
 
   /**
@@ -285,9 +311,14 @@ export class WikiService {
     projectId: string,
     snapshotId: string,
   ): { updatedPages: number; staleBlocksCount: number } {
+    return this.database.transaction(() => this.syncPublishedFacts(projectId, snapshotId));
+  }
+
+  private syncPublishedFacts(projectId: string, snapshotId: string) {
     const project = this.projects.getById(projectId);
     const graph = this.codeGraph.getGraph(projectId, snapshotId);
-    if (!project || !graph) {
+    if (!project || !graph || graph.snapshot.status !== 'completed' ||
+        this.codeGraph.getLatestCompletedSnapshot(projectId)?.id !== snapshotId) {
       return { updatedPages: 0, staleBlocksCount: 0 };
     }
 
@@ -390,13 +421,13 @@ export class WikiService {
           for (const key of block.sourceKeys) {
             const prevHash = block.sourceHashes[key];
             const nextHash = currentHashMap.get(key);
-            if (!nextHash || (prevHash && prevHash !== nextHash)) {
+            if (!nextHash || prevHash !== nextHash) {
               changed = true;
               break;
             }
           }
 
-          if (changed) {
+          if (changed && !block.isStale) {
             pageHasStale = true;
             staleBlocksCount += 1;
             this.database.db
@@ -405,10 +436,11 @@ export class WikiService {
           }
         }
 
-        if (pageHasStale && page.status !== 'needs_review') {
+        if (pageHasStale) {
           this.database.db
-            .prepare(`UPDATE wiki_pages SET status = 'needs_review', updated_at = ? WHERE id = ?`)
+            .prepare(`UPDATE wiki_pages SET status = 'needs_review', revision = revision + 1, updated_at = ? WHERE id = ?`)
             .run(now, page.id);
+          this.reindexPage({ ...page, status: 'needs_review' });
         }
       }
     });
@@ -506,14 +538,15 @@ export class WikiService {
       }
 
       this.database.db
-        .prepare('UPDATE wiki_pages SET last_synced_snapshot_id = ?, updated_at = ? WHERE id = ?')
+        .prepare('UPDATE wiki_pages SET last_synced_snapshot_id = ?, revision = revision + 1, updated_at = ? WHERE id = ?')
         .run(params.snapshotId, now, existing.id);
     });
 
     const refreshed = this.getPage(projectId, existing.id);
     if (refreshed) {
       this.reindexPage(refreshed);
-      this.links.syncInlineLinks(projectId, 'wiki_page', refreshed.id, params.contentMd, 'static_analyzer');
+      this.links.syncInlineLinks(projectId, 'wiki_page', refreshed.id, refreshed.blocks.map(b=>b.contentMd).join('\n'), 'static_analyzer');
+      this.links.syncCodeEvidence(projectId, refreshed.id, refreshed.blocks.flatMap(b=>b.sourceKeys), 'static_analyzer');
     }
   }
 
@@ -540,6 +573,8 @@ export class WikiService {
       sourceKeys: JSON.parse(b.source_keys_json) as string[],
       sourceHashes: JSON.parse(b.source_hashes_json) as Record<string, string>,
       isStale: b.is_stale === 1,
+      createdBy: b.created_by,
+      updatedBy: b.updated_by,
       updatedAt: b.updated_at,
     }));
 
@@ -547,11 +582,13 @@ export class WikiService {
       id: row.id,
       projectId: row.project_id,
       slug: row.slug,
+      parentId: row.parent_id,
       category: row.category,
       title: row.title,
       status: row.status,
       lastSyncedSnapshotId: row.last_synced_snapshot_id,
       blocks,
+      revision: row.revision,
       createdAt: row.created_at,
       updatedAt: row.updated_at,
     };

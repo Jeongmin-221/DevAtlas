@@ -270,4 +270,72 @@ export const MIGRATIONS: Migration[] = [
         ON external_services(project_id, category);
     `,
   },
+  {
+    version: 5,
+    name: 'wiki_revisions_and_authorship',
+    sql: `
+      ALTER TABLE wiki_pages ADD COLUMN revision INTEGER NOT NULL DEFAULT 1;
+      ALTER TABLE wiki_blocks ADD COLUMN created_by TEXT NOT NULL DEFAULT 'legacy';
+      ALTER TABLE wiki_blocks ADD COLUMN updated_by TEXT NOT NULL DEFAULT 'legacy';
+    `,
+  },
+  {
+    version: 6,
+    name: 'process_owned_work_and_analysis_lock',
+    sql: `
+      CREATE TABLE worker_owners (
+        owner_id TEXT PRIMARY KEY, host_id TEXT NOT NULL, pid INTEGER NOT NULL,
+        start_token TEXT NOT NULL, last_seen_at TEXT NOT NULL, closed_at TEXT
+      );
+      ALTER TABLE jobs ADD COLUMN owner_id TEXT;
+      ALTER TABLE analysis_snapshots ADD COLUMN owner_id TEXT;
+      CREATE TABLE analysis_locks (
+        project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+        owner_id TEXT NOT NULL, acquired_at TEXT NOT NULL
+      );
+    `,
+  },
+  {
+    version: 7,
+    name: 'link_origins_and_missing_code_references',
+    sql: `
+      ALTER TABLE entity_links ADD COLUMN status TEXT NOT NULL DEFAULT 'active';
+      CREATE TABLE entity_link_origins (
+        link_id TEXT NOT NULL REFERENCES entity_links(id) ON DELETE CASCADE,
+        origin TEXT NOT NULL,
+        PRIMARY KEY(link_id, origin)
+      );
+      -- Old rows have no reliable ownership information: preserve them as manual links.
+      INSERT INTO entity_link_origins(link_id, origin) SELECT id, 'manual' FROM entity_links;
+    `,
+  },
+  {
+    version:8, name:'work_sessions_and_knowledge_revisions',
+    sql:`
+      CREATE TABLE work_sessions (
+        id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'active',
+        revision INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+      );
+      CREATE INDEX idx_sessions_project_recent ON work_sessions(project_id,updated_at DESC);
+      ALTER TABLE knowledge_items ADD COLUMN session_id TEXT REFERENCES work_sessions(id) ON DELETE SET NULL;
+      ALTER TABLE knowledge_items ADD COLUMN execution_json TEXT NOT NULL DEFAULT '{}';
+      ALTER TABLE knowledge_items ADD COLUMN revision INTEGER NOT NULL DEFAULT 1;
+      CREATE INDEX idx_knowledge_session ON knowledge_items(project_id,session_id);
+      CREATE TRIGGER knowledge_session_insert BEFORE INSERT ON knowledge_items
+      WHEN NEW.session_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM work_sessions WHERE id=NEW.session_id AND project_id=NEW.project_id)
+      BEGIN SELECT RAISE(ABORT,'Session must belong to the same project'); END;
+      CREATE TRIGGER knowledge_session_update BEFORE UPDATE OF session_id,project_id ON knowledge_items
+      WHEN NEW.session_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM work_sessions WHERE id=NEW.session_id AND project_id=NEW.project_id)
+      BEGIN SELECT RAISE(ABORT,'Session must belong to the same project'); END;
+    `,
+  },
+  {
+    version: 9,
+    name: 'wiki_page_hierarchy',
+    sql: `
+      ALTER TABLE wiki_pages ADD COLUMN parent_id TEXT REFERENCES wiki_pages(id) ON DELETE SET NULL;
+      CREATE INDEX idx_wiki_parent ON wiki_pages(project_id, parent_id);
+    `,
+  },
 ];

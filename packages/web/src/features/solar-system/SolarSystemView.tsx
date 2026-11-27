@@ -240,9 +240,9 @@ export const SolarSystemView: React.FC<SolarSystemViewProps> = ({
   }, [viewMode, planets.length]);
 
   // 1. WebGL 씬 + 은하수·성운 우주 환경 + 항성 중심 조명 + 비활성 탭 렌더링 중지
-  const hasPlanets = planets.length > 0;
+  const canRender3d = viewMode === '3d' && !isLoading && !error && planets.length > 0;
   useEffect(() => {
-    if (viewMode !== '3d' || !hasPlanets) return;
+    if (!canRender3d) return;
     const container = containerRef.current;
     if (!container) return;
 
@@ -561,14 +561,15 @@ export const SolarSystemView: React.FC<SolarSystemViewProps> = ({
       disposeCelestialTree(solarGroup);
       controls.dispose();
       renderer.dispose();
+      renderer.domElement.remove();
       sceneRefs.current = null;
     };
-  }, [viewMode, effectiveQuality, hasPlanets]);
+  }, [canRender3d, effectiveQuality]);
 
   // 2. 태양 + 프로젝트 행성 + 금빛 궤도 + 인공위성 구성
   useEffect(() => {
     const refs = sceneRefs.current;
-    if (!refs || viewMode !== '3d') return;
+    if (!refs || !canRender3d) return;
 
     const { solarGroup } = refs;
     while (solarGroup.children.length > 0) {
@@ -741,12 +742,12 @@ export const SolarSystemView: React.FC<SolarSystemViewProps> = ({
     refs.planetOrbits = planetOrbits;
     refs.satelliteOrbits = satelliteOrbits;
     refs.labelAnchors = labelAnchors;
-  }, [planets, selectedPlanetId, selectedSatelliteId, viewMode, effectiveQuality]);
+  }, [planets, selectedPlanetId, selectedSatelliteId, canRender3d, effectiveQuality]);
 
   // 3. 시네마틱 기본 카메라 & 행성 근접 관찰(현재 공전 위치 기준 태양빛 3/4 앵글) 부드러운 이동
   useEffect(() => {
     const refs = sceneRefs.current;
-    if (!refs || viewMode !== '3d') return;
+    if (!refs || !canRender3d) return;
 
     if (selectedPlanet) {
       const liveAngle =
@@ -772,7 +773,7 @@ export const SolarSystemView: React.FC<SolarSystemViewProps> = ({
       refs.camTargetGoal = new THREE.Vector3(0, -1.5, 0);
       refs.camPosGoal = new THREE.Vector3(0, dist * 0.36, dist * 0.96);
     }
-  }, [selectedPlanet, planets, viewMode]);
+  }, [selectedPlanet, planets, canRender3d, effectiveQuality]);
 
   if (isLoading) {
     return <div className="flex h-full items-center justify-center bg-[#06080e] text-[#7f8799]">태양계 공간을 불러오는 중…</div>;

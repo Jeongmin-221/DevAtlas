@@ -1,13 +1,29 @@
 import type { FastifyInstance } from 'fastify';
 import {
   CreateEntityLinkInputSchema,
+  KnowledgeQuerySchema,
   EntityTypeSchema,
   type EntityType,
 } from '@devatlas/shared';
-import type { CoreContext } from '@devatlas/core';
+import {getKnowledgeGraph, type CoreContext} from '@devatlas/core';
+import {z} from 'zod';
 import { requireScope } from '../auth-middleware.js';
 
 export function registerLinkAndSearchRoutes(app: FastifyInstance, core: CoreContext): void {
+  app.get<{Params:{projectId:string};Querystring:unknown}>(
+    '/api/v1/projects/:projectId/knowledge-graph',
+    {preHandler:requireScope(core,'read')},
+    async(req,reply)=>{
+      const project=core.projects.resolveProject(req.params.projectId);
+      if(!project)return reply.code(404).send({error:'Project not found'});
+      const query=z.object({type:EntityTypeSchema,id:z.string().min(1),depth:z.coerce.number().int().min(1).max(3).default(2)}).safeParse(req.query);
+      if(!query.success)return reply.code(400).send({error:query.error.flatten()});
+      const graph=getKnowledgeGraph(core,project.id,query.data.type,query.data.id,query.data.depth);
+      if(!graph)return reply.code(404).send({error:'Graph root not found'});
+      return {graph};
+    },
+  );
+
   app.get<{
     Params: { projectId: string };
     Querystring: { entityType?: string; entityId?: string };
@@ -64,7 +80,7 @@ export function registerLinkAndSearchRoutes(app: FastifyInstance, core: CoreCont
 
   app.get<{
     Params: { projectId: string };
-    Querystring: { q?: string; types?: string; limit?: string };
+    Querystring: { q?: string; types?: string; limit?: string; sessionId?:string;type?:string;tag?:string;tags?:string;from?:string;to?:string;dateField?:string };
   }>(
     '/api/v1/projects/:projectId/search',
     { preHandler: requireScope(core, 'read') },
@@ -84,7 +100,12 @@ export function registerLinkAndSearchRoutes(app: FastifyInstance, core: CoreCont
         : undefined;
 
       const limit = req.query.limit ? Number.parseInt(req.query.limit, 10) : 30;
+      const hasFilters=['sessionId','type','tag','tags','from','to'].some(k=>k in req.query);
+      const filter=KnowledgeQuerySchema.safeParse({sessionId:req.query.sessionId==='none'?null:req.query.sessionId,type:req.query.type,
+        tag:req.query.tag,tags:req.query.tags?.split(',').map(tag=>tag.trim()).filter(Boolean),from:req.query.from,to:req.query.to,dateField:req.query.dateField});
+      if(!filter.success)return reply.code(400).send({error:filter.error.flatten()});
       const results = core.search.search(project.id, q, {
+        knowledgeFilter:hasFilters?filter.data:undefined,
         entityTypes: entityTypes?.length ? entityTypes : undefined,
         limit: Number.isFinite(limit) ? limit : 30,
       });

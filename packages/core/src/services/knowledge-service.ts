@@ -1,5 +1,6 @@
 import type {
   CreateKnowledgeInput,
+  KnowledgeQuery,
   DocumentCategory,
   KnowledgeArtifact,
   KnowledgeItem,
@@ -10,11 +11,15 @@ import type {
 import type { CollectedDocument } from '@devatlas/analyzer';
 import type { ArtifactStore } from '../storage/artifacts.js';
 import type { DevAtlasDatabase } from '../storage/db.js';
+import { knowledgeWhere } from './knowledge-query.js';
 import { newId, nowIso } from '../utils/id.js';
 import type { LinkService } from './link-service.js';
 import type { SearchService } from './search-service.js';
 
 interface KnowledgeRow {
+  session_id: string|null;
+  execution_json: string;
+  revision:number;
   id: string;
   project_id: string;
   type: KnowledgeType;
@@ -39,16 +44,7 @@ interface KnowledgeRow {
   updated_at: string;
 }
 
-export interface ListKnowledgeFilter {
-  type?: KnowledgeType;
-  status?: KnowledgeStatus;
-  docCategory?: DocumentCategory;
-  isAutoCollected?: boolean;
-  sourceExists?: boolean;
-  tag?: string;
-  query?: string;
-  limit?: number;
-}
+export type ListKnowledgeFilter = KnowledgeQuery;
 
 export interface DocumentSyncSummary {
   totalScanned: number;
@@ -67,6 +63,11 @@ export class KnowledgeService {
   ) {}
 
   public create(projectId: string, input: CreateKnowledgeInput): KnowledgeItem {
+    return this.database.transaction(() => this.createWithinTransaction(projectId, input));
+  }
+
+  private createWithinTransaction(projectId: string, input: CreateKnowledgeInput): KnowledgeItem {
+    this.assertSession(projectId,input.sessionId);
     const id = newId('kn');
     const now = nowIso();
     const tags = Array.from(new Set((input.tags ?? []).map((t) => t.trim()).filter(Boolean)));
@@ -102,6 +103,9 @@ export class KnowledgeService {
         now,
       );
 
+    this.database.db.prepare('UPDATE knowledge_items SET session_id=?,execution_json=? WHERE id=?')
+      .run(input.sessionId??null,JSON.stringify(input.execution??{}),id);
+    this.touchSession(input.sessionId);
     this.indexKnowledgeSearch(projectId, id, {
       title: input.title.trim(),
       summary,
@@ -189,7 +193,7 @@ export class KnowledgeService {
 
       const updateContentStmt = this.database.db.prepare(
         `UPDATE knowledge_items
-         SET title = ?, summary = ?, content_md = ?, doc_category = ?,
+         SET revision = revision + 1, title = ?, summary = ?, content_md = ?, doc_category = ?,
              content_hash = ?, source_modified_at = ?, last_synced_at = ?,
              source_exists = 1, updated_at = ?
          WHERE project_id = ? AND id = ?`,
@@ -197,13 +201,13 @@ export class KnowledgeService {
 
       const touchSyncStmt = this.database.db.prepare(
         `UPDATE knowledge_items
-         SET doc_category = ?, source_modified_at = ?, last_synced_at = ?, source_exists = 1
+         SET revision = revision + 1, doc_category = ?, source_modified_at = ?, last_synced_at = ?, source_exists = 1
          WHERE project_id = ? AND id = ?`,
       );
 
       const markMissingStmt = this.database.db.prepare(
         `UPDATE knowledge_items
-         SET source_exists = 0, last_synced_at = ?, updated_at = ?
+         SET revision = revision + 1, source_exists = 0, last_synced_at = ?, updated_at = ?
          WHERE project_id = ? AND id = ?`,
       );
 
@@ -333,54 +337,12 @@ export class KnowledgeService {
   }
 
   public list(projectId: string, filter?: ListKnowledgeFilter): KnowledgeItem[] {
-    const clauses = ['project_id = ?'];
-    const params: Array<string | number> = [projectId];
-
-    if (filter?.type) {
-      clauses.push('type = ?');
-      params.push(filter.type);
-    }
-    if (filter?.status) {
-      clauses.push('status = ?');
-      params.push(filter.status);
-    }
-    if (filter?.docCategory) {
-      clauses.push('doc_category = ?');
-      params.push(filter.docCategory);
-    }
-    if (filter?.isAutoCollected !== undefined) {
-      clauses.push('is_auto_collected = ?');
-      params.push(filter.isAutoCollected ? 1 : 0);
-    }
-    if (filter?.sourceExists !== undefined) {
-      clauses.push('source_exists = ?');
-      params.push(filter.sourceExists ? 1 : 0);
-    }
-    if (filter?.tag) {
-      clauses.push('tags_json LIKE ?');
-      params.push(`%"${filter.tag}"%`);
-    }
-    if (filter?.query?.trim()) {
-      const pat = `%${filter.query.trim()}%`;
-      clauses.push(
-        '(title LIKE ? OR summary LIKE ? OR content_md LIKE ? OR user_notes_md LIKE ? OR source_path LIKE ? OR tags_json LIKE ?)',
-      );
-      params.push(pat, pat, pat, pat, pat, pat);
-    }
-
-    const limit = Math.min(Math.max(filter?.limit ?? 100, 1), 500);
-    params.push(limit);
-
-    const rows = this.database.db
-      .prepare(
-        `SELECT * FROM knowledge_items
-         WHERE ${clauses.join(' AND ')}
-         ORDER BY updated_at DESC
-         LIMIT ?`,
-      )
-      .all(...params) as unknown as KnowledgeRow[];
-
-    return rows.map((r) => this.mapRow(r));
+    const {sql,params}=knowledgeWhere(projectId,filter);
+    const sort=filter?.sortBy==='createdAt'?'created_at':'updated_at';
+    const direction=filter?.sortOrder==='asc'?'ASC':'DESC';
+    const rows=this.database.db.prepare(`SELECT * FROM knowledge_items WHERE ${sql} ORDER BY ${sort} ${direction},id ${direction} LIMIT ? OFFSET ?`)
+      .all(...params,Math.min(Math.max(filter?.limit??100,1),500),filter?.offset??0) as unknown as KnowledgeRow[];
+    return rows.map(r=>this.mapRow(r));
   }
 
   public getById(projectId: string, id: string): KnowledgeItem | null {
@@ -391,8 +353,15 @@ export class KnowledgeService {
   }
 
   public update(projectId: string, id: string, input: UpdateKnowledgeInput): KnowledgeItem | null {
+    return this.database.transaction(() => this.updateWithinTransaction(projectId, id, input));
+  }
+
+  private updateWithinTransaction(projectId: string, id: string, input: UpdateKnowledgeInput): KnowledgeItem | null {
     const existing = this.getById(projectId, id);
     if (!existing) return null;
+    if (input.expectedRevision === undefined) throw Object.assign(new Error('expectedRevision is required to edit knowledge'),{statusCode:428});
+    if (input.expectedRevision !== existing.revision) throw Object.assign(new Error('Knowledge revision conflict'),{statusCode:409});
+    this.assertSession(projectId,input.sessionId);
 
     const nextType = input.type ?? existing.type;
     const nextTitle = input.title !== undefined ? input.title.trim() : existing.title;
@@ -412,7 +381,7 @@ export class KnowledgeService {
     this.database.db
       .prepare(
         `UPDATE knowledge_items
-         SET type = ?, title = ?, summary = ?, content_md = ?, user_notes_md = ?,
+         SET revision = revision + 1, type = ?, title = ?, summary = ?, content_md = ?, user_notes_md = ?,
              status = ?, doc_category = ?, doc_category_locked = ?, tags_json = ?, updated_at = ?
          WHERE project_id = ? AND id = ?`,
       )
@@ -431,6 +400,10 @@ export class KnowledgeService {
         id,
       );
 
+    const nextSession = input.sessionId === undefined ? existing.sessionId : input.sessionId;
+    this.database.db.prepare('UPDATE knowledge_items SET session_id=?,execution_json=? WHERE project_id=? AND id=?')
+      .run(nextSession,JSON.stringify(input.execution??existing.execution),projectId,id);
+    this.touchSession(existing.sessionId);this.touchSession(nextSession);
     this.indexKnowledgeSearch(projectId, id, {
       title: nextTitle,
       summary: nextSummary,
@@ -480,6 +453,10 @@ export class KnowledgeService {
     data: Buffer,
     mimeType = 'application/octet-stream',
   ): KnowledgeItem | null {
+    return this.database.transaction(() => this.attachWithinTransaction(projectId,id,fileName,data,mimeType));
+  }
+
+  private attachWithinTransaction(projectId:string,id:string,fileName:string,data:Buffer,mimeType:string):KnowledgeItem|null {
     const existing = this.getById(projectId, id);
     if (!existing) return null;
 
@@ -487,7 +464,7 @@ export class KnowledgeService {
     const nextArtifacts: KnowledgeArtifact[] = [...existing.artifacts, artifact];
 
     this.database.db
-      .prepare('UPDATE knowledge_items SET artifacts_json = ?, updated_at = ? WHERE project_id = ? AND id = ?')
+      .prepare('UPDATE knowledge_items SET revision = revision + 1, artifacts_json = ?, updated_at = ? WHERE project_id = ? AND id = ?')
       .run(JSON.stringify(nextArtifacts), nowIso(), projectId, id);
 
     return this.getById(projectId, id);
@@ -527,8 +504,16 @@ export class KnowledgeService {
     this.search.indexEntry(projectId, 'knowledge', id, fields.title, body, tagStr);
   }
 
+  private assertSession(projectId:string, sessionId:string|null|undefined):void {
+    if (sessionId && !this.database.db.prepare('SELECT id FROM work_sessions WHERE project_id=? AND id=?').get(projectId,sessionId))
+      throw Object.assign(new Error('Session must belong to the same project'),{statusCode:400});
+  }
+  private touchSession(id:string|null|undefined):void {
+    if(id)this.database.db.prepare('UPDATE work_sessions SET updated_at=? WHERE id=?').run(nowIso(),id);
+  }
   private mapRow(row: KnowledgeRow): KnowledgeItem {
     return {
+      sessionId:row.session_id??null, revision:row.revision, execution:JSON.parse(row.execution_json??'{}'),
       id: row.id,
       projectId: row.project_id,
       type: row.type,

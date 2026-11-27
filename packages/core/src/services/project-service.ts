@@ -3,6 +3,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import {
   normalizePosixPath,
+  isSensitiveFile,
   slugify,
   type CreateProjectInput,
   type Project,
@@ -161,6 +162,7 @@ export class ProjectService {
     if (!posixPath || posixPath.split('/').includes('..')) {
       throw new Error('Invalid file path');
     }
+    if (isSensitiveFile(posixPath)) throw new Error('Sensitive file access denied');
 
     const resolvedRoot = assertProjectPathAllowed(project.rootPath, this.config);
     const fullPath = path.resolve(resolvedRoot, ...posixPath.split('/'));
@@ -180,6 +182,9 @@ export class ProjectService {
       throw new Error('Symlink path traversal denied');
     }
 
+    if (isSensitiveFile(path.relative(realRoot, realTarget))) {
+      throw new Error('Sensitive file access denied');
+    }
     const stat = fs.statSync(realTarget);
     const maxBytes = this.config.maxPreviewBytes;
     let buffer: Buffer;

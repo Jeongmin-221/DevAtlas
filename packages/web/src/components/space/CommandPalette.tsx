@@ -47,6 +47,7 @@ export const CommandPalette: React.FC = () => {
   const jumpToProjectCodeNode = useWorkspaceStore((s) => s.jumpToProjectCodeNode);
   const jumpToProjectWiki = useWorkspaceStore((s) => s.jumpToProjectWiki);
   const jumpToKnowledge = useWorkspaceStore((s) => s.jumpToKnowledge);
+  const openProjectLibrary = useWorkspaceStore((s) => s.openProjectLibrary);
   const metas = useProjectMetas();
   const mobile = useIsMobile();
 
@@ -125,12 +126,13 @@ export const CommandPalette: React.FC = () => {
               ? `${m.name} › ${r.entityId.replace(/^(file|symbol|category|dir):/, '').split('#')[0]}`
               : group === 'wiki'
                 ? `${m.name} 중앙정부`
-                : `${m.name}${r.snippet ? ` · ${r.snippet.slice(0, 40)}` : ''}`,
+                : `${m.name}${r.entityType === 'work_session' ? ' · 작업 세션' : r.snippet ? ` · ${r.snippet.slice(0, 40)}` : ''}`,
           mono: group === 'code',
           color: m.color,
           run: () => {
             if (group === 'code') jumpToProjectCodeNode(m.slug, r.entityId);
             else if (group === 'wiki') jumpToProjectWiki(m.slug, r.entityId);
+            else if (r.entityType === 'work_session') openProjectLibrary(m.slug);
             else jumpToKnowledge(r.entityId);
           },
         });
@@ -138,7 +140,7 @@ export const CommandPalette: React.FC = () => {
     }
     const order: Group[] = ['project', 'code', 'wiki', 'knowledge'];
     return out.sort((a, b) => order.indexOf(a.group) - order.indexOf(b.group));
-  }, [term, prefix, debounced, metas.list, results, enterProjectCodeWorld, jumpToProjectCodeNode, jumpToProjectWiki, jumpToKnowledge]);
+  }, [term, prefix, debounced, metas.list, results, enterProjectCodeWorld, jumpToProjectCodeNode, jumpToProjectWiki, jumpToKnowledge, openProjectLibrary]);
 
   useEffect(() => setCursor(0), [query]);
 

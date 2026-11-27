@@ -1,3 +1,4 @@
+import { normalizePosixPath } from '@devatlas/shared';
 import React from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -7,20 +8,23 @@ import { useWorkspaceStore } from '../stores/workspace';
 interface EntityMarkdownProps {
   content: string;
   categoryLookup?: Map<string, string>;
+  unavailableCodeKeys?: ReadonlySet<string>;
 }
 
 /**
  * 마크다운 본문 내 `[[file:...]]`, `[[symbol:...]]`, `[[category:...]]`, `[[knowledge:...]]`, `[[wiki:...]]`
  * 참조를 인터랙티브 버튼 링크로 변환해 3D 그래프·위키·지식 간 즉시 이동을 지원한다.
  */
-export const EntityMarkdown: React.FC<EntityMarkdownProps> = ({ content, categoryLookup }) => {
+export const EntityMarkdown: React.FC<EntityMarkdownProps> = ({ content, categoryLookup, unavailableCodeKeys }) => {
   const jumpToCodeNode = useWorkspaceStore((s) => s.jumpToCodeNode);
   const jumpToWikiPage = useWorkspaceStore((s) => s.jumpToWikiPage);
   const jumpToKnowledge = useWorkspaceStore((s) => s.jumpToKnowledge);
 
+  const jumpToWorkSession=useWorkspaceStore(s=>s.jumpToWorkSession);
+
   // `[[kind:target|label]]`를 커스텀 스킴 마크다운 링크로 전처리
   const transformed = content.replace(
-    /\[\[(category|dir|file|symbol|knowledge|wiki):([^\]|]+)(?:\|([^\]]+))?\]\]/g,
+    /\[\[(category|dir|file|symbol|knowledge|wiki|session):([^\]|]+)(?:\|([^\]]+))?\]\]/g,
     (_m, kind: string, target: string, label?: string) => {
       const cleanTarget = target.trim();
       const display = (label?.trim() || cleanTarget).replace(/\[|\]/g, '');
@@ -41,6 +45,7 @@ export const EntityMarkdown: React.FC<EntityMarkdownProps> = ({ content, categor
               const kind = rest.slice(0, slashIdx);
               const target = decodeURIComponent(rest.slice(slashIdx + 1));
 
+              if(kind==='session')return <button type="button" className="underline text-emerald-200" onClick={()=>jumpToWorkSession(target)}>{children}</button>;
               if (kind === 'knowledge') {
                 return (
                   <button
@@ -68,7 +73,13 @@ export const EntityMarkdown: React.FC<EntityMarkdownProps> = ({ content, categor
                 );
               }
 
-              const canonicalKey = `${kind}:${target}`;
+              const separator = kind === 'symbol' ? target.indexOf('#') : -1;
+              const canonicalKey = separator > 0
+                ? `${kind}:${normalizePosixPath(target.slice(0, separator))}${target.slice(separator)}`
+                : `${kind}:${normalizePosixPath(target)}`;
+              if (unavailableCodeKeys?.has(canonicalKey)) {
+                return <span className="text-amber-300" title="최신 분석에 없는 코드 근거">{children} (코드 삭제)</span>;
+              }
               const catKey = categoryLookup?.get(canonicalKey);
               return (
                 <button

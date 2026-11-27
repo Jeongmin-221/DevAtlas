@@ -165,7 +165,7 @@ export async function analyzeCodebase(
   const edgeMap = new Map<string, AnalyzedEdge>();
   for (const edge of rawEdges) {
     if (!nodeMap.has(edge.sourceKey) || !nodeMap.has(edge.targetKey)) continue;
-    if (edge.sourceKey === edge.targetKey) continue;
+    if (edge.sourceKey === edge.targetKey && edge.kind === 'contains') continue;
     const key = `${edge.sourceKey}=>${edge.targetKey}::${edge.kind}`;
     const existing = edgeMap.get(key);
     if (existing) {

@@ -38,6 +38,8 @@ interface WorkspaceState {
   expandedFiles: string[];
   selectedWikiRef: string | null;
   selectedKnowledgeId: string | null;
+  selectedSessionId:string|null;
+  jumpToWorkSession:(id:string|null)=>void;
   pendingNewKnowledgeRef: string | null;
   pendingNewWikiRef: string | null;
   searchModalOpen: boolean;
@@ -86,6 +88,7 @@ const freshProjectState = {
   expandedCategories: [] as string[],
   expandedFiles: [] as string[],
   selectedWikiRef: 'overview',
+  selectedSessionId: null as string | null,
 };
 
 export const useWorkspaceStore = create<WorkspaceState>((set) => ({
@@ -97,6 +100,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
   expandedFiles: [],
   selectedWikiRef: 'overview',
   selectedKnowledgeId: null,
+  selectedSessionId:null,
   pendingNewKnowledgeRef: null,
   pendingNewWikiRef: null,
   searchModalOpen: false,
@@ -212,7 +216,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
 
   closeWiki: () => set({ activeView: 'graph' }),
 
-  jumpToKnowledge: (id) => set({ activeView: 'knowledge', selectedKnowledgeId: id, searchModalOpen: false }),
+  jumpToWorkSession: (id) => set({ activeView: 'knowledge', selectedSessionId: id, selectedKnowledgeId: null, searchModalOpen: false }),
+
+  jumpToKnowledge: (id) => set({ activeView: 'knowledge', selectedKnowledgeId: id, selectedSessionId: null, searchModalOpen: false }),
 
   openProjectLibrary: (slug) =>
     set({ activeView: 'knowledge', libraryProjectSlug: slug, selectedKnowledgeId: null, searchModalOpen: false }),

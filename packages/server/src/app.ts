@@ -8,6 +8,7 @@ import fastifyStatic from '@fastify/static';
 import type { CoreContext } from '@devatlas/core';
 import { registerAnalysisRoutes } from './routes/analysis.js';
 import { registerAuthRoutes } from './routes/auth.js';
+import { registerWorkSessionRoutes } from './routes/work-sessions.js';
 import { registerKnowledgeRoutes } from './routes/knowledge.js';
 import { registerLinkAndSearchRoutes } from './routes/links-search.js';
 import { registerMcpHttpRoutes } from './routes/mcp-http.js';
@@ -55,6 +56,7 @@ export async function createServerApp(
   registerSolarSystemRoutes(app, core);
   registerAnalysisRoutes(app, core);
   registerKnowledgeRoutes(app, core);
+  registerWorkSessionRoutes(app, core);
   registerWikiRoutes(app, core);
   registerLinkAndSearchRoutes(app, core);
   registerMcpHttpRoutes(app, core);

@@ -16,7 +16,7 @@ export const ProjectSchema = z.object({
   repoFingerprint: z.string().nullable(),
   syncStatus: z.string(),
   lastSyncedAt: z.string().nullable(),
-  config: z.record(z.unknown()),
+  config: z.record(z.string(), z.unknown()),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
@@ -30,7 +30,7 @@ export const CreateProjectInputSchema = z.object({
   sourceType: ProjectSourceTypeSchema.optional().default('local'),
   remoteUrl: z.string().url().nullable().optional(),
   defaultBranch: z.string().max(120).nullable().optional(),
-  config: z.record(z.unknown()).optional(),
+  config: z.record(z.string(), z.unknown()).optional(),
 });
 export type CreateProjectInput = z.infer<typeof CreateProjectInputSchema>;
 
@@ -40,7 +40,7 @@ export const UpdateProjectInputSchema = z.object({
   rootPath: z.string().min(1).optional(),
   remoteUrl: z.string().url().nullable().optional(),
   defaultBranch: z.string().max(120).nullable().optional(),
-  config: z.record(z.unknown()).optional(),
+  config: z.record(z.string(), z.unknown()).optional(),
 });
 export type UpdateProjectInput = z.infer<typeof UpdateProjectInputSchema>;
 
@@ -83,7 +83,7 @@ export const AnalysisSnapshotSchema = z.object({
   fileCount: z.number().int(),
   nodeCount: z.number().int(),
   edgeCount: z.number().int(),
-  stats: z.record(z.unknown()),
+  stats: z.record(z.string(), z.unknown()),
   errorMessage: z.string().nullable(),
   startedAt: z.string(),
   completedAt: z.string().nullable(),
@@ -106,7 +106,7 @@ export const CodeNodeSchema = z.object({
   signature: z.string().nullable(),
   exported: z.boolean(),
   contentHash: z.string().nullable(),
-  metadata: z.record(z.unknown()),
+  metadata: z.record(z.string(), z.unknown()),
 });
 export type CodeNode = z.infer<typeof CodeNodeSchema>;
 
@@ -119,7 +119,7 @@ export const CodeEdgeSchema = z.object({
   kind: CodeEdgeKindSchema,
   resolution: EdgeResolutionSchema,
   weight: z.number().int().min(1),
-  metadata: z.record(z.unknown()),
+  metadata: z.record(z.string(), z.unknown()),
 });
 export type CodeEdge = z.infer<typeof CodeEdgeSchema>;
 
@@ -182,7 +182,34 @@ export const KnowledgeArtifactSchema = z.object({
 });
 export type KnowledgeArtifact = z.infer<typeof KnowledgeArtifactSchema>;
 
+export const WorkSessionStatusSchema = z.enum(['active', 'closed']);
+export const WorkSessionSchema = z.object({
+  id:z.string(), projectId:z.string(), name:z.string(), description:z.string(),
+  status:WorkSessionStatusSchema, revision:z.number().int().positive(),
+  createdAt:z.string(), updatedAt:z.string(), itemCount:z.number().int().nonnegative(),
+});
+export type WorkSession = z.infer<typeof WorkSessionSchema>;
+export const CreateWorkSessionInputSchema = z.object({
+  name:z.string().trim().min(1).max(200), description:z.string().max(5000).optional(),
+});
+export type CreateWorkSessionInput = z.infer<typeof CreateWorkSessionInputSchema>;
+export const UpdateWorkSessionInputSchema = z.object({
+  name:z.string().trim().min(1).max(200).optional(), description:z.string().max(5000).optional(),
+  status:WorkSessionStatusSchema.optional(), expectedRevision:z.number().int().positive(),
+});
+export type UpdateWorkSessionInput = z.infer<typeof UpdateWorkSessionInputSchema>;
+export const KnowledgeExecutionSchema = z.object({
+  author:z.string().max(200).optional(), tool:z.string().max(200).optional(), model:z.string().max(200).optional(),
+  gitCommit:z.string().max(120).optional(), files:z.array(z.string().max(500)).max(200).optional(),
+  tests:z.array(z.object({name:z.string().max(200),status:z.enum(['PASS','FAIL','PARTIAL','UNVERIFIED']),details:z.string().max(5000).optional()})).max(200).optional(),
+  occurredAt:z.iso.datetime().optional(),
+});
+export type KnowledgeExecution = z.infer<typeof KnowledgeExecutionSchema>;
+
 export const KnowledgeItemSchema = z.object({
+  revision:z.number().int().positive().default(1),
+  sessionId:z.string().nullable().default(null),
+  execution:KnowledgeExecutionSchema.default({}),
   id: z.string(),
   projectId: z.string(),
   type: KnowledgeTypeSchema,
@@ -209,6 +236,8 @@ export const KnowledgeItemSchema = z.object({
 export type KnowledgeItem = z.infer<typeof KnowledgeItemSchema>;
 
 export const CreateKnowledgeInputSchema = z.object({
+  sessionId:z.string().min(1).nullable().optional(),
+  execution:KnowledgeExecutionSchema.optional(),
   type: KnowledgeTypeSchema,
   title: z.string().min(1).max(200),
   summary: z.string().max(1000).optional().default(''),
@@ -221,7 +250,7 @@ export const CreateKnowledgeInputSchema = z.object({
   linkedRefs: z
     .array(
       z.object({
-        targetType: z.enum(['code_node', 'knowledge', 'wiki_page']),
+        targetType: z.enum(['code_node', 'knowledge', 'wiki_page', 'work_session']),
         targetId: z.string().min(1),
         relation: z.enum(['documents', 'references', 'decides_for', 'discusses', 'derived_from']).optional(),
       }),
@@ -231,6 +260,9 @@ export const CreateKnowledgeInputSchema = z.object({
 export type CreateKnowledgeInput = z.infer<typeof CreateKnowledgeInputSchema>;
 
 export const UpdateKnowledgeInputSchema = z.object({
+  expectedRevision:z.number().int().positive().optional(),
+  sessionId:z.string().min(1).nullable().optional(),
+  execution:KnowledgeExecutionSchema.optional(),
   type: KnowledgeTypeSchema.optional(),
   title: z.string().min(1).max(200).optional(),
   summary: z.string().max(1000).optional(),
@@ -241,6 +273,18 @@ export const UpdateKnowledgeInputSchema = z.object({
   docCategory: DocumentCategorySchema.nullable().optional(),
 });
 export type UpdateKnowledgeInput = z.infer<typeof UpdateKnowledgeInputSchema>;
+
+// Shared REST/MCP material filters. Dates are normalized by the query builder.
+export const KnowledgeQuerySchema = z.object({
+  type:KnowledgeTypeSchema.optional(), status:KnowledgeStatusSchema.optional(),docCategory:DocumentCategorySchema.optional(),
+  sessionId:z.string().min(1).nullable().optional(),tag:z.string().max(50).optional(),tags:z.array(z.string().min(1).max(50)).max(30).optional(),
+  query:z.string().max(1000).optional(),from:z.union([z.iso.date(),z.iso.datetime({offset:true})]).optional(),
+  to:z.union([z.iso.date(),z.iso.datetime({offset:true})]).optional(),dateField:z.enum(['createdAt','updatedAt']).optional(),
+  sortBy:z.enum(['createdAt','updatedAt']).optional(),sortOrder:z.enum(['asc','desc']).optional(),
+  isAutoCollected:z.boolean().optional(),sourceExists:z.boolean().optional(),
+  limit:z.coerce.number().int().min(1).max(500).optional(),offset:z.coerce.number().int().min(0).max(1000000).optional(),
+}).refine(v=>!v.from||!v.to||new Date(v.from).getTime()<=new Date(v.to.length===10?v.to+'T23:59:59.999Z':v.to).getTime(),{message:'Invalid date range'});
+export type KnowledgeQuery = z.infer<typeof KnowledgeQuerySchema>;
 
 // --- LLM Wiki ---
 export const WikiCategorySchema = z.enum([
@@ -287,13 +331,28 @@ export const WikiBlockSchema = z.object({
   provenance: WikiProvenanceSchema,
   confidence: WikiConfidenceSchema.nullable(),
   sourceKeys: z.array(z.string()),
-  sourceHashes: z.record(z.string()),
+  sourceHashes: z.record(z.string(), z.string()),
   isStale: z.boolean(),
+  createdBy: z.string().optional(),
+  updatedBy: z.string().optional(),
   updatedAt: z.string(),
 });
 export type WikiBlock = z.infer<typeof WikiBlockSchema>;
 
+export const WikiEvidenceStateSchema = z.enum(['current', 'changed', 'removed', 'unverified']);
+export const WikiListFilterSchema = z.object({
+  category: WikiCategorySchema.optional(),
+  status: WikiStatusSchema.optional(),
+  q: z.string().trim().min(1).max(500).optional(),
+});
+export type WikiListFilter = z.infer<typeof WikiListFilterSchema>;
+export interface WikiEvidenceReview {
+  snapshotId: string | null;
+  byBlock: Record<string, Record<string, z.infer<typeof WikiEvidenceStateSchema>>>;
+}
+
 export const WikiPageSchema = z.object({
+  parentId: z.string().nullable().optional(),
   id: z.string(),
   projectId: z.string(),
   slug: z.string(),
@@ -302,12 +361,14 @@ export const WikiPageSchema = z.object({
   status: WikiStatusSchema,
   lastSyncedSnapshotId: z.string().nullable(),
   blocks: z.array(WikiBlockSchema),
+  revision: z.number().int().positive().default(1),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
 export type WikiPage = z.infer<typeof WikiPageSchema>;
 
 export const WikiBlockInputSchema = z.object({
+  confirmEvidence: z.boolean().optional(),
   id: z.string().optional(),
   blockType: WikiBlockTypeSchema,
   heading: z.string().min(1).max(200),
@@ -319,15 +380,20 @@ export const WikiBlockInputSchema = z.object({
 export type WikiBlockInput = z.infer<typeof WikiBlockInputSchema>;
 
 export const UpsertWikiPageInputSchema = z.object({
+  parentId: z.string().min(1).nullable().optional(),
+  expectedSnapshotId: z.string().min(1).optional(),
   slug: z.string().min(1).max(120).optional(),
   category: WikiCategorySchema,
   title: z.string().min(1).max(200),
-  status: WikiStatusSchema.optional().default('draft'),
-  blocks: z.array(WikiBlockInputSchema),
+  status: WikiStatusSchema.optional(),
+  blocks: z.array(WikiBlockInputSchema).default([]),
+  expectedRevision: z.number().int().positive().optional(),
+  operation: z.enum(['merge', 'delete_blocks', 'replace']).optional(),
+  deleteBlockIds: z.array(z.string().min(1)).optional(),
   linkedRefs: z
     .array(
       z.object({
-        targetType: z.enum(['code_node', 'knowledge', 'wiki_page']),
+        targetType: z.enum(['code_node', 'knowledge', 'wiki_page', 'work_session']),
         targetId: z.string().min(1),
         relation: z.enum(['documents', 'references', 'decides_for', 'discusses', 'derived_from']).optional(),
       }),
@@ -337,7 +403,7 @@ export const UpsertWikiPageInputSchema = z.object({
 export type UpsertWikiPageInput = z.infer<typeof UpsertWikiPageInputSchema>;
 
 // --- Unified Entity Links ---
-export const EntityTypeSchema = z.enum(['code_node', 'knowledge', 'wiki_page']);
+export const EntityTypeSchema = z.enum(['code_node', 'knowledge', 'wiki_page', 'work_session']);
 export type EntityType = z.infer<typeof EntityTypeSchema>;
 
 export const LinkRelationSchema = z.enum([
@@ -350,6 +416,8 @@ export const LinkRelationSchema = z.enum([
 export type LinkRelation = z.infer<typeof LinkRelationSchema>;
 
 export const EntityLinkSchema = z.object({
+  status: z.enum(['active', 'missing']).optional(),
+  origins: z.array(z.enum(['manual', 'inline', 'evidence'])).optional(),
   id: z.string(),
   projectId: z.string(),
   sourceType: EntityTypeSchema,
@@ -404,8 +472,8 @@ export const JobSchema = z.object({
   status: JobStatusSchema,
   progress: z.number().int().min(0).max(100),
   requestedBy: z.string(),
-  payload: z.record(z.unknown()),
-  result: z.record(z.unknown()).nullable(),
+  payload: z.record(z.string(), z.unknown()),
+  result: z.record(z.string(), z.unknown()).nullable(),
   errorMessage: z.string().nullable(),
   createdAt: z.string(),
   updatedAt: z.string(),
@@ -414,6 +482,8 @@ export type Job = z.infer<typeof JobSchema>;
 
 // --- Unified Search ---
 export const SearchResultSchema = z.object({
+  projectName:z.string().optional(),sessionId:z.string().nullable().optional(),sessionName:z.string().nullable().optional(),
+  knowledgeType:KnowledgeTypeSchema.optional(),createdAt:z.string().optional(),updatedAt:z.string().optional(),
   projectId: z.string(),
   entityType: EntityTypeSchema,
   entityId: z.string(),
@@ -486,9 +556,9 @@ export const PersistedCitySchema = z.object({
   center: z.object({ x: z.number(), z: z.number() }),
   gridRadius: z.number().int().min(3),
   libraryTile: TileCoordSchema,
-  roads: z.record(RoadTileSchema),
-  decorations: z.record(CityDecorationTileSchema),
-  buildings: z.record(PersistedBuildingSchema),
+  roads: z.record(z.string(), RoadTileSchema),
+  decorations: z.record(z.string(), CityDecorationTileSchema),
+  buildings: z.record(z.string(), PersistedBuildingSchema),
 });
 export type PersistedCity = z.infer<typeof PersistedCitySchema>;
 
@@ -499,7 +569,7 @@ export const PersistedCountrySchema = z.object({
   center: z.object({ x: z.number(), z: z.number() }),
   radius: z.number(),
   biomeIndex: z.number().int().min(0),
-  cities: z.record(PersistedCitySchema),
+  cities: z.record(z.string(), PersistedCitySchema),
 });
 export type PersistedCountry = z.infer<typeof PersistedCountrySchema>;
 
@@ -522,7 +592,7 @@ export const PersistedCodeWorldSchema = z.object({
   worldSeed: z.number().int(),
   lastSnapshotId: z.string().nullable(),
   generationCount: z.number().int().min(1),
-  countries: z.record(PersistedCountrySchema),
+  countries: z.record(z.string(), PersistedCountrySchema),
   growthLog: z.array(WorldGrowthEventSchema),
   createdAt: z.string(),
   updatedAt: z.string(),

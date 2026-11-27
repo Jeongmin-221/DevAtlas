@@ -35,26 +35,6 @@ const CONFIG_DATA_EXTENSIONS = new Set([
   '.sh', '.bash', '.zsh', '.ps1', '.bat', '.cmd',
 ]);
 
-const SENSITIVE_BASENAMES = new Set([
-  '.env',
-  '.env.local',
-  '.env.development',
-  '.env.development.local',
-  '.env.production',
-  '.env.production.local',
-  '.env.test.local',
-  'id_rsa',
-  'id_ed25519',
-  'id_dsa',
-  'credentials.json',
-  'secrets.json',
-  'secrets.yaml',
-  'secrets.yml',
-  'service-account.json',
-]);
-
-const SENSITIVE_EXTENSIONS = new Set(['.pem', '.key', '.p12', '.pfx', '.crt', '.cer', '.jks', '.keystore']);
-
 const DOC_DIR_SEGMENTS = new Set(['docs', 'doc', 'documentation', 'adr', 'adrs', 'rfcs', 'specs', 'reports', 'qa']);
 const AGENT_META_DIR_SEGMENTS = new Set(['.claude', '.agents', '.agent', '.cursor', '.codex', '.gemini', '.windsurf', '.copilot', '.kiro']);
 const TEST_DIR_SEGMENTS = new Set(['test', 'tests', '__tests__', 'e2e', 'playwright', 'cypress', 'spec', 'specs']);
@@ -97,26 +77,7 @@ const AUXILIARY_CONFIG_BASENAMES = new Set([
   'manifest.webmanifest',
 ]);
 
-/**
- * 민감한 설정 파일 및 인증정보 여부를 판별한다.
- * .env.example / .env.sample 은 예시 파일이므로 허용하되, 실제 .env / 비밀키 / credential 파일은 차단한다.
- */
-export function isSensitiveFile(relativePosixPath: string): boolean {
-  const base = path.posix.basename(relativePosixPath).toLowerCase();
-  const ext = path.posix.extname(base);
-
-  if (base === '.env.example' || base === '.env.sample' || base === '.env.template') {
-    return false;
-  }
-  if (SENSITIVE_BASENAMES.has(base)) return true;
-  if (base.startsWith('.env.')) return true;
-  if (SENSITIVE_EXTENSIONS.has(ext)) return true;
-  if (/(^|[._-])(secret|secrets|credential|credentials|private[_-]?key)([._-]|$)/.test(base)) {
-    // 소스 코드 파일(예: secret-helper.ts)은 제외하고 설정/문서/데이터 파일만 차단
-    if (!CODE_EXTENSIONS.has(ext)) return true;
-  }
-  return false;
-}
+export { isSensitiveFile } from '@devatlas/shared';
 
 export function isResourceExtension(ext: string): boolean {
   return RESOURCE_EXTENSIONS.has(ext.toLowerCase());

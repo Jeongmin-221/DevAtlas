@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import {
   CreateKnowledgeInputSchema,
+  KnowledgeQuerySchema,
   DocumentCategorySchema,
   KnowledgeStatusSchema,
   KnowledgeTypeSchema,
@@ -20,6 +21,7 @@ export function registerKnowledgeRoutes(app: FastifyInstance, core: CoreContext)
   app.get<{
     Params: { projectId: string };
     Querystring: {
+      sessionId?:string;tags?:string;from?:string;to?:string;dateField?:string;sortBy?:string;sortOrder?:string;offset?:string;
       type?: string;
       status?: string;
       docCategory?: string;
@@ -55,16 +57,12 @@ export function registerKnowledgeRoutes(app: FastifyInstance, core: CoreContext)
             ? false
             : undefined;
 
-      const items = core.knowledge.list(project.id, {
-        type: type?.success ? type.data : undefined,
-        status: status?.success ? status.data : undefined,
-        docCategory: docCategory?.success ? docCategory.data : undefined,
-        isAutoCollected,
-        sourceExists,
-        tag: req.query.tag?.trim() || undefined,
-        query: req.query.q?.trim() || undefined,
-        limit: limit && Number.isFinite(limit) ? limit : undefined,
-      });
+      const filters=KnowledgeQuerySchema.safeParse({type:req.query.type,status:req.query.status,docCategory:req.query.docCategory,
+        sessionId:req.query.sessionId==='none'?null:req.query.sessionId,tags:req.query.tags?.split(',').map(tag=>tag.trim()).filter(Boolean),tag:req.query.tag,
+        query:req.query.q,from:req.query.from,to:req.query.to,dateField:req.query.dateField,sortBy:req.query.sortBy,sortOrder:req.query.sortOrder,
+        limit:req.query.limit,offset:req.query.offset,isAutoCollected,sourceExists});
+      if(!filters.success)return reply.code(400).send({error:filters.error.flatten()});
+      const items = core.knowledge.list(project.id,filters.data);
 
       return { items };
     },
@@ -172,8 +170,16 @@ export function registerKnowledgeRoutes(app: FastifyInstance, core: CoreContext)
       try {
         const result = core.knowledge.readArtifact(project.id, req.params.id, req.params.relativePath);
         if (!result) return reply.code(404).send({ error: 'Artifact not found' });
-        reply.header('Content-Type', result.artifact.mimeType);
-        reply.header('Content-Disposition', `inline; filename="${encodeURIComponent(result.artifact.name)}"`);
+        // Attachments are untrusted, including MIME and names supplied by old clients.
+        const name = result.artifact.name.split(String.fromCharCode(92)).join('/').split('/').pop()!
+          .replace(/[\x00-\x1f\x7f]/g, '').slice(0, 160) || 'attachment';
+        const encoded = encodeURIComponent(name).replace(/['()*]/g, c => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+        reply.header('Content-Type', 'application/octet-stream');
+        reply.header('Content-Disposition', `attachment; filename="download"; filename*=UTF-8''${encoded}`);
+        reply.header('X-Content-Type-Options', 'nosniff');
+        reply.header('Content-Security-Policy', "sandbox; default-src 'none'; frame-ancestors 'none'");
+        reply.header('Cross-Origin-Resource-Policy', 'same-origin');
+        reply.header('Cache-Control', 'private, no-store');
         return reply.send(result.data);
       } catch (err) {
         return reply.code(403).send({ error: err instanceof Error ? err.message : String(err) });
