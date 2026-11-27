@@ -2,7 +2,7 @@ import { normalizePosixPath } from '@devatlas/shared';
 import React from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { BookOpen, Code2, Lightbulb } from 'lucide-react';
+import { BookOpen, Lightbulb } from 'lucide-react';
 import { useWorkspaceStore } from '../stores/workspace';
 
 interface EntityMarkdownProps {
@@ -33,7 +33,7 @@ export const EntityMarkdown: React.FC<EntityMarkdownProps> = ({ content, categor
   );
 
   return (
-    <div className="prose prose-invert max-w-none text-sm leading-relaxed text-[var(--text-primary)] [&_code]:rounded [&_code]:bg-[var(--bg-elevated)] [&_code]:px-1.5 [&_code]:py-0.5 [&_code]:text-xs [&_h1]:text-lg [&_h1]:font-bold [&_h2]:mt-4 [&_h2]:text-base [&_h2]:font-semibold [&_h3]:mt-3 [&_h3]:text-sm [&_h3]:font-semibold [&_ul]:list-disc [&_ul]:pl-5 [&_blockquote]:border-l-2 [&_blockquote]:border-[var(--border-strong)] [&_blockquote]:pl-3 [&_blockquote]:text-[var(--text-secondary)]">
+    <div className="max-w-none text-[inherit] leading-[inherit] [&_p]:my-2 [&_p:first-child]:mt-0 [&_p:last-child]:mb-0 [&_code]:rounded [&_code]:bg-[var(--bg-2)] [&_code]:px-1.5 [&_code]:py-0.5 [&_code]:font-[family-name:var(--font-mono)] [&_code]:text-[0.85em] [&_pre]:overflow-auto [&_pre]:rounded-md [&_pre]:bg-[var(--bg-2)] [&_pre]:p-2.5 [&_h1]:text-lg [&_h1]:font-bold [&_h2]:mt-4 [&_h2]:text-base [&_h2]:font-semibold [&_h3]:mt-3 [&_h3]:text-sm [&_h3]:font-semibold [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:list-decimal [&_ol]:pl-5 [&_table]:border-collapse [&_td]:border [&_td]:border-[var(--line)] [&_td]:px-2 [&_th]:border [&_th]:border-[var(--line)] [&_th]:px-2 [&_blockquote]:border-l-2 [&_blockquote]:border-[var(--line-2)] [&_blockquote]:pl-3 [&_blockquote]:text-[var(--fg-2)]">
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         urlTransform={(url) => url}
@@ -51,7 +51,8 @@ export const EntityMarkdown: React.FC<EntityMarkdownProps> = ({ content, categor
                   <button
                     type="button"
                     onClick={() => jumpToKnowledge(target)}
-                    className="mx-0.5 inline-flex items-center gap-1 rounded-md border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-xs font-medium text-amber-200 hover:bg-amber-500/25 cursor-pointer"
+                    className="badge mx-0.5 cursor-pointer border-0 align-baseline"
+                    style={{ color: 'var(--g1)' }}
                   >
                     <Lightbulb className="h-3 w-3" />
                     {children}
@@ -63,7 +64,8 @@ export const EntityMarkdown: React.FC<EntityMarkdownProps> = ({ content, categor
                   <button
                     type="button"
                     onClick={() => jumpToWikiPage(target)}
-                    className="mx-0.5 inline-flex items-center gap-1 rounded-md border border-purple-500/40 bg-purple-500/15 px-1.5 py-0.5 text-xs font-medium text-purple-200 hover:bg-purple-500/25 cursor-pointer"
+                    className="badge mx-0.5 cursor-pointer border-0 align-baseline"
+                    style={{ color: 'var(--fg)' }}
                   >
                     <BookOpen className="h-3 w-3" />
                     {children}
@@ -83,9 +85,8 @@ export const EntityMarkdown: React.FC<EntityMarkdownProps> = ({ content, categor
                 <button
                   type="button"
                   onClick={() => jumpToCodeNode(canonicalKey, catKey)}
-                  className="mx-0.5 inline-flex items-center gap-1 rounded-md border border-sky-500/40 bg-sky-500/15 px-1.5 py-0.5 text-xs font-mono text-sky-200 hover:bg-sky-500/25 cursor-pointer"
+                  className="code-link mx-0.5 align-baseline"
                 >
-                  <Code2 className="h-3 w-3" />
                   {children}
                 </button>
               );
@@ -96,7 +97,7 @@ export const EntityMarkdown: React.FC<EntityMarkdownProps> = ({ content, categor
                 href={href}
                 target="_blank"
                 rel="noreferrer"
-                className="text-[var(--accent)] underline hover:opacity-80"
+                className="text-[var(--accent)] underline hover:text-[var(--accent-2)]"
               >
                 {children}
               </a>

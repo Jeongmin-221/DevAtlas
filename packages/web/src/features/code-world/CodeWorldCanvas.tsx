@@ -1,21 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import {
-  ArrowLeft,
-  BookOpen,
-  ChevronRight,
-  Globe,
-  Orbit,
-  Pause,
-  Play,
-  Plus,
-  Plane,
-  RefreshCw,
-  TrainFront,
-  Bus,
-  X,
-} from 'lucide-react';
+import { ChevronLeft, Locate, Minus, Plane, Plus, TrainFront, Bus, X } from 'lucide-react';
+import { GovBadge, GovIcon, useIsMobile } from '../../components/space/primitives';
 import type { CodeEdgeKind } from '@devatlas/shared';
 import {
   addAmbientCottage,
@@ -23,6 +10,7 @@ import {
   addCoastalPierAndBoat,
   addCodeBuilding,
   addCountryAirstrip,
+  addGovernmentBuilding,
   addMiniPolyPark,
   addParkingLot,
   addStreetLamp,
@@ -75,16 +63,39 @@ import {
   type KenneyCityPack,
 } from './glb-city-assets';
 
+/** 중앙정부(프로젝트 LLM 위키 본청) 표시 정보 — 위키 데이터에서 그대로 집계 */
+export interface GovernmentInfo {
+  pageCount: number;
+  staleCount: number;
+  snapshotCommit: string | null;
+  pages: Array<{ slug: string; title: string; category: string; stale: boolean }>;
+}
+
 interface CodeWorldCanvasProps {
   world: CodeWorldModel;
   planetBiome?: PlanetBiomePalette;
+  projectName: string;
+  projectColor: string;
+  government: GovernmentInfo;
   selectedNodeKey: string | null;
   onSelectNode: (key: string | null) => void;
   onOpenWikiPage: (slug: string) => void;
   onStartNewWiki: (canonicalKey: string) => void;
   onBackToSolarSystem?: () => void;
-  onRegenerateWorld?: () => void;
-  isRegenerating?: boolean;
+  animateTraffic?: boolean;
+  /** 선택 요소(건물·국가)의 화면 좌표 — 선택 카드를 요소 옆에 붙이기 위함 */
+  onSelectionAnchor?: (pos: { x: number; y: number } | null) => void;
+  /** 하단 도크 오른쪽 여백 등 공간 크롬이 차지하는 영역 */
+  hideChrome?: boolean;
+}
+
+/** 수도 = root 국가(없으면 파일 수가 가장 많은 국가)에서 건물이 가장 많은 도시 */
+export function findCapitalCityId(world: CodeWorldModel): string | null {
+  const root = world.countryByKey.get('category:root');
+  const pool =
+    root && root.cities.length > 0 ? root : [...world.countries].sort((a, b) => b.fileCount - a.fileCount)[0];
+  if (!pool || pool.cities.length === 0) return null;
+  return [...pool.cities].sort((a, b) => b.buildings.length - a.buildings.length)[0]!.id;
 }
 
 interface ProjectedWorldLabel {
@@ -93,7 +104,7 @@ interface ProjectedWorldLabel {
   sub?: string;
   x: number;
   y: number;
-  kind: 'country' | 'city' | 'building' | 'library';
+  kind: 'country' | 'city' | 'building' | 'library' | 'government';
   highlighted: boolean;
 }
 
@@ -115,7 +126,7 @@ interface LabelAnchor {
   text: string;
   sub?: string;
   pos: THREE.Vector3;
-  kind: 'country' | 'city' | 'building' | 'library';
+  kind: 'country' | 'city' | 'building' | 'library' | 'government';
   countryKey: string;
   cityId?: string;
   highlighted: boolean;
@@ -219,13 +230,17 @@ function invisibleHit(geo: THREE.BufferGeometry, userData: Record<string, unknow
 export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
   world,
   planetBiome,
+  projectName,
+  projectColor,
+  government,
   selectedNodeKey,
   onSelectNode,
   onOpenWikiPage,
   onStartNewWiki,
   onBackToSolarSystem,
-  onRegenerateWorld,
-  isRegenerating = false,
+  animateTraffic: animateTrafficProp,
+  onSelectionAnchor,
+  hideChrome = false,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const biomeTheme = useMemo(() => resolveWorldBiomeTheme(planetBiome), [planetBiome]);
@@ -234,7 +249,13 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
   const [level, setLevel] = useState<CodeWorldLevel>('world');
   const [activeCountryKey, setActiveCountryKey] = useState<string | null>(null);
   const [activeCityId, setActiveCityId] = useState<string | null>(null);
-  const [animateTraffic, setAnimateTraffic] = useState<boolean>(true);
+  const animateTraffic = animateTrafficProp ?? true;
+  const [selectedGov, setSelectedGov] = useState<boolean>(false);
+  const isMobile = useIsMobile();
+  const capitalCityId = useMemo(() => findCapitalCityId(world), [world]);
+  const governmentRef = useRef(government);
+  governmentRef.current = government;
+  const govVisualKey = `${government.pageCount === 0 ? 'e' : 'w'}${government.staleCount > 0 ? 's' : ''}`;
   const [selectedRoute, setSelectedRoute] = useState<TransportRoute | null>(null);
   const [selectedLibrary, setSelectedLibrary] = useState<CityLibrary | null>(null);
   const [labels, setLabels] = useState<ProjectedWorldLabel[]>([]);
@@ -316,6 +337,7 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
     selectedNodeKey,
     animateTraffic,
     onSelectNode,
+    onSelectionAnchor,
   });
   stateRef.current = {
     level,
@@ -324,6 +346,7 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
     selectedNodeKey,
     animateTraffic,
     onSelectNode,
+    onSelectionAnchor,
   };
 
   const sceneRefs = useRef<{
@@ -465,6 +488,17 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
       if (!hit) {
         setSelectedRoute(null);
         setSelectedLibrary(null);
+        setSelectedGov(false);
+        stateRef.current.onSelectNode(null);
+        return;
+      }
+      setSelectedGov(false);
+
+      if (hit.pickType === 'government') {
+        setSelectedRoute(null);
+        setSelectedLibrary(null);
+        stateRef.current.onSelectNode(null);
+        setSelectedGov(true);
         return;
       }
 
@@ -478,6 +512,7 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
         stateRef.current.onSelectNode(canonicalKey);
       } else if (hit.pickType === 'library') {
         const lib = hit.library as CityLibrary;
+        stateRef.current.onSelectNode(null);
         setSelectedRoute(null);
         setSelectedLibrary(lib);
         setActiveCountryKey(lib.countryKey);
@@ -608,7 +643,7 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
         const candidates = refs.labelAnchors
           .map((a) => ({ anchor: a, dist: camera.position.distanceTo(a.pos) }))
           .filter(({ anchor, dist }) => {
-            if (anchor.highlighted) return true;
+            if (anchor.highlighted || anchor.kind === 'government') return true;
             if (curLevel === 'world') return anchor.kind === 'country';
             if (curLevel === 'country') {
               if (anchor.kind === 'country' && anchor.countryKey !== cKey) return dist < 260;
@@ -621,8 +656,10 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
             return false;
           })
           .sort((a, b) => {
-            const pA = a.anchor.highlighted ? 1000 : a.anchor.kind === 'library' ? 700 : 120 - a.dist;
-            const pB = b.anchor.highlighted ? 1000 : b.anchor.kind === 'library' ? 700 : 120 - b.dist;
+            const rank = (x: { anchor: LabelAnchor; dist: number }) =>
+              x.anchor.kind === 'government' ? 2000 : x.anchor.highlighted ? 1000 : x.anchor.kind === 'library' ? 700 : 120 - x.dist;
+            const pA = rank(a);
+            const pB = rank(b);
             return pB - pA;
           })
           .slice(0, 26);
@@ -634,7 +671,7 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
           const sx = (tmpProj.x * 0.5 + 0.5) * w;
           const sy = (-tmpProj.y * 0.5 + 0.5) * h;
           if (sx < -40 || sx > w + 40 || sy < -20 || sy > h + 20) continue;
-          if (!anchor.highlighted) {
+          if (!anchor.highlighted && anchor.kind !== 'government') {
             const overlaps = nextLabels.some(
               (other) => Math.abs(other.x - sx) < 112 && Math.abs(other.y - sy) < 26,
             );
@@ -652,6 +689,12 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
           if (nextLabels.length >= 16) break;
         }
         setLabels(nextLabels);
+        const selKey = stateRef.current.selectedNodeKey;
+        const anchorCb = stateRef.current.onSelectionAnchor;
+        if (anchorCb) {
+          const selLabel = selKey ? nextLabels.find((l) => l.id === selKey) : undefined;
+          anchorCb(selLabel ? { x: selLabel.x, y: selLabel.y } : null);
+        }
       }
     };
     const onVisibilityChange = () => {
@@ -1010,16 +1053,33 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
           for (const rz of roadZs) batch.addBox(city.worldX, 0.435, city.worldZ + rz, halfW * 2, 0.05, 1.55, '#5b636b');
         }
 
-        // 도시 LLM 위키 도서관: 기둥·돔을 가진 고전 양식 랜드마크 + 광장 + 가로수
+        // 도시 시청(모듈 위키 분관) · 수도는 중앙정부(프로젝트 위키 본청) — 광장 + 가로수
         const lib = city.library;
         batch.addBox(lib.worldX, 0.4, lib.worldZ, 3.5, 0.1, 3.5, '#e6dcc6');
-        addCityWikiLibrary(batch, { x: lib.worldX, y: 0.42, z: lib.worldZ, hasWiki: lib.hasWiki });
-        cityTree(lib.worldX - 1.55, 0.42, lib.worldZ + 1.5, 0.7, 2);
-        cityTree(lib.worldX + 1.55, 0.42, lib.worldZ + 1.5, 0.7, 4);
-        const libHit = invisibleHit(new THREE.BoxGeometry(3.0, 3.6, 2.8), { pickType: 'library', library: lib });
-        libHit.position.set(lib.worldX, 2.0, lib.worldZ);
-        refs.cityGroup.add(libHit);
-        libraryHits.push(libHit);
+        if (city.id === capitalCityId) {
+          const gov = governmentRef.current;
+          addGovernmentBuilding(batch, {
+            x: lib.worldX,
+            y: 0.42,
+            z: lib.worldZ,
+            flagColor: projectColor,
+            stale: gov.staleCount > 0,
+            empty: gov.pageCount === 0,
+            scale: 0.76,
+          });
+          const govHit = invisibleHit(new THREE.BoxGeometry(3.4, 4.6, 3.2), { pickType: 'government' });
+          govHit.position.set(lib.worldX, 2.6, lib.worldZ);
+          refs.cityGroup.add(govHit);
+          libraryHits.push(govHit);
+        } else {
+          addCityWikiLibrary(batch, { x: lib.worldX, y: 0.42, z: lib.worldZ, hasWiki: lib.hasWiki });
+          cityTree(lib.worldX - 1.55, 0.42, lib.worldZ + 1.5, 0.7, 2);
+          cityTree(lib.worldX + 1.55, 0.42, lib.worldZ + 1.5, 0.7, 4);
+          const libHit = invisibleHit(new THREE.BoxGeometry(3.0, 3.6, 2.8), { pickType: 'library', library: lib });
+          libHit.position.set(lib.worldX, 2.0, lib.worldZ);
+          refs.cityGroup.add(libHit);
+          libraryHits.push(libHit);
+        }
 
         // 소스코드 건물 (entranceRoad를 정면으로 바라보도록 정렬)
         for (const b of city.buildings) {
@@ -1107,7 +1167,7 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
     refs.cityGroup.updateMatrixWorld(true);
     refs.renderer.shadowMap.needsUpdate = true;
     refs.artifacts = artifacts;
-  }, [world, terrainPlan, kenneyPack, biomeTheme]);
+  }, [world, terrainPlan, kenneyPack, biomeTheme, capitalCityId, projectColor, govVisualKey]);
 
   // 4. 오버레이 레이어: 선택 강조·교통수단·라벨·피킹 대상 (탐색/선택 변경 시 가볍게 재구성)
   useEffect(() => {
@@ -1130,6 +1190,9 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
         if (r.targetId === selectedNodeKey) connectedBuildings.add(r.sourceId);
       }
     }
+
+    const govHit = refs.cityGroup.children.find((c) => c.userData?.pickType === 'government');
+    if (govHit) pickables.push(govHit);
 
     for (const country of world.countries) {
       const inActiveCountry = activeCountryKey === country.key;
@@ -1162,16 +1225,29 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
           cityId: city.id,
           highlighted: isCurrentCity,
         });
-        labelAnchors.push({
-          id: city.library.id,
-          text: `${city.name} 위키 도서관`,
-          sub: city.library.hasWiki ? `${city.library.wikiPages.length}개` : '미작성',
-          pos: new THREE.Vector3(city.library.worldX, 4.4, city.library.worldZ),
-          kind: 'library',
-          countryKey: country.key,
-          cityId: city.id,
-          highlighted: selectedLibrary?.id === city.library.id,
-        });
+        if (city.id === capitalCityId) {
+          labelAnchors.push({
+            id: 'government',
+            text: '중앙정부',
+            sub: government.staleCount > 0 ? String(government.staleCount) : undefined,
+            pos: new THREE.Vector3(city.library.worldX, 5.4, city.library.worldZ),
+            kind: 'government',
+            countryKey: country.key,
+            cityId: city.id,
+            highlighted: selectedGov,
+          });
+        } else {
+          labelAnchors.push({
+            id: city.library.id,
+            text: `${city.name} 시청`,
+            sub: city.library.hasWiki ? `${city.library.wikiPages.length}` : undefined,
+            pos: new THREE.Vector3(city.library.worldX, 4.4, city.library.worldZ),
+            kind: 'library',
+            countryKey: country.key,
+            cityId: city.id,
+            highlighted: selectedLibrary?.id === city.library.id,
+          });
+        }
 
         for (const b of city.buildings) {
           const isSel = selectedNodeKey === b.canonicalKey;
@@ -1345,6 +1421,9 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
     selectedNodeKey,
     selectedRoute,
     selectedLibrary,
+    selectedGov,
+    capitalCityId,
+    government.staleCount,
     level,
   ]);
 
@@ -1353,6 +1432,14 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
     const refs = sceneRefs.current;
     if (!refs) return;
 
+    const capital = capitalCityId ? world.cityById.get(capitalCityId) : null;
+    if (selectedGov && capital) {
+      const gx = capital.library.worldX;
+      const gz = capital.library.worldZ;
+      refs.camTargetGoal = new THREE.Vector3(gx, 2.2, gz);
+      refs.camPosGoal = new THREE.Vector3(gx + 9, 12, gz + 17);
+      return;
+    }
     if (level === 'city' && activeCity) {
       const selBuilding = selectedNodeKey ? world.buildingByKey.get(selectedNodeKey) : null;
       if (selBuilding && selBuilding.cityId === activeCity.id) {
@@ -1381,294 +1468,410 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
       const centerX = Number.isFinite(minX) ? (minX + maxX) / 2 : 0;
       const centerZ = Number.isFinite(minZ) ? (minZ + maxZ) / 2 : 0;
       const span = Number.isFinite(minX) ? Math.max(maxX - minX, maxZ - minZ) * 0.55 : 60;
-      const d = Math.min(440, Math.max(80, span * 1.38));
+      // 세로 화면(모바일)은 가로 시야가 좁아 세계 전체가 들어오도록 거리를 늘린다
+      const portrait = Math.min(1.9, Math.max(1, 1.1 / Math.max(0.35, refs.camera.aspect)));
+      const d = Math.min(600, Math.max(80, span * 1.38) * portrait);
       refs.camTargetGoal = new THREE.Vector3(centerX, 0, centerZ);
       refs.camPosGoal = new THREE.Vector3(centerX, d * 0.72, centerZ + d * 0.8);
     }
-  }, [level, activeCountry, activeCity, selectedNodeKey, world, biomeTheme, quality]);
+  }, [level, activeCountry, activeCity, selectedNodeKey, world, biomeTheme, quality, selectedGov, capitalCityId]);
 
-  const goBack = () => {
+  const resetSelections = () => {
     setSelectedRoute(null);
     setSelectedLibrary(null);
-    if (level === 'city') {
-      setLevel('country');
-      setActiveCityId(null);
-    } else if (level === 'country') {
-      setLevel('world');
-      setActiveCountryKey(null);
-    }
+    setSelectedGov(false);
   };
+
+  const goWorld = () => {
+    resetSelections();
+    setLevel('world');
+    setActiveCountryKey(null);
+    setActiveCityId(null);
+    onSelectNode(null);
+  };
+
+  const goCountry = () => {
+    resetSelections();
+    setLevel('country');
+    setActiveCityId(null);
+  };
+
+  const zoomBy = (factor: number) => {
+    const refs = sceneRefs.current;
+    if (!refs) return;
+    const { camera, controls } = refs;
+    const offset = camera.position.clone().sub(controls.target);
+    const len = THREE.MathUtils.clamp(offset.length() * factor, controls.minDistance, controls.maxDistance);
+    refs.camPosGoal = controls.target.clone().add(offset.setLength(len));
+  };
+
+  // F = 세계 지도로 · Esc = 선택 해제 (입력 중에는 무시)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key === 'f' || e.key === 'F') {
+        setSelectedRoute(null);
+        setSelectedLibrary(null);
+        setSelectedGov(false);
+        setLevel('world');
+        setActiveCountryKey(null);
+        setActiveCityId(null);
+      } else if (e.key === 'Escape') {
+        setSelectedRoute(null);
+        setSelectedLibrary(null);
+        setSelectedGov(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  const crumbs: Array<{ label: string; current: boolean; go?: () => void; mono?: boolean }> = [
+    { label: '세계 지도', current: level === 'world', go: goWorld },
+  ];
+  if (activeCountry && level !== 'world') crumbs.push({ label: activeCountry.name, current: level === 'country', go: goCountry, mono: true });
+  if (activeCity && level === 'city') crumbs.push({ label: activeCity.name, current: true, mono: true });
+
+  const govLabel = labels.find((l) => l.kind === 'government');
+  const cardTop = (y: number, h: number) => Math.max(60, Math.min(y - 40, (containerRef.current?.clientHeight ?? 800) - h - 80));
+  const cardLeft = (x: number, w: number) => {
+    const cw = containerRef.current?.clientWidth ?? 1280;
+    return x + 40 + w < cw - 14 ? x + 40 : Math.max(14, x - 40 - w);
+  };
+
+  const govCard = selectedGov ? (
+    <div className="flex flex-col gap-2.5">
+      <div className="flex items-center gap-2.5">
+        <GovBadge size={30} radius={8} />
+        <div className="min-w-0 flex-1">
+          <div className="truncate text-[14.5px] font-[650]">{projectName} 중앙정부</div>
+          <div className="dim text-xs">프로젝트 LLM 위키 · 수도({activeCountry?.name ?? world.cityById.get(capitalCityId ?? '')?.countryKey.replace(/^category:/, '') ?? 'root'})</div>
+        </div>
+        <button type="button" className="btn ghost ic" onClick={() => setSelectedGov(false)} aria-label="닫기">
+          <X className="h-4 w-4" />
+        </button>
+      </div>
+      <div className="grid grid-cols-3 gap-1.5">
+        <div className="rounded-md bg-[var(--bg-2)] px-2 py-1.5">
+          <div className="font-semibold">{government.pageCount}</div>
+          <div className="dim text-[11px]">문서</div>
+        </div>
+        <div className="rounded-md bg-[var(--bg-2)] px-2 py-1.5">
+          <div className={`font-semibold ${government.staleCount > 0 ? 'text-[var(--warn)]' : ''}`}>{government.staleCount}</div>
+          <div className="dim text-[11px]">검토 필요</div>
+        </div>
+        <div className="rounded-md bg-[var(--bg-2)] px-2 py-1.5">
+          <div className="mono truncate font-semibold">{government.snapshotCommit ? government.snapshotCommit.slice(0, 7) : '—'}</div>
+          <div className="dim text-[11px]">스냅샷</div>
+        </div>
+      </div>
+      {government.pages.length > 0 ? (
+        <div className="flex flex-col gap-0.5">
+          {government.pages.slice(0, 4).map((p) => (
+            <button key={p.slug} type="button" className="ni" style={{ height: isMobile ? 44 : 28 }} onClick={() => onOpenWikiPage(p.slug)}>
+              <span className="min-w-0 flex-1 truncate text-[var(--fg)]">{p.title}</span>
+              {p.stale && <span className="dot text-[var(--warn)]" style={{ width: 6, height: 6 }} />}
+            </button>
+          ))}
+        </div>
+      ) : (
+        <p className="dim m-0 text-xs">아직 위키 문서가 없습니다 (공사 중). 직접 또는 MCP로 작성하면 이곳에 모입니다.</p>
+      )}
+      <button
+        type="button"
+        className={`btn pri justify-center ${isMobile ? 'tl' : ''}`}
+        onClick={() => onOpenWikiPage(government.pages[0]?.slug ?? 'overview')}
+      >
+        <GovIcon size={15} /> 위키 열기
+      </button>
+    </div>
+  ) : null;
+
+  const hallCard = selectedLibrary ? (
+    <div className="flex flex-col gap-2">
+      <div className="flex items-center gap-2">
+        <GovIcon size={15} />
+        <span className="flex-1 truncate font-semibold">{selectedLibrary.cityName} 시청</span>
+        <span className="badge">분관</span>
+        <button type="button" className="btn ghost ic" onClick={() => setSelectedLibrary(null)} aria-label="닫기">
+          <X className="h-4 w-4" />
+        </button>
+      </div>
+      <p className="muted m-0 text-[12.5px] leading-[1.55]">이 도시(모듈)를 설명하는 위키 문서로 바로 이동합니다. 중앙정부와 같은 위키 데이터를 씁니다.</p>
+      {selectedLibrary.hasWiki ? (
+        <div className="flex flex-col gap-0.5">
+          {selectedLibrary.wikiPages.map((p) => (
+            <button key={p.id} type="button" className="ni" style={{ height: isMobile ? 44 : 28 }} onClick={() => onOpenWikiPage(p.slug)}>
+              <span className="min-w-0 flex-1 truncate text-[var(--fg)]">{p.title}</span>
+              <span className="dim text-[11px]">{p.category}</span>
+            </button>
+          ))}
+        </div>
+      ) : (
+        <button type="button" className="btn justify-center" onClick={() => onStartNewWiki(selectedLibrary.countryKey)}>
+          <Plus className="h-3.5 w-3.5" /> 이 모듈 위키 작성
+        </button>
+      )}
+    </div>
+  ) : null;
+
+  const routeCard = selectedRoute ? (
+    <div className="flex flex-col gap-2 text-[12.5px]">
+      <div className="flex items-center gap-2">
+        {selectedRoute.mode === 'airplane' ? (
+          <Plane className="h-4 w-4 text-[var(--info)]" />
+        ) : selectedRoute.mode === 'train' ? (
+          <TrainFront className="h-4 w-4 text-[var(--g4)]" />
+        ) : (
+          <Bus className="h-4 w-4 text-[var(--g3)]" />
+        )}
+        <span className="flex-1 font-semibold">
+          {selectedRoute.mode === 'airplane' ? '국가 간 항공 관계' : selectedRoute.mode === 'train' ? '도시 간 철도 관계' : '파일 간 버스 관계'}
+        </span>
+        <button type="button" className="btn ghost ic" onClick={() => setSelectedRoute(null)} aria-label="닫기">
+          <X className="h-4 w-4" />
+        </button>
+      </div>
+      <div className="flex items-center gap-2">
+        <span style={{ width: 16, borderTop: `2.5px solid ${ROUTE_COLORS[selectedRoute.kind]}` }} />
+        <span className="mono min-w-0 flex-1 truncate">
+          {selectedRoute.sourceLabel} → {selectedRoute.targetLabel}
+        </span>
+        <span className="dim">
+          {selectedRoute.kind} {selectedRoute.weight}
+        </span>
+      </div>
+      <p className="dim m-0 text-[11.5px]">정적 코드 분석으로 확인된 관계 방향입니다 (런타임 호출 빈도가 아님).</p>
+    </div>
+  ) : null;
+
+  const floatingCard = govCard ?? hallCard ?? routeCard;
+  const floatingPos =
+    govCard && govLabel
+      ? { left: cardLeft(govLabel.x, 300), top: cardTop(govLabel.y, 330) }
+      : { left: 14, top: 104 };
 
   return (
     <div className="relative h-full w-full overflow-hidden">
       <div ref={containerRef} className="h-full w-full touch-none" />
 
-      {/* 상단 탐색 경로(Breadcrumb) 및 교통 제어 오버레이 */}
-      <div className="absolute left-3 top-3 z-20 flex flex-wrap items-center gap-1.5 rounded-xl border border-slate-900/15 bg-white/88 px-2.5 py-1.5 text-xs text-slate-800 shadow-md backdrop-blur">
-        {onBackToSolarSystem && (
-          <>
+      {/* 3D 좌표 투영 라벨 — 국가 · 도시 · 시청 · 중앙정부 핀 */}
+      <div className="pointer-events-none absolute inset-0 overflow-hidden" hidden={hideChrome}>
+        {labels.map((lbl) =>
+          lbl.kind === 'government' ? (
             <button
+              key={lbl.id}
               type="button"
-              onClick={onBackToSolarSystem}
-              className="inline-flex items-center gap-1 rounded-md bg-slate-900 px-2 py-1 font-medium text-sky-200 hover:bg-slate-800 cursor-pointer"
-              title="전체 프로젝트 태양계로 복귀"
-            >
-              <Orbit className="h-3.5 w-3.5" /> 태양계
-            </button>
-            <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
-          </>
-        )}
-        {level !== 'world' && (
-          <button
-            type="button"
-            onClick={goBack}
-            className="inline-flex items-center gap-1 rounded-md bg-slate-100 px-2 py-1 font-medium text-slate-700 hover:bg-slate-200 cursor-pointer"
-          >
-            <ArrowLeft className="h-3.5 w-3.5" /> 상위
-          </button>
-        )}
-        <button
-          type="button"
-          onClick={() => {
-            setLevel('world');
-            setActiveCountryKey(null);
-            setActiveCityId(null);
-            setSelectedRoute(null);
-            setSelectedLibrary(null);
-          }}
-          className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium cursor-pointer ${
-            level === 'world' ? 'bg-sky-600 text-white' : 'hover:bg-slate-100 text-slate-700'
-          }`}
-        >
-          <Globe className="h-3.5 w-3.5" /> 세계 지도
-        </button>
-
-        {activeCountry && (
-          <>
-            <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
-            <button
-              type="button"
+              aria-label={`${projectName} 중앙정부 — LLM 위키`}
               onClick={() => {
-                setLevel('country');
-                setActiveCityId(null);
-                setSelectedRoute(null);
-                setSelectedLibrary(null);
+                resetSelections();
+                onSelectNode(null);
+                setSelectedGov(true);
               }}
-              className={`rounded-md px-2 py-1 font-medium cursor-pointer ${
-                level === 'country' ? 'bg-sky-600 text-white' : 'hover:bg-slate-100 text-slate-700'
-              }`}
+              className="pointer-events-auto absolute z-30 flex cursor-pointer flex-col items-center border-0 bg-transparent p-0"
+              style={{ transform: `translate(${lbl.x}px, ${lbl.y}px) translate(-50%, -100%)`, left: 0, top: 0 }}
             >
-              {activeCountry.name}
-            </button>
-          </>
-        )}
-
-        {activeCity && (
-          <>
-            <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
-            <span className="rounded-md bg-sky-600 px-2 py-1 font-medium text-white">
-              {activeCity.name}
-            </span>
-          </>
-        )}
-
-        <span className="mx-1 h-4 w-px bg-slate-300" />
-
-        <button
-          type="button"
-          onClick={() => setAnimateTraffic((v) => !v)}
-          className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium cursor-pointer ${
-            animateTraffic
-              ? 'bg-emerald-100 text-emerald-800 hover:bg-emerald-200'
-              : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-          }`}
-          title="정적 코드 관계 교통수단 애니메이션 전환"
-        >
-          {animateTraffic ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
-          교통 {animateTraffic ? '이동 중' : '정지'}
-        </button>
-
-        {onRegenerateWorld && (
-          <button
-            type="button"
-            disabled={isRegenerating}
-            onClick={() => {
-              if (
-                window.confirm(
-                  '현재 보존된 도시 배치를 새 시드로 완전히 재생성할까요? (일반 재분석에서는 기존 도시가 유지·성장합니다)',
-                )
-              ) {
-                onRegenerateWorld();
-              }
-            }}
-            className="inline-flex items-center gap-1 rounded-md bg-amber-100 px-2 py-1 font-medium text-amber-900 hover:bg-amber-200 disabled:opacity-50 cursor-pointer"
-            title="명시적 전체 세계 재생성"
-          >
-            <RefreshCw className={`h-3 w-3 ${isRegenerating ? 'animate-spin' : ''}`} />
-            세계 재생성
-          </button>
-        )}
-      </div>
-
-      {/* 국가 보기에서 타 국가 연결 항공편 빠른 이동 바 */}
-      {level === 'country' && activeCountry && externalCountryFlights.length > 0 && (
-        <div className="absolute right-3 top-3 z-20 max-w-xs rounded-xl border border-slate-900/15 bg-white/88 p-2.5 text-xs text-slate-800 shadow-md backdrop-blur">
-          <div className="mb-1.5 flex items-center gap-1 font-semibold text-slate-700">
-            <Plane className="h-3.5 w-3.5 text-sky-600" /> 연결된 외부 국가 ({externalCountryFlights.length})
-          </div>
-          <div className="flex flex-wrap gap-1">
-            {externalCountryFlights.slice(0, 6).map((f) => {
-              const targetKey = f.sourceId === activeCountry.key ? f.targetId : f.sourceId;
-              const targetLabel = f.sourceId === activeCountry.key ? f.targetLabel : f.sourceLabel;
-              const arrow = f.sourceId === activeCountry.key ? '→' : '←';
-              return (
-                <button
-                  key={f.id}
-                  type="button"
-                  onClick={() => {
-                    setActiveCountryKey(targetKey);
-                    setActiveCityId(null);
-                  }}
-                  className="rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] hover:border-sky-400 hover:bg-sky-50 cursor-pointer"
+              <span
+                className="inline-flex items-center gap-1.5 whitespace-nowrap font-semibold"
+                style={{
+                  height: isMobile ? 32 : 28,
+                  padding: '0 10px 0 6px',
+                  borderRadius: 16,
+                  background: 'var(--gov-ink)',
+                  color: 'var(--gov-text)',
+                  fontSize: isMobile ? 13 : 12,
+                  boxShadow: `0 0 0 1.5px var(--gov), 0 6px 16px rgba(0,0,0,.35)${lbl.highlighted ? ', 0 0 0 5px rgba(232,196,106,.35)' : ''}`,
+                }}
+              >
+                <span
+                  className="inline-flex items-center justify-center rounded-full"
+                  style={{ width: 20, height: 20, background: 'var(--gov)', color: 'var(--gov-ink)' }}
                 >
-                  {arrow} {targetLabel} ({f.weight})
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
-      {/* 3D 좌표 투영 LOD 라벨 */}
-      <div className="pointer-events-none absolute inset-0 overflow-hidden">
-        {labels.map((lbl) => (
-          <div
-            key={lbl.id}
-            style={{ transform: `translate(${lbl.x}px, ${lbl.y}px) translate(-50%, -100%)` }}
-            className={`absolute whitespace-nowrap rounded-full px-2.5 py-0.5 text-[11px] shadow-md backdrop-blur-sm ${
-              lbl.kind === 'library'
-                ? 'z-20 border border-sky-400/60 bg-sky-950/90 font-semibold text-sky-100'
-                : lbl.highlighted
-                  ? 'z-20 border border-amber-400 bg-slate-950/95 font-semibold text-amber-200'
-                  : lbl.kind === 'country' || lbl.kind === 'city'
-                    ? 'z-10 border border-white/15 bg-slate-950/82 font-semibold text-slate-100'
-                    : 'bg-slate-950/75 text-slate-200'
-            }`}
-          >
-            <span>{lbl.text}</span>
-            {lbl.sub && <span className="ml-1.5 text-[10px] opacity-75">{lbl.sub}</span>}
-          </div>
-        ))}
-      </div>
-
-      {/* 도시 내 LLM 위키 도서관 선택 패널 */}
-      {selectedLibrary && (
-        <div className="absolute bottom-14 right-3 z-30 w-80 max-w-[calc(100%-1.5rem)] rounded-xl border border-slate-900/15 bg-white/95 p-3.5 text-slate-800 shadow-xl backdrop-blur">
-          <div className="flex items-start justify-between gap-2">
-            <div>
-              <div className="flex items-center gap-1.5 text-xs font-bold text-sky-800">
-                <BookOpen className="h-4 w-4" /> {selectedLibrary.cityName} 모듈 도서관 (LLM 위키)
-              </div>
-              <p className="mt-0.5 text-[11px] text-slate-500">
-                이 도시의 모듈 개요·아키텍처·데이터 흐름 위키 문서
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => setSelectedLibrary(null)}
-              className="rounded p-1 text-slate-400 hover:bg-slate-100 cursor-pointer"
-            >
-              <X className="h-3.5 w-3.5" />
+                  <GovIcon size={13} />
+                </span>
+                중앙정부
+                {lbl.sub && (
+                  <span
+                    className="inline-flex items-center justify-center rounded-full text-[10.5px] font-bold"
+                    style={{ minWidth: 17, height: 17, padding: '0 4px', background: 'var(--dirty)', color: '#1b1d24' }}
+                    title={`검토 필요 ${lbl.sub}`}
+                  >
+                    {lbl.sub}
+                  </span>
+                )}
+              </span>
+              <span style={{ width: 2, height: 12, background: 'var(--gov)' }} />
+              <span style={{ width: 8, height: 8, borderRadius: '50%', background: 'var(--gov)', boxShadow: '0 0 0 3px rgba(232,196,106,.35)' }} />
             </button>
-          </div>
-
-          {selectedLibrary.hasWiki ? (
-            <div className="mt-2.5 space-y-1.5">
-              {selectedLibrary.wikiPages.map((p) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  onClick={() => onOpenWikiPage(p.slug)}
-                  className="flex w-full items-center justify-between rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-left text-xs hover:border-sky-400 hover:bg-sky-50 cursor-pointer"
-                >
-                  <span className="truncate font-medium text-slate-800">{p.title}</span>
-                  <span className="ml-2 shrink-0 text-[10px] text-slate-500">{p.category}</span>
-                </button>
-              ))}
-            </div>
           ) : (
-            <div className="mt-3 rounded-lg border border-dashed border-slate-300 bg-slate-50 p-3 text-center">
-              <p className="text-xs font-medium text-slate-600">
-                아직 이 모듈에 작성된 LLM 위키 문서가 없습니다.
-              </p>
-              <p className="mt-1 text-[11px] text-slate-500">
-                임의 내용은 자동 생성하지 않으며, 직접 또는 MCP를 통해 작성할 수 있습니다.
-              </p>
+            <div
+              key={lbl.id}
+              style={{ transform: `translate(${lbl.x}px, ${lbl.y}px) translate(-50%, -100%)` }}
+              className="absolute left-0 top-0 inline-flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <span
+                className="inline-flex items-center gap-1.5"
+                style={{
+                  height: lbl.kind === 'building' ? 20 : 22,
+                  padding: '0 8px',
+                  borderRadius: 5,
+                  fontSize: 11,
+                  fontFamily: lbl.kind === 'building' ? 'var(--font-mono)' : undefined,
+                  background: lbl.highlighted ? '#ffffff' : lbl.kind === 'library' ? '#2d3340' : '#1b1d24',
+                  color: lbl.highlighted ? '#15171c' : lbl.kind === 'library' ? '#e8eaed' : '#ffffff',
+                  boxShadow: lbl.highlighted ? '0 0 0 2px #4c52d9, 0 4px 12px rgba(0,0,0,.3)' : '0 2px 8px rgba(0,0,0,.25)',
+                  fontWeight: lbl.kind === 'country' || lbl.kind === 'city' || lbl.highlighted ? 600 : 500,
+                }}
+              >
+                {lbl.kind === 'library' && <GovIcon size={11} />}
+                {lbl.text}
+                {lbl.sub && <span style={{ opacity: 0.6, fontWeight: 400 }}>{lbl.sub}</span>}
+              </span>
+            </div>
+          ),
+        )}
+      </div>
+
+      {!hideChrome && (
+        <>
+          {/* 위치 브레드크럼 — 각 단계 클릭 = 그 높이로 카메라 이동 */}
+          {isMobile ? (
+            <nav
+              aria-label="위치"
+              className="float absolute left-3 z-20 flex items-center gap-1 text-[12.5px]"
+              style={{ top: 'calc(62px + env(safe-area-inset-top))', padding: '3px 10px 3px 3px', borderRadius: 18 }}
+            >
               <button
                 type="button"
-                onClick={() => onStartNewWiki(selectedLibrary.countryKey)}
-                className="mt-2.5 inline-flex items-center gap-1 rounded-md bg-sky-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-500 cursor-pointer"
+                className="btn ghost ic"
+                style={{ width: 30, height: 30, borderRadius: 15 }}
+                aria-label={level === 'world' ? '태양계로' : '상위 단계로'}
+                onClick={() => (level === 'world' ? onBackToSolarSystem?.() : level === 'city' ? goCountry() : goWorld())}
               >
-                <Plus className="h-3.5 w-3.5" /> 이 모듈 위키 작성
+                <ChevronLeft className="h-[17px] w-[17px]" />
+              </button>
+              <span className="h-3 w-3 shrink-0 rounded-full" style={{ background: projectColor }} />
+              <b className="max-w-[110px] truncate">{projectName}</b>
+              <span className="dim max-w-[120px] truncate">› {crumbs[crumbs.length - 1]!.label}</span>
+            </nav>
+          ) : (
+            <nav aria-label="위치" className="float absolute left-3.5 top-14 z-20 flex items-center gap-0.5 p-[3px]" style={{ borderRadius: 8 }}>
+              {onBackToSolarSystem && (
+                <>
+                  <button type="button" className="btn ghost" style={{ height: 26, padding: '0 8px' }} onClick={onBackToSolarSystem}>
+                    <ChevronLeft className="h-3.5 w-3.5" /> 태양계
+                  </button>
+                  <span className="dim">›</span>
+                </>
+              )}
+              <span className="inline-flex items-center gap-1.5 px-2 text-[12.5px] font-semibold">
+                <span className="h-3 w-3 rounded-full" style={{ background: projectColor }} />
+                {projectName}
+              </span>
+              {crumbs.map((c) => (
+                <React.Fragment key={c.label}>
+                  <span className="dim">›</span>
+                  {c.current ? (
+                    <span className={`badge s-acc ${c.mono ? 'mono' : ''}`} style={{ height: 24 }} aria-current="location">
+                      {c.label}
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      className={`btn ghost ${c.mono ? 'mono' : ''}`}
+                      style={{ height: 24, padding: '0 8px', fontSize: 12 }}
+                      onClick={c.go}
+                    >
+                      {c.label}
+                    </button>
+                  )}
+                </React.Fragment>
+              ))}
+            </nav>
+          )}
+
+          {/* 연결된 외부 국가(항공) 바로가기 — 국가 단계에서만 */}
+          {!isMobile && level === 'country' && activeCountry && externalCountryFlights.length > 0 && (
+            <div className="float absolute right-3.5 top-14 z-20 flex max-w-xs flex-col gap-1.5 p-2.5 text-xs">
+              <div className="flex items-center gap-1.5 font-semibold">
+                <Plane className="h-3.5 w-3.5 text-[var(--info)]" /> 연결된 국가 {externalCountryFlights.length}
+              </div>
+              <div className="flex flex-wrap gap-1">
+                {externalCountryFlights.slice(0, 6).map((f) => {
+                  const targetKey = f.sourceId === activeCountry.key ? f.targetId : f.sourceId;
+                  const targetLabel = f.sourceId === activeCountry.key ? f.targetLabel : f.sourceLabel;
+                  const arrow = f.sourceId === activeCountry.key ? '→' : '←';
+                  return (
+                    <button
+                      key={f.id}
+                      type="button"
+                      className="code-link"
+                      onClick={() => {
+                        setActiveCountryKey(targetKey);
+                        setActiveCityId(null);
+                      }}
+                    >
+                      {arrow} {targetLabel} <span className="dim">{f.weight}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* 확대 · 축소 · 세계 지도로 */}
+          {!isMobile && (
+            <div className="float absolute bottom-4 right-3.5 z-20 flex flex-col p-[3px]" style={{ borderRadius: 8 }}>
+              <button type="button" className="btn ghost ic" aria-label="확대" title="확대" onClick={() => zoomBy(0.7)}>
+                <Plus className="h-4 w-4" />
+              </button>
+              <button type="button" className="btn ghost ic" aria-label="축소" title="축소" onClick={() => zoomBy(1.4)}>
+                <Minus className="h-4 w-4" />
+              </button>
+              <button type="button" className="btn ghost ic" aria-label="세계 지도로 (F)" title="세계 지도로 (F)" onClick={goWorld}>
+                <Locate className="h-4 w-4" />
               </button>
             </div>
           )}
-        </div>
-      )}
 
-      {/* 교통 경로(비행기/기차/버스) 선택 상세 카드 */}
-      {selectedRoute && (
-        <div className="absolute bottom-14 left-3 z-30 w-80 max-w-[calc(100%-1.5rem)] rounded-xl border border-slate-900/15 bg-white/95 p-3 text-xs text-slate-800 shadow-xl backdrop-blur">
-          <div className="flex items-center justify-between">
-            <span className="inline-flex items-center gap-1.5 font-bold text-slate-800">
-              {selectedRoute.mode === 'airplane' ? (
-                <Plane className="h-3.5 w-3.5 text-sky-600" />
-              ) : selectedRoute.mode === 'train' ? (
-                <TrainFront className="h-3.5 w-3.5 text-amber-600" />
-              ) : (
-                <Bus className="h-3.5 w-3.5 text-emerald-600" />
-              )}
-              {selectedRoute.mode === 'airplane'
-                ? '국가 간 항공 의존성'
-                : selectedRoute.mode === 'train'
-                  ? '도시 간 철도 의존성'
-                  : '파일 간 버스 의존성'}
-            </span>
-            <button
-              type="button"
-              onClick={() => setSelectedRoute(null)}
-              className="rounded p-1 text-slate-400 hover:bg-slate-100 cursor-pointer"
+          {/* 중앙정부 · 시청 · 교통 선택 카드 (데스크톱) */}
+          {!isMobile && floatingCard && (
+            <div
+              key={selectedGov ? 'gov' : selectedLibrary?.id ?? selectedRoute?.id}
+              className="panel anim-card absolute z-30 p-3.5"
+              style={{
+                ...floatingPos,
+                width: 300,
+                boxShadow: 'var(--shadow)',
+                borderColor: selectedGov ? 'var(--gov)' : undefined,
+              }}
             >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </div>
-          <div className="mt-1.5 font-mono text-[11px] text-slate-700">
-            {selectedRoute.sourceLabel} → {selectedRoute.targetLabel}
-          </div>
-          <div className="mt-1 flex items-center gap-2 text-[11px] text-slate-500">
-            <span className="rounded bg-slate-100 px-1.5 py-0.5 font-medium text-slate-700">
-              {selectedRoute.kind}
-            </span>
-            <span>집계 관계 {selectedRoute.weight}건</span>
-          </div>
-          <p className="mt-1.5 rounded bg-sky-50 px-2 py-1 text-[10px] text-sky-800">
-            정적 코드 분석으로 확인된 관계 방향입니다 (런타임 호출 발생을 의미하지 않음).
-          </p>
-        </div>
+              {floatingCard}
+            </div>
+          )}
+          {isMobile && floatingCard && (
+            <section
+              aria-label="상세"
+              className="anim-sheet absolute inset-x-0 bottom-0 z-40 overflow-y-auto border-t border-[var(--line)] bg-[var(--bg-1)] px-[18px] pt-2.5"
+              style={{
+                maxHeight: '60%',
+                borderRadius: '16px 16px 0 0',
+                boxShadow: '0 -8px 30px rgba(0,0,0,.35)',
+                paddingBottom: 'calc(16px + env(safe-area-inset-bottom))',
+              }}
+            >
+              <div className="sheet-grab" style={{ marginTop: 0, marginBottom: 10 }} />
+              {floatingCard}
+            </section>
+          )}
+        </>
       )}
 
-      {/* 하단 간결 안내 바 */}
-      <div className="pointer-events-none absolute bottom-3 left-3 hidden flex-wrap items-center gap-3 rounded-lg border border-slate-900/15 bg-white/85 px-3 py-1.5 text-[11px] text-slate-700 shadow-sm backdrop-blur sm:flex">
-        <span>
-          {level === 'world'
-            ? '연속 세계 지도 · 국가 섬 클릭 시 부드럽게 확대'
-            : level === 'country'
-              ? '도시 클릭 시 도로망으로 확대 · 인접 도시와 철도/기차 실시간 연결'
-              : '건물 클릭: 코드 상세 · 도서관: LLM 위키 · 버스: 직교 도로 주행'}
-        </span>
-        <span className="text-slate-400">|</span>
-        <span className="text-slate-500">현재 단계 경로 {activeRoutesCount}개 (정적 분석 기준)</span>
-      </div>
+      <span className="sr-only" aria-live="polite">
+        {level === 'world' ? '세계 지도' : level === 'country' ? `${activeCountry?.name} 국가` : `${activeCity?.name} 도시`} · 경로 {activeRoutesCount}개
+      </span>
     </div>
   );
 };

@@ -318,6 +318,65 @@ export function addCityWikiLibrary(
 }
 
 /**
+ * 중앙정부 — 행성(프로젝트)당 1개, 수도 광장의 LLM 위키 본청.
+ * 넓은 기단 + 열주 회랑 + 금색 돔 + 프로젝트 색 깃발로 박스형 파일 건물과 실루엣을 확실히 구분한다.
+ * 상태: stale 블록이 있으면 깃발이 주황, 위키가 비어 있으면 공사 중 비계.
+ */
+export function addGovernmentBuilding(
+  batch: LowPolyBatch,
+  params: { x: number; y: number; z: number; flagColor: string; stale: boolean; empty: boolean; scale?: number },
+): void {
+  const { x, y, z, flagColor, stale, empty } = params;
+  const k = params.scale ?? 1;
+  const box = (dx: number, dy: number, dz: number, w: number, h: number, d: number, c: string) =>
+    batch.addBox(x + dx * k, y + dy * k, z + dz * k, w * k, h * k, d * k, c);
+  const cyl = (dx: number, dy: number, dz: number, dia: number, h: number, c: string) =>
+    batch.addCylinder(x + dx * k, y + dy * k, z + dz * k, dia * k, h * k, dia * k, c);
+  const marble = '#f4efe3';
+  const marbleShade = '#ddd5c3';
+  const gold = '#e8c46a';
+  const goldShade = '#cfa54a';
+  const wood = '#b08a4a';
+
+  // 3단 기단 + 정면 대계단 (상면 0.44)
+  box(0, 0.12, 0, 4.6, 0.24, 4.2, marbleShade);
+  box(0, 0.34, 0, 4.1, 0.2, 3.7, '#e9e2d2');
+  box(0, 0.16, 2.25, 2.2, 0.32, 0.5, '#e9e2d2');
+  const t = 0.44;
+
+  // 본관 + 좌우 익랑
+  box(0, t + 0.9, -0.2, 2.9, 1.8, 2.2, marble);
+  box(-1.75, t + 0.6, -0.2, 0.8, 1.2, 1.9, marbleShade);
+  box(1.75, t + 0.6, -0.2, 0.8, 1.2, 1.9, marbleShade);
+
+  // 정면 열주 회랑 6주 + 엔타블러처 + 지붕판
+  for (let i = 0; i < 6; i += 1) cyl(-1.25 + i * 0.5, t + 0.82, 1.25, 0.22, 1.64, '#fbf8f0');
+  box(0, t + 1.74, 1.15, 3.2, 0.2, 0.6, marble);
+  box(0, t + 1.9, 0.25, 3.3, 0.14, 2.6, marbleShade);
+
+  // 드럼 + 금색 돔 + 랜턴
+  cyl(0, t + 2.27, -0.25, 2.0, 0.6, marble);
+  cyl(0, t + 2.6, -0.25, 2.15, 0.08, goldShade);
+  batch.addLeaf(x, y + (t + 2.62) * k, z - 0.25 * k, 1.6 * k, 1.5 * k, 1.6 * k, gold);
+  cyl(0, t + 3.5, -0.25, 0.3, 0.3, goldShade);
+
+  // 깃대 + 깃발 (stale → 주황 경고)
+  cyl(0, t + 4.1, -0.25, 0.06, 1.0, '#5b5f66');
+  box(0.33, t + 4.4, -0.25, 0.62, 0.36, 0.04, stale ? '#e8935a' : flagColor);
+
+  // 위키가 비어 있으면 공사 중 비계
+  if (empty) {
+    for (const sx of [-1.6, 1.6]) {
+      for (const sz of [-1.3, 0.9]) box(sx, t + 1.4, sz, 0.07, 2.8, 0.07, wood);
+    }
+    for (const hy of [0.9, 1.9, 2.8]) {
+      box(0, t + hy, 0.9, 3.3, 0.06, 0.07, wood);
+      box(0, t + hy, -1.3, 3.3, 0.06, 0.07, wood);
+    }
+  }
+}
+
+/**
  * 여러 파트(Mesh)로 조립한 교통수단을 정점 색상 단일 메시로 굽는다.
  * 기차 1편성 15개 메시 → 1 드로우콜. 수십 대의 비행기·기차·버스가 움직여도 드로우콜이 차량 수에 비례.
  */
