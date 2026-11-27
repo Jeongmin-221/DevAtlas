@@ -42,8 +42,14 @@ export interface PlanetBiomePalette {
 
 export interface SolarPlanetRenderModel {
   summary: SolarPlanetSummary;
+  /** 서버 영속 배치 좌표(orbitRadius 기준) */
   x: number;
   z: number;
+  /**
+   * 화면 표시용 압축 궤도 반경. 실제 천체 비율보다 탐색 편의를 우선해
+   * 궤도 순서(orbitIndex)는 유지하면서 바깥 궤도 간격을 점진적으로 좁힌다.
+   */
+  displayOrbitRadius: number;
   radius: number;
   biome: PlanetBiomePalette;
   civilizationTier: 0 | 1 | 2 | 3;
@@ -234,8 +240,29 @@ export function buildPlanetSatellites(
   });
 }
 
+export const DISPLAY_FIRST_ORBIT = 16;
+
+/**
+ * 궤도 순위(0부터) → 표시 궤도 반경.
+ * 안쪽 궤도는 넓게(약 9), 바깥으로 갈수록 약 5.8 간격으로 수렴해
+ * 프로젝트가 20개 이상이어도 태양계 전체가 한 화면에 들어오게 한다.
+ */
+export function computeDisplayOrbitRadius(rank: number): number {
+  let r = DISPLAY_FIRST_ORBIT;
+  for (let i = 1; i <= rank; i += 1) {
+    r += 5.8 + 3.4 * Math.exp(-(i - 1) / 4);
+  }
+  return Math.round(r * 100) / 100;
+}
+
 export function buildSolarSystemRenderModels(overview: SolarSystemOverview): SolarPlanetRenderModel[] {
+  // 영속 orbitIndex 순서를 그대로 유지한 표시 순위 (동률은 projectId로 결정적 정렬)
+  const ranked = [...overview.planets].sort(
+    (a, b) => a.orbitIndex - b.orbitIndex || a.projectId.localeCompare(b.projectId),
+  );
+  const rankOf = new Map(ranked.map((p, i) => [p.projectId, i]));
   return overview.planets.map((summary) => {
+    const displayOrbitRadius = computeDisplayOrbitRadius(rankOf.get(summary.projectId) ?? 0);
     const radius = computePlanetRadius(summary.fileCount);
     const x = Math.cos(summary.angleRad) * summary.orbitRadius;
     const z = Math.sin(summary.angleRad) * summary.orbitRadius;
@@ -250,6 +277,7 @@ export function buildSolarSystemRenderModels(overview: SolarSystemOverview): Sol
       summary,
       x,
       z,
+      displayOrbitRadius,
       radius,
       biome,
       civilizationTier: computeCivilizationTier(summary),

@@ -553,3 +553,198 @@ body,
     animation: none;
   }
 }
+
+/* v3.1 · 태양계 행성 라벨 — 우주 배경 위에서도 읽히는 알약형 라벨 */
+.solar-label {
+  pointer-events: auto;
+  cursor: pointer;
+  white-space: nowrap;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: -0.005em;
+  line-height: 19px;
+  padding: 2px 10px;
+  border-radius: 999px;
+  color: #f2f4f8;
+  background: rgba(9, 13, 26, 0.62);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.55);
+  transition: opacity 0.15s, background-color 0.15s, border-color 0.15s;
+}
+.solar-label:hover,
+.solar-label.hov {
+  background: rgba(30, 44, 78, 0.82);
+  border-color: rgba(191, 227, 255, 0.55);
+}
+.solar-label.sel {
+  background: rgba(14, 116, 144, 0.55);
+  border-color: rgba(125, 211, 252, 0.85);
+  color: #fff;
+}
+.solar-sat-label {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: #d3d8e2;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(9, 13, 26, 0.45);
+}
+.solar-sat-label.on {
+  color: #fff;
+  background: rgba(14, 116, 144, 0.5);
+}
+@media (max-width: 640px) {
+  .solar-label {
+    font-size: 12.5px;
+    padding: 2px 9px;
+  }
+}
+
+/* v3.1 · 3D 도서관 층 안내 · 구획 명패 · 책 툴팁 */
+.lib-floors {
+  gap: 2px;
+  padding: 5px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--bg-1) 90%, transparent);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow);
+}
+.lib-floor {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 196px;
+  height: 36px;
+  padding: 0 10px 0 6px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--fg-2);
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+}
+.lib-floor:first-child {
+  padding-left: 12px;
+  font-size: 13px;
+}
+.lib-floor:hover {
+  background: var(--bg-2);
+  color: var(--fg);
+}
+.lib-floor.on {
+  background: var(--bg-3);
+  color: var(--fg);
+  font-weight: 600;
+}
+.lib-floor:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.lib-floor.compact {
+  width: 52px;
+  height: 42px;
+  justify-content: center;
+  padding: 0;
+  font-size: 13px;
+}
+.lib-floor-code {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 30px;
+  height: 22px;
+  border-radius: 6px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  color: #fff;
+  background: color-mix(in srgb, var(--acc) 82%, #000);
+}
+.lib-floor-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.lib-floor-n {
+  font-size: 12.5px;
+  color: var(--fg-3);
+  font-variant-numeric: tabular-nums;
+}
+.lib-wing-tag {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--acc) 60%, transparent);
+  border-left-width: 4px;
+  background: rgba(255, 250, 240, 0.94);
+  color: #2b241c;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  box-shadow: 0 4px 14px rgba(60, 40, 20, 0.22);
+}
+.lib-wing-tag span {
+  font-weight: 500;
+  color: #7a6a58;
+}
+.lib-wing-tag.on {
+  background: #fff;
+  border-color: var(--acc);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--acc) 45%, transparent), 0 6px 18px rgba(60, 40, 20, 0.28);
+}
+.lib-book-tip {
+  max-width: 300px;
+  padding: 8px 11px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--bg-1) 96%, transparent);
+  border: 1px solid var(--line-2);
+  box-shadow: var(--shadow);
+  font-size: 13.5px;
+  line-height: 1.35;
+}
+.lib-proj-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 34px;
+  padding: 0 10px 0 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line-2);
+  background: color-mix(in srgb, var(--bg-1) 94%, transparent);
+  color: var(--fg);
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18);
+}
+.lib-proj-btn:hover {
+  background: var(--bg-2);
+}
+.lib-empty-note {
+  pointer-events: none;
+  max-width: calc(100vw - 32px);
+  padding: 7px 14px;
+  border-radius: 999px;
+  background: rgba(255, 250, 240, 0.92);
+  color: #4a3e30;
+  font-size: 13px;
+  font-weight: 500;
+  text-align: center;
+  box-shadow: 0 4px 16px rgba(60, 40, 20, 0.18);
+}

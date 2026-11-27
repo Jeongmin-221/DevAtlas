@@ -101,3 +101,28 @@ describe('Solar System & External Service Satellites model', () => {
     expect(m.civilizationTier).toBeGreaterThanOrEqual(1);
   });
 });
+
+describe('v3.1 display orbit compression', () => {
+  it('keeps orbit order while compressing outer spacing so 24 planets fit one screen', async () => {
+    const { computeDisplayOrbitRadius, DISPLAY_FIRST_ORBIT } = await import('../src/features/solar-system/solar-model.js');
+    const radii = Array.from({ length: 24 }, (_, i) => computeDisplayOrbitRadius(i));
+    expect(radii[0]).toBe(DISPLAY_FIRST_ORBIT);
+    for (let i = 1; i < radii.length; i += 1) {
+      const gap = radii[i]! - radii[i - 1]!;
+      expect(gap).toBeGreaterThanOrEqual(5.8); // 링 행성끼리도 겹치지 않는 최소 간격
+      if (i > 1) expect(gap).toBeLessThanOrEqual(radii[i - 1]! - radii[i - 2]! + 1e-9); // 바깥일수록 좁아짐
+    }
+    // 서버 영속 반경(16 + 11.5 × 23 = 280.5) 대비 크게 압축
+    expect(radii[23]!).toBeLessThan(170);
+  });
+
+  it('assigns display radius by persisted orbitIndex rank, not by array order', () => {
+    const a = { ...makePlanet([]), projectId: 'a', orbitIndex: 3, orbitRadius: 39 };
+    const b = { ...makePlanet([]), projectId: 'b', orbitIndex: 1, orbitRadius: 16 };
+    const models = buildSolarSystemRenderModels({ satelliteGroupThreshold: 4, planets: [a, b] });
+    const byId = new Map(models.map((m) => [m.summary.projectId, m]));
+    expect(byId.get('b')!.displayOrbitRadius).toBeLessThan(byId.get('a')!.displayOrbitRadius);
+    // 데이터 모델 좌표(x,z)는 서버 영속 orbitRadius 그대로 유지
+    expect(byId.get('a')!.x).toBeCloseTo(Math.cos(a.angleRad) * 39, 5);
+  });
+});

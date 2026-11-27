@@ -58,10 +58,10 @@ export const SpaceNav: React.FC<SpaceNavProps> = ({ accountName }) => {
             ))}
           </nav>
         </div>
-        <button type="button" className="btn ghost ic" aria-label="검색" onClick={() => setSearchOpen(true)} style={{ width: 40, height: 40 }}>
+        <button type="button" className="btn ghost ic" aria-label="검색" onClick={() => setSearchOpen(true)} style={{ width: 40, height: 40, borderRadius: 10, color: 'var(--fg)', background: 'color-mix(in srgb, var(--bg-1) 72%, transparent)' }}>
           <Search className="h-[19px] w-[19px]" strokeWidth={1.6} />
         </button>
-        <button type="button" className="btn ghost ic" aria-label="설정" onClick={() => openSettings()} style={{ width: 40, height: 40 }}>
+        <button type="button" className="btn ghost ic" aria-label="설정" onClick={() => openSettings()} style={{ width: 40, height: 40, borderRadius: 10, color: 'var(--fg)', background: 'color-mix(in srgb, var(--bg-1) 72%, transparent)' }}>
           <Settings className="h-[19px] w-[19px]" strokeWidth={1.6} />
         </button>
       </header>

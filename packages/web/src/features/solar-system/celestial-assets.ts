@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { SolarPlanetRenderModel } from './solar-model';
 
 export type GraphicsQuality = 'high' | 'mobile';
@@ -629,6 +630,14 @@ export function createCelestialPlanet(
       flatShading: true,
     });
 
+    const crystalMat = new THREE.MeshStandardMaterial({
+      color: biome.accent,
+      emissive: biome.accent,
+      emissiveIntensity: 0.25,
+      roughness: 0.25,
+      flatShading: true,
+    });
+
     // 자연(소나무/크리스탈) 장식 8~14개
     const natureCount = Math.min(quality === 'mobile' ? 7 : 13, landAnchors.length);
     const step = Math.max(1, Math.floor(landAnchors.length / natureCount));
@@ -637,16 +646,7 @@ export function createCelestialPlanet(
       const isCrystal = biome.archetype === 'ice_giant' || biome.archetype === 'silicate';
       if (isCrystal) {
         const ch = r * (0.1 + hash3(n, 5, 2, seed) * 0.07);
-        const crystal = new THREE.Mesh(
-          new THREE.OctahedronGeometry(r * 0.045, 0),
-          new THREE.MeshStandardMaterial({
-            color: biome.accent,
-            emissive: biome.accent,
-            emissiveIntensity: 0.25,
-            roughness: 0.25,
-            flatShading: true,
-          }),
-        );
+        const crystal = new THREE.Mesh(new THREE.OctahedronGeometry(r * 0.045, 0), crystalMat);
         crystal.scale.set(0.8, ch / (r * 0.045), 0.8);
         crystal.position.copy(anchor.dir).multiplyScalar(anchor.surfaceR + ch * 0.32);
         crystal.quaternion.setFromUnitVectors(up, anchor.dir);
@@ -789,6 +789,9 @@ export function createCelestialPlanet(
     ringPivot.add(rocks);
   }
 
+  // 정적 장식(나무·도시·구름 조각)을 재질별로 병합 → 행성당 드로우콜 약 60 → 10 (외형 동일)
+  mergeStaticDescendants(rotator, cloudMesh ? new Set([cloudMesh]) : undefined);
+  if (cloudMesh) mergeStaticDescendants(cloudMesh);
   return { root, rotator, cloudMesh };
 }
 
@@ -888,4 +891,50 @@ export function disposeCelestialTree(obj: THREE.Object3D): void {
       }
     }
   });
+}
+
+/**
+ * parent 하위의 정적 Mesh를 재질별로 하나의 지오메트리로 병합한다 (parent 로컬 좌표 기준).
+ * 같은 재질의 Mesh가 2개 이상일 때만 병합하며, exclude 하위 트리(독립 회전 구름 등)는 건드리지 않는다.
+ */
+function mergeStaticDescendants(parent: THREE.Object3D, exclude?: Set<THREE.Object3D>): void {
+  parent.updateMatrixWorld(true);
+  const inv = parent.matrixWorld.clone().invert();
+  const byMat = new Map<THREE.Material, THREE.Mesh[]>();
+  const visit = (obj: THREE.Object3D) => {
+    for (const child of obj.children) {
+      if (exclude?.has(child)) continue;
+      const mesh = child as THREE.Mesh;
+      if (mesh.isMesh && !Array.isArray(mesh.material) && !(mesh as unknown as THREE.InstancedMesh).isInstancedMesh) {
+        const list = byMat.get(mesh.material) ?? [];
+        list.push(mesh);
+        byMat.set(mesh.material, list);
+      }
+      visit(child);
+    }
+  };
+  visit(parent);
+  for (const [mat, meshes] of byMat) {
+    if (meshes.length < 2) continue;
+    const geos = meshes.map((m) => {
+      const g = (m.geometry.index ? m.geometry.toNonIndexed() : m.geometry.clone()).applyMatrix4(inv.clone().multiply(m.matrixWorld));
+      for (const name of Object.keys(g.attributes)) if (name !== 'position' && name !== 'normal' && name !== 'uv') g.deleteAttribute(name);
+      return g;
+    });
+    const merged = mergeGeometries(geos, false);
+    geos.forEach((g) => g.dispose());
+    if (!merged) continue;
+    const disposed = new Set<THREE.BufferGeometry>();
+    for (const m of meshes) {
+      m.parent?.remove(m);
+      if (!disposed.has(m.geometry)) {
+        m.geometry.dispose();
+        disposed.add(m.geometry);
+      }
+    }
+    const mergedMesh = new THREE.Mesh(merged, mat);
+    mergedMesh.castShadow = meshes[0]!.castShadow;
+    mergedMesh.receiveShadow = meshes[0]!.receiveShadow;
+    parent.add(mergedMesh);
+  }
 }
