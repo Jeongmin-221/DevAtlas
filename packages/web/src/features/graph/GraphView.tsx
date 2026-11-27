@@ -1,37 +1,34 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import {
-  ChevronDown,
-  ChevronRight,
-  FolderTree,
-  Globe,
-  ListTree,
-  Maximize2,
-  Minimize2,
-  RefreshCw,
-} from 'lucide-react';
+import { Box, ChevronDown, ChevronRight, FolderTree, ListTree, MoreHorizontal, RefreshCw, Route, Search } from 'lucide-react';
 import type { CodeEdgeKind } from '@devatlas/shared';
 import { api } from '../../api/client';
+import { SelectionCard } from '../../components/space/SelectionCard';
+import { RELATION_COLORS, useIsMobile } from '../../components/space/primitives';
 import { useWorkspaceStore } from '../../stores/workspace';
-import { CodeWorldCanvas } from '../code-world/CodeWorldCanvas';
+import { CodeWorldCanvas, type GovernmentInfo } from '../code-world/CodeWorldCanvas';
 import { PLANET_BIOMES } from '../solar-system/solar-model';
-import {
-  buildCodeWorldModel,
-  hydratePersistedCodeWorld,
-  isAuxiliaryNode,
-} from '../code-world/world-model';
+import { buildCodeWorldModel, hydratePersistedCodeWorld, isAuxiliaryNode } from '../code-world/world-model';
 
 interface GraphViewProps {
   projectSlug: string;
 }
 
-const EDGE_KIND_OPTIONS: Array<{ kind: CodeEdgeKind; label: string; colorClass: string }> = [
-  { kind: 'imports', label: 'Imports', colorClass: 'text-sky-300 border-sky-500/40 bg-sky-500/10' },
-  { kind: 'calls', label: 'Calls', colorClass: 'text-amber-300 border-amber-500/40 bg-amber-500/10' },
-  { kind: 'extends', label: 'Extends', colorClass: 'text-purple-300 border-purple-500/40 bg-purple-500/10' },
-  { kind: 'exports', label: 'Exports', colorClass: 'text-emerald-300 border-emerald-500/40 bg-emerald-500/10' },
+const EDGE_KIND_OPTIONS: Array<{ kind: CodeEdgeKind; label: string }> = [
+  { kind: 'imports', label: 'imports' },
+  { kind: 'calls', label: 'calls' },
+  { kind: 'extends', label: 'extends' },
+  { kind: 'implements', label: 'implements' },
+  { kind: 'exports', label: 'exports' },
 ];
 
+const WIKI_ORDER = ['overview', 'architecture', 'feature', 'module', 'decision', 'convention', 'history'];
+
+/**
+ * Code World — 행성 내부 공간.
+ * 상시 크롬: 브레드크럼(캔버스) · 하단 도크(보기 전환·관계 필터·공간 내 검색·재분석) · 줌.
+ * 선택했을 때만 SelectionCard가 요소 옆에 나타난다.
+ */
 export const GraphView: React.FC<GraphViewProps> = ({ projectSlug }) => {
   const queryClient = useQueryClient();
   const selectedNodeKey = useWorkspaceStore((s) => s.selectedNodeKey);
@@ -42,57 +39,46 @@ export const GraphView: React.FC<GraphViewProps> = ({ projectSlug }) => {
   const jumpToWikiPage = useWorkspaceStore((s) => s.jumpToWikiPage);
   const startWikiForNode = useWorkspaceStore((s) => s.startWikiForNode);
   const setActiveView = useWorkspaceStore((s) => s.setActiveView);
+  const setSearchOpen = useWorkspaceStore((s) => s.setSearchModalOpen);
+  const activeView = useWorkspaceStore((s) => s.activeView);
+  const mobile = useIsMobile();
 
   const [displayMode, setDisplayMode] = useState<'world' | 'tree'>('world');
   const [showAuxiliary, setShowAuxiliary] = useState<boolean>(false);
-  const [allowedKinds, setAllowedKinds] = useState<CodeEdgeKind[]>([
-    'imports',
-    'calls',
-    'extends',
-    'implements',
-    'exports',
-  ]);
+  const [animateTraffic, setAnimateTraffic] = useState<boolean>(true);
+  const [popover, setPopover] = useState<'relations' | 'more' | null>(null);
+  const [anchor, setAnchor] = useState<{ x: number; y: number } | null>(null);
+  const [allowedKinds, setAllowedKinds] = useState<CodeEdgeKind[]>(['imports', 'calls', 'extends', 'implements', 'exports']);
+  const stageRef = useRef<HTMLDivElement | null>(null);
 
   const { data, isLoading, error } = useQuery({
     queryKey: ['graph', projectSlug],
     queryFn: () => api.analysis.getGraph(projectSlug),
   });
-
-  const { data: wikiData } = useQuery({
-    queryKey: ['wiki', projectSlug],
-    queryFn: () => api.wiki.list(projectSlug),
-  });
-
+  const { data: wikiData } = useQuery({ queryKey: ['wiki', projectSlug], queryFn: () => api.wiki.list(projectSlug) });
   const { data: persistedWorldData } = useQuery({
     queryKey: ['code-world', projectSlug],
     queryFn: () => api.analysis.getCodeWorld(projectSlug),
   });
+  const { data: solarData } = useQuery({ queryKey: ['solar-system'], queryFn: () => api.solarSystem.get() });
 
-  const { data: solarData } = useQuery({
-    queryKey: ['solar-system'],
-    queryFn: () => api.solarSystem.get(),
-  });
-
-  const planetBiome = useMemo(() => {
-    const planet = solarData?.planets.find((p) => p.project.slug === projectSlug);
-    if (!planet) return PLANET_BIOMES[0]!;
-    return PLANET_BIOMES[planet.biomeIndex % PLANET_BIOMES.length]!;
-  }, [solarData, projectSlug]);
+  const planet = solarData?.planets.find((p) => p.project.slug === projectSlug) ?? null;
+  const planetBiome = useMemo(
+    () => (planet ? PLANET_BIOMES[planet.biomeIndex % PLANET_BIOMES.length]! : PLANET_BIOMES[0]!),
+    [planet],
+  );
 
   const regenerateWorldMutation = useMutation({
     mutationFn: () => api.analysis.regenerateCodeWorld(projectSlug),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ['code-world', projectSlug] });
-    },
+    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ['code-world', projectSlug] }),
   });
 
   const analyzeMutation = useMutation({
     mutationFn: () => api.analysis.triggerSync(projectSlug),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ['graph', projectSlug] });
-      void queryClient.invalidateQueries({ queryKey: ['code-world', projectSlug] });
-      void queryClient.invalidateQueries({ queryKey: ['wiki', projectSlug] });
-      void queryClient.invalidateQueries({ queryKey: ['knowledge', projectSlug] });
+      for (const key of ['graph', 'code-world', 'wiki', 'knowledge']) {
+        void queryClient.invalidateQueries({ queryKey: [key, projectSlug] });
+      }
       void queryClient.invalidateQueries({ queryKey: ['projects'] });
       void queryClient.invalidateQueries({ queryKey: ['solar-system'] });
     },
@@ -102,259 +88,326 @@ export const GraphView: React.FC<GraphViewProps> = ({ projectSlug }) => {
 
   const codeWorld = useMemo(() => {
     if (!graph) return null;
+    const opts = { allowedEdgeKinds: new Set(allowedKinds), showAuxiliary };
     if (persistedWorldData?.world) {
-      return hydratePersistedCodeWorld(persistedWorldData.world, graph, wikiData?.pages ?? [], {
-        allowedEdgeKinds: new Set(allowedKinds),
-        showAuxiliary,
-      });
+      return hydratePersistedCodeWorld(persistedWorldData.world, graph, wikiData?.pages ?? [], opts);
     }
-    return buildCodeWorldModel(graph, wikiData?.pages ?? [], {
-      allowedEdgeKinds: new Set(allowedKinds),
-      showAuxiliary,
-    });
+    return buildCodeWorldModel(graph, wikiData?.pages ?? [], opts);
   }, [graph, persistedWorldData, wikiData, allowedKinds, showAuxiliary]);
+
+  const government: GovernmentInfo = useMemo(() => {
+    const pages = [...(wikiData?.pages ?? [])].sort(
+      (a, b) => WIKI_ORDER.indexOf(a.category) - WIKI_ORDER.indexOf(b.category) || a.title.localeCompare(b.title),
+    );
+    return {
+      pageCount: pages.length,
+      staleCount: pages.filter((p) => p.blocks.some((b) => b.isStale)).length,
+      snapshotCommit: graph?.snapshot.gitCommit ?? null,
+      pages: pages.map((p) => ({ slug: p.slug, title: p.title, category: p.category, stale: p.blocks.some((b) => b.isStale) })),
+    };
+  }, [wikiData, graph]);
 
   const categories = useMemo(() => {
     if (!graph) return [];
     const visibleCatKeys = new Set(
-      graph.nodes
-        .filter((n) => n.kind === 'file' && (showAuxiliary || !isAuxiliaryNode(n)))
-        .map((n) => n.categoryKey),
+      graph.nodes.filter((n) => n.kind === 'file' && (showAuxiliary || !isAuxiliaryNode(n))).map((n) => n.categoryKey),
     );
     return graph.nodes.filter((n) => n.kind === 'category' && visibleCatKeys.has(n.canonicalKey));
   }, [graph, showAuxiliary]);
 
-  const toggleEdgeKind = (kind: CodeEdgeKind) => {
-    setAllowedKinds((prev) =>
-      prev.includes(kind) ? prev.filter((k) => k !== kind) : [...prev, kind],
-    );
-  };
+  useEffect(() => {
+    if (!selectedNodeKey) setAnchor(null);
+  }, [selectedNodeKey]);
+
+  const toggleEdgeKind = (kind: CodeEdgeKind) =>
+    setAllowedKinds((prev) => (prev.includes(kind) ? prev.filter((k) => k !== kind) : [...prev, kind]));
+
+  const sceneBg = 'linear-gradient(#b7c2c8, #aebbc4)';
 
   if (isLoading) {
     return (
-      <div className="flex h-full items-center justify-center text-sm text-[var(--text-secondary)]">
-        코드베이스 세계를 불러오는 중...
+      <div className="flex h-full items-center justify-center text-[#3d4350]" style={{ background: sceneBg }}>
+        코드 세계를 불러오는 중…
       </div>
     );
   }
-
   if (error) {
     return (
-      <div className="flex h-full items-center justify-center p-6 text-sm text-rose-300">
+      <div className="flex h-full items-center justify-center p-6 text-[var(--err)]" style={{ background: 'var(--bg)' }}>
         코드 시각화 조회 오류: {error instanceof Error ? error.message : String(error)}
       </div>
     );
   }
-
   if (!graph || !codeWorld) {
     return (
-      <div className="flex h-full flex-col items-center justify-center gap-4 p-6 text-center">
-        <Globe className="h-12 w-12 text-sky-400/70" />
-        <div>
-          <h2 className="text-base font-semibold">아직 정적 코드 분석 스냅샷이 없습니다</h2>
-          <p className="mt-1 text-sm text-[var(--text-secondary)]">
-            정적 분석을 실행하면 로우폴리 Code World와 개발 지식 자동 수집, LLM 위키 Fact 블록이 생성됩니다.
+      <div className="flex h-full flex-col items-center justify-center gap-4 p-6 text-center" style={{ background: sceneBg }}>
+        <div className="panel flex max-w-md flex-col items-center gap-3 p-6" style={{ boxShadow: 'var(--shadow)' }}>
+          <h2 className="m-0 text-[15px] font-semibold">아직 세계가 없습니다</h2>
+          <p className="muted m-0 text-[12.5px]">
+            정적 분석을 실행하면 국가(카테고리) · 도시(모듈) · 건물(파일)로 된 Code World와 중앙정부 위키 Fact 블록이 생깁니다.
           </p>
+          <button type="button" className="btn pri lg" onClick={() => analyzeMutation.mutate()} disabled={analyzeMutation.isPending}>
+            <RefreshCw className={`h-4 w-4 ${analyzeMutation.isPending ? 'animate-spin' : ''}`} />
+            {analyzeMutation.isPending ? '정적 코드 분석 중…' : '정적 코드 분석 시작'}
+          </button>
+          <button type="button" className="btn ghost" onClick={() => setActiveView('solar')}>
+            태양계로 돌아가기
+          </button>
         </div>
-        <button
-          type="button"
-          onClick={() => analyzeMutation.mutate()}
-          disabled={analyzeMutation.isPending}
-          className="inline-flex items-center gap-2 rounded-lg bg-sky-600 px-4 py-2 text-sm font-medium text-white hover:bg-sky-500 disabled:opacity-50 cursor-pointer"
-        >
-          <RefreshCw className={`h-4 w-4 ${analyzeMutation.isPending ? 'animate-spin' : ''}`} />
-          {analyzeMutation.isPending ? '정적 코드 분석 중...' : '정적 코드 분석 시작'}
-        </button>
       </div>
     );
   }
 
-  return (
-    <div className="flex h-full flex-col">
-      {/* 상단 Code World / 구조 트리 컨트롤 바 */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => analyzeMutation.mutate()}
-            disabled={analyzeMutation.isPending}
-            className="inline-flex items-center gap-1.5 rounded-md bg-sky-600 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-sky-500 disabled:opacity-50 cursor-pointer"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${analyzeMutation.isPending ? 'animate-spin' : ''}`} />
-            {analyzeMutation.isPending ? '분석 중...' : '재분석'}
-          </button>
+  const projectName = planet?.project.name ?? projectSlug;
+  const showCard = Boolean(selectedNodeKey) && activeView === 'graph';
+  const stageW = stageRef.current?.clientWidth ?? 1280;
+  const stageH = stageRef.current?.clientHeight ?? 800;
+  const cardW = 300;
+  const cardPos = anchor
+    ? {
+        left: anchor.x + 20 + cardW < stageW - 60 ? anchor.x + 20 : Math.max(14, anchor.x - 20 - cardW),
+        top: Math.max(100, Math.min(anchor.y - 60, stageH - 360)),
+      }
+    : { left: Math.max(14, stageW - cardW - 64), top: 100 };
 
-          <div className="inline-flex rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] p-0.5 text-xs">
-            <button
-              type="button"
-              onClick={() => setDisplayMode('world')}
-              className={`inline-flex items-center gap-1 rounded px-2.5 py-1 cursor-pointer ${
-                displayMode === 'world' ? 'bg-[var(--bg-elevated)] text-sky-300 font-medium' : 'text-[var(--text-secondary)]'
-              }`}
-            >
-              <Globe className="h-3.5 w-3.5" /> Code World
-            </button>
-            <button
-              type="button"
-              onClick={() => setDisplayMode('tree')}
-              className={`inline-flex items-center gap-1 rounded px-2.5 py-1 cursor-pointer ${
-                displayMode === 'tree' ? 'bg-[var(--bg-elevated)] text-sky-300 font-medium' : 'text-[var(--text-secondary)]'
-              }`}
-            >
-              <ListTree className="h-3.5 w-3.5" /> 구조 트리
-            </button>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setShowAuxiliary((prev) => !prev)}
-            title="테스트 코드, 개발 스크립트, 빌드 및 설정 파일 표시 여부"
-            className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs cursor-pointer ${
-              showAuxiliary
-                ? 'border-amber-500/50 bg-amber-500/15 text-amber-200'
-                : 'border-[var(--border-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
-            }`}
-          >
-            보조 코드/설정{codeWorld.auxiliaryHiddenCount > 0 && !showAuxiliary ? ` (+${codeWorld.auxiliaryHiddenCount})` : ''}
-          </button>
-
-          {displayMode === 'tree' && (
-            <>
-              <button
-                type="button"
-                onClick={() => setExpandedCategories(categories.map((c) => c.canonicalKey))}
-                className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] px-2 py-1 text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"
-              >
-                <Maximize2 className="h-3.5 w-3.5" /> 모두 펼치기
-              </button>
-              <button
-                type="button"
-                onClick={() => setExpandedCategories([])}
-                className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] px-2 py-1 text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"
-              >
-                <Minimize2 className="h-3.5 w-3.5" /> 모두 접기
-              </button>
-            </>
-          )}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-1.5">
-          {EDGE_KIND_OPTIONS.map((opt) => {
-            const active = allowedKinds.includes(opt.kind);
-            return (
-              <button
-                key={opt.kind}
-                type="button"
-                onClick={() => toggleEdgeKind(opt.kind)}
-                className={`rounded border px-2 py-0.5 text-[11px] font-medium cursor-pointer ${
-                  active ? opt.colorClass : 'border-[var(--border-subtle)] text-[var(--text-muted)]'
-                }`}
-              >
-                {opt.label}
-              </button>
-            );
-          })}
-          <span className="ml-1 hidden text-[11px] text-[var(--text-muted)] lg:inline">
-            국가 {codeWorld.countries.length} · 파일 {graph.snapshot.fileCount} · 관계 {graph.snapshot.edgeCount}
-          </span>
-        </div>
+  const dock = (
+    <div
+      className="float absolute bottom-4 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1.5 p-1"
+      role="toolbar"
+      aria-label="Code World 도구"
+      onClick={(e) => e.stopPropagation()}
+    >
+      <div className="seg" style={{ border: 0 }}>
+        <button type="button" className={displayMode === 'world' ? 'on' : ''} onClick={() => setDisplayMode('world')}>
+          <Box className="h-3.5 w-3.5" /> 3D
+        </button>
+        <button type="button" className={displayMode === 'tree' ? 'on' : ''} onClick={() => setDisplayMode('tree')}>
+          <ListTree className="h-3.5 w-3.5" /> 구조 트리
+        </button>
       </div>
-
-      {/* 메인 Code World 3D 뷰 또는 모바일/저전력 경량 구조 트리 */}
-      <div className="relative flex-1 overflow-hidden">
-        {displayMode === 'world' ? (
-          <CodeWorldCanvas
-            world={codeWorld}
-            planetBiome={planetBiome}
-            selectedNodeKey={selectedNodeKey}
-            onSelectNode={selectNode}
-            onOpenWikiPage={jumpToWikiPage}
-            onStartNewWiki={startWikiForNode}
-            onBackToSolarSystem={() => setActiveView('solar')}
-            onRegenerateWorld={() => regenerateWorldMutation.mutate()}
-            isRegenerating={regenerateWorldMutation.isPending}
-          />
-        ) : (
-          <div className="h-full overflow-y-auto p-4">
-            <div className="mx-auto max-w-4xl space-y-3">
-              {categories.map((cat) => {
-                const isExp = expandedCategories.includes(cat.canonicalKey);
-                const catFiles = graph.nodes.filter(
-                  (n) =>
-                    n.kind === 'file' &&
-                    n.categoryKey === cat.canonicalKey &&
-                    (showAuxiliary || !isAuxiliaryNode(n)),
-                );
-                return (
-                  <div
-                    key={cat.canonicalKey}
-                    className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => toggleCategory(cat.canonicalKey)}
-                      className="flex w-full items-center justify-between px-3 py-2 text-left text-sm font-medium hover:bg-[var(--bg-hover)] cursor-pointer"
-                    >
-                      <span className="flex items-center gap-2">
-                        {isExp ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
-                        <FolderTree className="h-4 w-4 text-sky-400" />
-                        {cat.name}
-                      </span>
-                      <span className="text-xs text-[var(--text-muted)]">{catFiles.length}개 파일</span>
-                    </button>
-
-                    {isExp && (
-                      <div className="divide-y divide-[var(--border-subtle)] border-t border-[var(--border-subtle)]">
-                        {catFiles.map((file) => {
-                          const symbols = graph.nodes.filter(
-                            (n) =>
-                              ['class', 'interface', 'function', 'method'].includes(n.kind) &&
-                              n.filePath === file.filePath,
-                          );
-                          return (
-                            <div key={file.canonicalKey} className="px-4 py-2">
-                              <div className="flex items-center justify-between gap-2">
-                                <button
-                                  type="button"
-                                  onClick={() => selectNode(file.canonicalKey)}
-                                  className={`text-left font-mono text-xs hover:text-sky-300 cursor-pointer ${
-                                    selectedNodeKey === file.canonicalKey
-                                      ? 'font-semibold text-sky-300'
-                                      : 'text-[var(--text-primary)]'
-                                  }`}
-                                >
-                                  {file.filePath}
-                                </button>
-                                <span className="text-[11px] text-[var(--text-muted)]">
-                                  {file.language} · 심볼 {symbols.length}
-                                </span>
-                              </div>
-                              {symbols.length > 0 && (
-                                <div className="mt-1.5 flex flex-wrap gap-1.5">
-                                  {symbols.slice(0, 14).map((sym) => (
-                                    <button
-                                      key={sym.canonicalKey}
-                                      type="button"
-                                      onClick={() => selectNode(sym.canonicalKey)}
-                                      className="rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--text-secondary)] hover:border-sky-500/50 hover:text-sky-200 cursor-pointer"
-                                    >
-                                      {sym.kind}: {sym.name}
-                                    </button>
-                                  ))}
-                                </div>
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
+      <span className="h-[18px] w-px bg-[var(--line)]" />
+      <div className="relative">
+        <button
+          type="button"
+          className="btn ghost"
+          style={{ height: 26 }}
+          aria-expanded={popover === 'relations'}
+          onClick={() => setPopover((p) => (p === 'relations' ? null : 'relations'))}
+        >
+          <Route className="h-3.5 w-3.5" /> 관계 {allowedKinds.length}종
+        </button>
+        {popover === 'relations' && (
+          <div className="panel anim-card absolute bottom-10 left-1/2 flex w-56 -translate-x-1/2 flex-col gap-1 p-2.5" style={{ boxShadow: 'var(--shadow)' }}>
+            <div className="sec pb-1">관계 종류 (정적 분석)</div>
+            {EDGE_KIND_OPTIONS.map((opt) => {
+              const on = allowedKinds.includes(opt.kind);
+              return (
+                <button key={opt.kind} type="button" className={`ni ${on ? '' : 'opacity-55'}`} style={{ height: 28 }} onClick={() => toggleEdgeKind(opt.kind)} aria-pressed={on}>
+                  <span style={{ width: 16, borderTop: `2.5px solid ${RELATION_COLORS[opt.kind]}` }} />
+                  <span className="mono flex-1 text-[var(--fg)]">{opt.label}</span>
+                  <span className={`switch ${on ? 'on' : ''}`} aria-hidden="true">
+                    <i />
+                  </span>
+                </button>
+              );
+            })}
+            <div className="mt-1 border-t border-[var(--line)] pt-1.5">
+              <button type="button" className="ni" style={{ height: 28 }} onClick={() => setShowAuxiliary((v) => !v)} aria-pressed={showAuxiliary}>
+                <span className="flex-1 text-[var(--fg)]">
+                  보조 코드 · 설정 파일
+                  {codeWorld.auxiliaryHiddenCount > 0 && !showAuxiliary ? <span className="dim"> (+{codeWorld.auxiliaryHiddenCount})</span> : null}
+                </span>
+                <span className={`switch ${showAuxiliary ? 'on' : ''}`} aria-hidden="true">
+                  <i />
+                </span>
+              </button>
+              <button type="button" className="ni" style={{ height: 28 }} onClick={() => setAnimateTraffic((v) => !v)} aria-pressed={animateTraffic}>
+                <span className="flex-1 text-[var(--fg)]">교통 애니메이션</span>
+                <span className={`switch ${animateTraffic ? 'on' : ''}`} aria-hidden="true">
+                  <i />
+                </span>
+              </button>
+            </div>
+            <div className="dim pt-1 text-[11px]">
+              국가 {codeWorld.countries.length} · 파일 {graph.snapshot.fileCount} · 관계 {graph.snapshot.edgeCount}
             </div>
           </div>
         )}
       </div>
+      <button type="button" className="btn ghost" style={{ height: 26 }} onClick={() => setSearchOpen(true)} aria-label="코드 검색 (Ctrl K)" title="코드 검색">
+        <Search className="h-3.5 w-3.5" />
+        <span className="kbd">/</span>
+      </button>
+      <button
+        type="button"
+        className="btn ghost ic"
+        style={{ height: 26 }}
+        aria-label="재분석"
+        title={graph.snapshot.gitCommit ? `재분석 — 현재 스냅샷 ${graph.snapshot.gitCommit.slice(0, 7)}` : '재분석'}
+        onClick={() => analyzeMutation.mutate()}
+        disabled={analyzeMutation.isPending}
+      >
+        <RefreshCw className={`h-3.5 w-3.5 ${analyzeMutation.isPending ? 'animate-spin' : ''}`} />
+      </button>
+      <div className="relative">
+        <button
+          type="button"
+          className="btn ghost ic"
+          style={{ height: 26 }}
+          aria-label="더 보기"
+          aria-expanded={popover === 'more'}
+          onClick={() => setPopover((p) => (p === 'more' ? null : 'more'))}
+        >
+          <MoreHorizontal className="h-3.5 w-3.5" />
+        </button>
+        {popover === 'more' && (
+          <div className="panel anim-card absolute bottom-10 right-0 flex w-64 flex-col gap-1.5 p-2.5" style={{ boxShadow: 'var(--shadow)' }}>
+            <button
+              type="button"
+              className="ni"
+              disabled={regenerateWorldMutation.isPending}
+              onClick={() => {
+                setPopover(null);
+                if (window.confirm('보존된 도시 배치를 새 시드로 완전히 재생성할까요? (일반 재분석에서는 기존 도시가 유지·성장합니다)')) {
+                  regenerateWorldMutation.mutate();
+                }
+              }}
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${regenerateWorldMutation.isPending ? 'animate-spin' : ''}`} />
+              <span className="flex-1 text-[var(--fg)]">세계 재생성</span>
+            </button>
+            <p className="dim m-0 px-2 text-[11px]">명시적 전체 재생성만 도시 형태를 바꿉니다.</p>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+
+  return (
+    <div ref={stageRef} className="relative h-full overflow-hidden" style={{ background: sceneBg }} onClick={() => popover && setPopover(null)}>
+      {displayMode === 'world' ? (
+        <CodeWorldCanvas
+          world={codeWorld}
+          planetBiome={planetBiome}
+          projectName={projectName}
+          projectColor={planetBiome.land}
+          government={government}
+          selectedNodeKey={selectedNodeKey}
+          onSelectNode={selectNode}
+          onOpenWikiPage={jumpToWikiPage}
+          onStartNewWiki={startWikiForNode}
+          onBackToSolarSystem={() => setActiveView('solar')}
+          animateTraffic={animateTraffic}
+          onSelectionAnchor={setAnchor}
+          hideChrome={activeView === 'wiki'}
+        />
+      ) : (
+        <div className="h-full overflow-y-auto bg-[var(--bg)] px-4 pb-28" style={{ paddingTop: mobile ? 110 : 100 }}>
+          <div className="mx-auto flex max-w-4xl flex-col gap-2">
+            <div className="flex items-center gap-2">
+              <span className="sec flex-1">
+                {projectName} · 구조 트리 — 국가 {categories.length}
+              </span>
+              <button type="button" className="btn ghost" onClick={() => setExpandedCategories(categories.map((c) => c.canonicalKey))}>
+                모두 펼치기
+              </button>
+              <button type="button" className="btn ghost" onClick={() => setExpandedCategories([])}>
+                모두 접기
+              </button>
+            </div>
+            {categories.map((cat) => {
+              const isExp = expandedCategories.includes(cat.canonicalKey);
+              const catFiles = graph.nodes.filter(
+                (n) => n.kind === 'file' && n.categoryKey === cat.canonicalKey && (showAuxiliary || !isAuxiliaryNode(n)),
+              );
+              return (
+                <div key={cat.canonicalKey} className="panel">
+                  <button
+                    type="button"
+                    onClick={() => toggleCategory(cat.canonicalKey)}
+                    className="row w-full cursor-pointer border-x-0 border-t-0 bg-transparent text-left text-[var(--fg)] hover:bg-[var(--bg-2)]"
+                    style={{ borderBottom: isExp ? undefined : 0 }}
+                    aria-expanded={isExp}
+                  >
+                    {isExp ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+                    <FolderTree className="h-4 w-4 text-[var(--fg-3)]" />
+                    <span className="mono flex-1 font-semibold">{cat.name}</span>
+                    <span className="dim text-xs">파일 {catFiles.length}</span>
+                  </button>
+                  {isExp &&
+                    catFiles.map((file) => {
+                      const symbols = graph.nodes.filter(
+                        (n) => ['class', 'interface', 'function', 'method'].includes(n.kind) && n.filePath === file.filePath,
+                      );
+                      const sel = selectedNodeKey === file.canonicalKey;
+                      return (
+                        <div key={file.canonicalKey} className="flex flex-col gap-1.5 border-b border-[var(--line)] px-3.5 py-2 last:border-b-0">
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => selectNode(file.canonicalKey)}
+                              className="mono min-w-0 flex-1 cursor-pointer truncate border-0 bg-transparent p-0 text-left text-[12px]"
+                              style={{ color: sel ? 'var(--accent)' : 'var(--fg)', fontWeight: sel ? 600 : 400 }}
+                            >
+                              {file.filePath}
+                            </button>
+                            <span className="dim text-[11px]">
+                              {file.language} · 심볼 {symbols.length}
+                            </span>
+                          </div>
+                          {symbols.length > 0 && (
+                            <div className="flex flex-wrap gap-1">
+                              {symbols.slice(0, 14).map((sym) => (
+                                <button key={sym.canonicalKey} type="button" className="code-link" onClick={() => selectNode(sym.canonicalKey)}>
+                                  {sym.kind}: {sym.name}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {activeView === 'graph' &&
+        (mobile ? (
+          <div className="seg absolute right-3 z-20" style={{ top: 'calc(62px + env(safe-area-inset-top))' }}>
+            <button type="button" className={displayMode === 'world' ? 'on' : ''} style={{ height: 30 }} onClick={() => setDisplayMode('world')}>
+              3D
+            </button>
+            <button type="button" className={displayMode === 'tree' ? 'on' : ''} style={{ height: 30 }} onClick={() => setDisplayMode('tree')}>
+              트리
+            </button>
+          </div>
+        ) : (
+          dock
+        ))}
+
+      {showCard && selectedNodeKey && !mobile && (
+        <div
+          key={selectedNodeKey}
+          className="panel anim-card absolute z-30 overflow-y-auto p-3.5"
+          style={{ ...cardPos, width: cardW, maxHeight: '60vh', boxShadow: 'var(--shadow)' }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <SelectionCard projectSlug={projectSlug} nodeKey={selectedNodeKey} world={codeWorld} onClose={() => selectNode(null)} />
+        </div>
+      )}
+      {showCard && selectedNodeKey && mobile && (
+        <section
+          aria-label="선택 상세"
+          className="anim-sheet absolute inset-x-0 bottom-0 z-40 overflow-y-auto border-t border-[var(--line)] bg-[var(--bg-1)] px-[18px] pt-2.5"
+          style={{ maxHeight: '62%', borderRadius: '16px 16px 0 0', boxShadow: '0 -8px 30px rgba(0,0,0,.35)', paddingBottom: 'calc(16px + env(safe-area-inset-bottom))' }}
+        >
+          <div className="sheet-grab" style={{ marginTop: 0, marginBottom: 10 }} />
+          <SelectionCard projectSlug={projectSlug} nodeKey={selectedNodeKey} world={codeWorld} large onClose={() => selectNode(null)} />
+        </section>
+      )}
     </div>
   );
 };

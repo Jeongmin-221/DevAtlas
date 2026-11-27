@@ -1,6 +1,33 @@
 import { create } from 'zustand';
 
-export type WorkspaceView = 'solar' | 'graph' | 'wiki' | 'knowledge' | 'tokens';
+/**
+ * v3 공간형 정보 구조.
+ * 최상위 공간은 두 개뿐: 태양계(solar) · 도서관(knowledge).
+ * graph(Code World)와 wiki(중앙정부 문서 시트)는 태양계 공간의 하위 상태다.
+ */
+export type WorkspaceView = 'solar' | 'graph' | 'wiki' | 'knowledge';
+export type SpaceId = 'solar' | 'library';
+export type SettingsSection = 'general' | 'display' | 'tokens' | 'server';
+export type ThemeMode = 'dark' | 'light';
+
+const THEME_KEY = 'devatlas.theme';
+
+function readTheme(): ThemeMode {
+  try {
+    return window.localStorage.getItem(THEME_KEY) === 'light' ? 'light' : 'dark';
+  } catch {
+    return 'dark';
+  }
+}
+
+export function applyTheme(theme: ThemeMode): void {
+  if (typeof document === 'undefined') return;
+  document.documentElement.dataset.theme = theme;
+}
+
+export function spaceOf(view: WorkspaceView): SpaceId {
+  return view === 'knowledge' ? 'library' : 'solar';
+}
 
 interface WorkspaceState {
   selectedProjectSlug: string | null;
@@ -14,9 +41,16 @@ interface WorkspaceState {
   pendingNewKnowledgeRef: string | null;
   pendingNewWikiRef: string | null;
   searchModalOpen: boolean;
+  settingsOpen: boolean;
+  settingsSection: SettingsSection;
+  newProjectOpen: boolean;
+  theme: ThemeMode;
+  /** 도서관 프로젝트 필터 (null = 모든 프로젝트) */
+  libraryProjectSlug: string | null;
 
   setProjectSlug: (slug: string | null) => void;
   setActiveView: (view: WorkspaceView) => void;
+  goSpace: (space: SpaceId) => void;
   selectNode: (key: string | null) => void;
   setFocusedNode: (key: string | null) => void;
   toggleCategory: (categoryKey: string) => void;
@@ -26,17 +60,33 @@ interface WorkspaceState {
   selectWiki: (pageRef: string | null) => void;
   selectKnowledge: (id: string | null) => void;
   setSearchModalOpen: (open: boolean) => void;
+  openSettings: (section?: SettingsSection) => void;
+  closeSettings: () => void;
+  setNewProjectOpen: (open: boolean) => void;
+  setTheme: (theme: ThemeMode) => void;
+  setLibraryProject: (slug: string | null) => void;
 
-  // 세 기능 간 양방향 통합 이동 액션
+  // 공간 간 양방향 이동 액션
   enterProjectCodeWorld: (slug: string) => void;
   jumpToProjectCodeNode: (slug: string, canonicalKey: string) => void;
   jumpToCodeNode: (canonicalKey: string, categoryKey?: string) => void;
   jumpToWikiPage: (pageRef: string) => void;
+  jumpToProjectWiki: (slug: string, pageRef: string) => void;
+  closeWiki: () => void;
   jumpToKnowledge: (id: string) => void;
+  openProjectLibrary: (slug: string) => void;
   startKnowledgeForNode: (canonicalKey: string) => void;
   startWikiForNode: (canonicalKey: string) => void;
   clearPendingRefs: () => void;
 }
+
+const freshProjectState = {
+  selectedNodeKey: null,
+  focusedNodeKey: null,
+  expandedCategories: [] as string[],
+  expandedFiles: [] as string[],
+  selectedWikiRef: 'overview',
+};
 
 export const useWorkspaceStore = create<WorkspaceState>((set) => ({
   selectedProjectSlug: null,
@@ -50,22 +100,22 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
   pendingNewKnowledgeRef: null,
   pendingNewWikiRef: null,
   searchModalOpen: false,
+  settingsOpen: false,
+  settingsSection: 'general',
+  newProjectOpen: false,
+  theme: readTheme(),
+  libraryProjectSlug: null,
 
   setProjectSlug: (slug) =>
-    set({
-      selectedProjectSlug: slug,
-      selectedNodeKey: null,
-      focusedNodeKey: null,
-      expandedCategories: [],
-      expandedFiles: [],
-      selectedWikiRef: 'overview',
-      selectedKnowledgeId: null,
-    }),
+    set((state) =>
+      state.selectedProjectSlug === slug ? {} : { selectedProjectSlug: slug, ...freshProjectState },
+    ),
 
   setActiveView: (view) => set({ activeView: view }),
 
-  selectNode: (key) => set({ selectedNodeKey: key }),
+  goSpace: (space) => set({ activeView: space === 'library' ? 'knowledge' : 'solar' }),
 
+  selectNode: (key) => set({ selectedNodeKey: key }),
   setFocusedNode: (key) => set({ focusedNodeKey: key }),
 
   toggleCategory: (categoryKey) =>
@@ -77,37 +127,42 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
           : [...state.expandedCategories, categoryKey],
       };
     }),
-
   setExpandedCategories: (keys) => set({ expandedCategories: keys }),
 
   toggleFile: (fileKey) =>
     set((state) => {
       const exists = state.expandedFiles.includes(fileKey);
       return {
-        expandedFiles: exists
-          ? state.expandedFiles.filter((k) => k !== fileKey)
-          : [...state.expandedFiles, fileKey],
+        expandedFiles: exists ? state.expandedFiles.filter((k) => k !== fileKey) : [...state.expandedFiles, fileKey],
       };
     }),
-
   setExpandedFiles: (keys) => set({ expandedFiles: keys }),
 
   selectWiki: (pageRef) => set({ selectedWikiRef: pageRef }),
   selectKnowledge: (id) => set({ selectedKnowledgeId: id }),
   setSearchModalOpen: (open) => set({ searchModalOpen: open }),
+  openSettings: (section) =>
+    set((state) => ({ settingsOpen: true, settingsSection: section ?? state.settingsSection, searchModalOpen: false })),
+  closeSettings: () => set({ settingsOpen: false }),
+  setNewProjectOpen: (open) => set({ newProjectOpen: open }),
+  setTheme: (theme) => {
+    try {
+      window.localStorage.setItem(THEME_KEY, theme);
+    } catch {
+      // 저장 실패는 무시 (시크릿 모드 등)
+    }
+    applyTheme(theme);
+    set({ theme });
+  },
+  setLibraryProject: (slug) => set({ libraryProjectSlug: slug }),
 
   enterProjectCodeWorld: (slug) =>
-    set({
+    set((state) => ({
       selectedProjectSlug: slug,
       activeView: 'graph',
-      selectedNodeKey: null,
-      focusedNodeKey: null,
-      expandedCategories: [],
-      expandedFiles: [],
-      selectedWikiRef: 'overview',
-      selectedKnowledgeId: null,
+      ...(state.selectedProjectSlug === slug ? {} : freshProjectState),
       searchModalOpen: false,
-    }),
+    })),
 
   jumpToProjectCodeNode: (slug, canonicalKey) =>
     set({
@@ -130,9 +185,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
         const hashIdx = canonicalKey.indexOf('#');
         if (hashIdx > 0) {
           const fileKey = `file:${canonicalKey.slice('symbol:'.length, hashIdx)}`;
-          if (!nextFiles.includes(fileKey)) {
-            nextFiles = [...nextFiles, fileKey];
-          }
+          if (!nextFiles.includes(fileKey)) nextFiles = [...nextFiles, fileKey];
         }
       }
 
@@ -146,32 +199,32 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
       };
     }),
 
-  jumpToWikiPage: (pageRef) =>
-    set({
+  jumpToWikiPage: (pageRef) => set({ activeView: 'wiki', selectedWikiRef: pageRef, searchModalOpen: false }),
+
+  jumpToProjectWiki: (slug, pageRef) =>
+    set((state) => ({
+      selectedProjectSlug: slug,
+      ...(state.selectedProjectSlug === slug ? {} : freshProjectState),
       activeView: 'wiki',
       selectedWikiRef: pageRef,
       searchModalOpen: false,
-    }),
+    })),
 
-  jumpToKnowledge: (id) =>
-    set({
-      activeView: 'knowledge',
-      selectedKnowledgeId: id,
-      searchModalOpen: false,
-    }),
+  closeWiki: () => set({ activeView: 'graph' }),
+
+  jumpToKnowledge: (id) => set({ activeView: 'knowledge', selectedKnowledgeId: id, searchModalOpen: false }),
+
+  openProjectLibrary: (slug) =>
+    set({ activeView: 'knowledge', libraryProjectSlug: slug, selectedKnowledgeId: null, searchModalOpen: false }),
 
   startKnowledgeForNode: (canonicalKey) =>
-    set({
+    set((state) => ({
       activeView: 'knowledge',
       pendingNewKnowledgeRef: canonicalKey,
-    }),
+      libraryProjectSlug: state.selectedProjectSlug,
+    })),
 
-  startWikiForNode: (canonicalKey) =>
-    set({
-      activeView: 'wiki',
-      pendingNewWikiRef: canonicalKey,
-    }),
+  startWikiForNode: (canonicalKey) => set({ activeView: 'wiki', pendingNewWikiRef: canonicalKey }),
 
-  clearPendingRefs: () =>
-    set({ pendingNewKnowledgeRef: null, pendingNewWikiRef: null }),
+  clearPendingRefs: () => set({ pendingNewKnowledgeRef: null, pendingNewWikiRef: null }),
 }));

@@ -1,7 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { BookOpen, Layers } from 'lucide-react';
+import { X } from 'lucide-react';
+import { relativeTime } from '../../components/space/primitives';
+import { typeMeta } from './knowledge-meta';
 import type { KnowledgeItem } from '@devatlas/shared';
 import { addLowPolyTree, LowPolyBatch } from '../code-world/lowpoly-models';
 import {
@@ -14,6 +16,12 @@ interface KnowledgeLibrary3DProps {
   items: KnowledgeItem[];
   selectedKnowledgeId: string | null;
   onSelectKnowledge: (id: string) => void;
+  /** 항목의 프로젝트 표시 정보 (전역 도서관) */
+  projectOf?: (item: KnowledgeItem) => { name: string; color: string } | undefined;
+  /** 서가 패널 하단 버튼 영역 */
+  footer?: React.ReactNode;
+  /** 모바일: 서가 패널을 하단 시트로 */
+  compact?: boolean;
 }
 
 const FLOOR_HEIGHT = 3.2;
@@ -37,6 +45,9 @@ export const KnowledgeLibrary3D: React.FC<KnowledgeLibrary3DProps> = ({
   items,
   selectedKnowledgeId,
   onSelectKnowledge,
+  projectOf,
+  footer,
+  compact = false,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const floors = useMemo(() => populateKnowledgeLibrary(items), [items]);
@@ -357,180 +368,153 @@ export const KnowledgeLibrary3D: React.FC<KnowledgeLibrary3DProps> = ({
     }
   }, [floors, selectedFloorNum, activeWing]);
 
-  return (
-    <div className="flex h-full flex-col lg:flex-row">
-      {/* 3D 단면형 대형 도서관 캔버스 */}
-      <div className="relative h-72 shrink-0 border-b border-[var(--border-subtle)] lg:h-full lg:w-[54%] lg:border-b-0 lg:border-r">
-        <div ref={containerRef} className="h-full w-full touch-none" />
-
-        {/* 좌측 층별 빠른 이동 패널 (5F ~ 1F + 전체 보기) */}
-        <div className="absolute left-3 top-3 z-20 flex flex-col gap-1 rounded-xl border border-slate-900/15 bg-white/90 p-1.5 text-xs text-slate-800 shadow-md backdrop-blur">
-          <button
-            type="button"
-            onClick={() => {
-              setSelectedFloorNum(null);
-              setSelectedWingId(null);
-            }}
-            className={`flex items-center justify-between gap-2 rounded-md px-2 py-1 text-left font-medium cursor-pointer ${
-              selectedFloorNum === null ? 'bg-sky-600 text-white' : 'hover:bg-slate-100 text-slate-700'
-            }`}
-          >
-            <span className="inline-flex items-center gap-1">
-              <Layers className="h-3.5 w-3.5" /> 전체 층
-            </span>
-            <span className="text-[10px] opacity-80">{items.length}</span>
-          </button>
-
-          {[...floors].reverse().map((floor) => {
-            const active = selectedFloorNum === floor.floorNumber;
-            return (
-              <button
-                key={floor.code}
-                type="button"
-                onClick={() => {
-                  setSelectedFloorNum(floor.floorNumber);
-                  setSelectedWingId(floor.wings[0]?.id ?? null);
-                }}
-                className={`flex items-center justify-between gap-2 rounded-md px-2 py-1 text-left cursor-pointer ${
-                  active ? 'bg-sky-600 text-white font-semibold' : 'hover:bg-slate-100 text-slate-700'
-                }`}
-              >
-                <span>
-                  <span className="font-mono text-[11px]">{floor.code}</span> {floor.title}
+  const shelfList = activeFloor ? (
+    <>
+      <div className="flex flex-col gap-2 border-b border-[var(--line)] px-3.5 py-3">
+        <div className="flex items-center gap-2">
+          <span className="mono rounded px-1.5 py-px text-[11.5px] text-white" style={{ background: activeFloor.accentColor }}>
+            {activeFloor.code}
+          </span>
+          <span className="flex-1 font-semibold">{activeFloor.title}</span>
+          <span className="dim text-xs">{activeFloor.totalCount}건</span>
+          {!compact && (
+            <button
+              type="button"
+              className="btn ghost ic"
+              aria-label="서가 닫기"
+              onClick={() => {
+                setSelectedFloorNum(null);
+                setSelectedWingId(null);
+              }}
+            >
+              <X className="h-4 w-4" />
+            </button>
+          )}
+        </div>
+        <div className="flex flex-wrap gap-1.5">
+          {activeFloor.wings.map((wing) => (
+            <button
+              key={wing.id}
+              type="button"
+              className={`chip ${activeWing?.id === wing.id ? 'on' : ''}`}
+              style={{ height: compact ? 34 : 24 }}
+              onClick={() => setSelectedWingId(wing.id)}
+            >
+              {wing.label} <span className="opacity-70">{wing.items.length}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        {activeWing && activeWing.items.length === 0 && <p className="dim m-0 p-4 text-xs">이 서가 구획에 꽂힌 지식이 아직 없습니다.</p>}
+        {activeWing?.items.map((item) => {
+          const meta = typeMeta(item.type);
+          const proj = projectOf?.(item);
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => onSelectKnowledge(item.id)}
+              className="row w-full cursor-pointer border-x-0 border-t-0 bg-transparent text-left hover:bg-[var(--bg-2)]"
+              style={{ minHeight: 58, padding: '8px 14px', background: selectedKnowledgeId === item.id ? 'var(--bg-2)' : undefined }}
+            >
+              <span className="dot" style={{ background: meta.color }} />
+              <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <span className="truncate text-[var(--fg)]" style={{ fontSize: compact ? 14.5 : 13 }}>
+                  {item.title}
                 </span>
-                <span className="rounded bg-black/10 px-1.5 py-0.5 text-[10px]">{floor.totalCount}</span>
+                <span className="dim flex flex-wrap gap-2 text-[11.5px]">
+                  {proj && (
+                    <span className="inline-flex items-center gap-1">
+                      <span className="h-[7px] w-[7px] rounded-full" style={{ background: proj.color }} />
+                      {proj.name}
+                    </span>
+                  )}
+                  <span>{meta.label}</span>
+                  <span>{relativeTime(item.updatedAt)}</span>
+                  {item.isAutoCollected && !item.sourceExists && <span className="text-[var(--err)]">원본 없음</span>}
+                </span>
+              </span>
+            </button>
+          );
+        })}
+      </div>
+      {footer && <div className="flex gap-1.5 border-t border-[var(--line)] px-3.5 py-2.5">{footer}</div>}
+    </>
+  ) : null;
+
+  return (
+    <div className="relative h-full w-full overflow-hidden">
+      <div ref={containerRef} className="absolute inset-0 touch-none" />
+
+      {/* 층 이동 (전체 · 5F → 1F) */}
+      <nav
+        aria-label="층 이동"
+        className="seg absolute left-3.5 top-1/2 z-20 -translate-y-1/2 flex-col"
+        style={{ background: 'color-mix(in srgb, var(--bg-1) 92%, transparent)', boxShadow: 'var(--shadow)' }}
+      >
+        <button
+          type="button"
+          className={selectedFloorNum === null ? 'on' : ''}
+          style={{ height: compact ? 40 : 28, width: 48, justifyContent: 'center' }}
+          onClick={() => {
+            setSelectedFloorNum(null);
+            setSelectedWingId(null);
+          }}
+        >
+          전체
+        </button>
+        {[...floors].reverse().map((floor) => (
+          <button
+            key={floor.code}
+            type="button"
+            className={`mono ${selectedFloorNum === floor.floorNumber ? 'on' : ''}`}
+            style={{ height: compact ? 40 : 28, width: 48, justifyContent: 'center', fontSize: 12 }}
+            title={`${floor.code} ${floor.title} · ${floor.totalCount}건`}
+            onClick={() => {
+              setSelectedFloorNum(floor.floorNumber);
+              setSelectedWingId(floor.wings[0]?.id ?? null);
+            }}
+          >
+            {floor.code}
+          </button>
+        ))}
+      </nav>
+
+      {/* 서가 패널 — 층을 골랐을 때만 (데스크톱 360 · 모바일 하단 시트) */}
+      {activeFloor &&
+        (compact ? (
+          <section
+            aria-label="서가"
+            className="anim-sheet absolute inset-x-0 bottom-0 z-30 flex flex-col overflow-hidden border-t border-[var(--line)] bg-[var(--bg-1)]"
+            style={{ height: '52%', borderRadius: '16px 16px 0 0', boxShadow: '0 -8px 30px rgba(0,0,0,.35)', paddingBottom: 'env(safe-area-inset-bottom)' }}
+          >
+            <div className="sheet-grab" />
+            <div className="flex justify-end px-2">
+              <button
+                type="button"
+                className="btn ghost ic"
+                style={{ width: 40, height: 40 }}
+                aria-label="서가 닫기"
+                onClick={() => {
+                  setSelectedFloorNum(null);
+                  setSelectedWingId(null);
+                }}
+              >
+                <X className="h-5 w-5" />
               </button>
-            );
-          })}
-        </div>
-
-        <div className="pointer-events-none absolute bottom-3 left-3 hidden rounded-lg border border-slate-900/15 bg-white/85 px-2.5 py-1 text-[11px] text-slate-700 shadow-sm backdrop-blur sm:block">
-          도서관 내부 서가 클릭 또는 좌측 층 선택으로 구획별 문서를 바로 탐색할 수 있습니다.
-        </div>
-      </div>
-
-      {/* 우측 층/구획 문서 목록 패널 (실용적인 기존 상세/편집 화면으로 즉시 연결) */}
-      <div className="flex min-h-0 flex-1 flex-col bg-[var(--bg-surface)]">
-        <div className="border-b border-[var(--border-subtle)] p-3">
-          {activeFloor ? (
-            <>
-              <div className="flex items-center justify-between">
-                <h3 className="flex items-center gap-1.5 text-sm font-semibold">
-                  <BookOpen className="h-4 w-4 text-amber-400" />
-                  {activeFloor.code} · {activeFloor.title} ({activeFloor.totalCount}건)
-                </h3>
-              </div>
-              <div className="mt-2 flex flex-wrap gap-1.5">
-                {activeFloor.wings.map((wing) => {
-                  const isSel = activeWing?.id === wing.id;
-                  return (
-                    <button
-                      key={wing.id}
-                      type="button"
-                      onClick={() => setSelectedWingId(wing.id)}
-                      className={`rounded-md border px-2.5 py-1 text-xs cursor-pointer ${
-                        isSel
-                          ? 'border-amber-500/60 bg-amber-500/20 text-amber-200 font-medium'
-                          : 'border-[var(--border-subtle)] bg-[var(--bg-app)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
-                      }`}
-                    >
-                      {wing.label} ({wing.items.length})
-                    </button>
-                  );
-                })}
-              </div>
-            </>
-          ) : (
-            <div>
-              <h3 className="flex items-center gap-1.5 text-sm font-semibold">
-                <BookOpen className="h-4 w-4 text-amber-400" /> 3D 지식 도서관 전체 요약 ({items.length}건)
-              </h3>
-              <p className="mt-1 text-xs text-[var(--text-muted)]">
-                층이나 서가를 클릭하면 해당 구획의 문서 목록이 열리고, 문서를 클릭하면 상세 읽기·편집 화면으로 이동합니다.
-              </p>
             </div>
-          )}
-        </div>
-
-        <div className="flex-1 overflow-y-auto p-3">
-          {activeWing ? (
-            activeWing.items.length === 0 ? (
-              <p className="text-xs text-[var(--text-muted)]">이 서가 구획에 등록된 문서가 아직 없습니다.</p>
-            ) : (
-              <div className="space-y-1.5">
-                {activeWing.items.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => onSelectKnowledge(item.id)}
-                    className={`w-full rounded-lg border p-2.5 text-left transition cursor-pointer ${
-                      selectedKnowledgeId === item.id
-                        ? 'border-amber-500/60 bg-[var(--bg-elevated)]'
-                        : 'border-[var(--border-subtle)] bg-[var(--bg-app)]/60 hover:bg-[var(--bg-hover)]'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2 text-[10px]">
-                      <div className="flex items-center gap-1.5">
-                        <span className="rounded bg-cyan-500/15 px-1.5 py-0.5 text-cyan-300">
-                          {item.isAutoCollected ? '자동 수집' : '수동 작성'}
-                        </span>
-                        {item.isAutoCollected && !item.sourceExists && (
-                          <span className="rounded bg-rose-500/20 px-1.5 py-0.5 text-rose-300">
-                            원본 없음
-                          </span>
-                        )}
-                      </div>
-                      {item.sourcePath && (
-                        <span className="truncate font-mono text-[var(--text-muted)]">
-                          {item.sourcePath}
-                        </span>
-                      )}
-                    </div>
-                    <div className="mt-1 truncate text-xs font-semibold text-[var(--text-primary)]">
-                      {item.title}
-                    </div>
-                    {item.summary && (
-                      <div className="mt-0.5 line-clamp-2 text-[11px] text-[var(--text-secondary)]">
-                        {item.summary}
-                      </div>
-                    )}
-                  </button>
-                ))}
-              </div>
-            )
-          ) : (
-            <div className="grid gap-2 sm:grid-cols-2">
-              {floors.map((floor) => (
-                <button
-                  key={floor.code}
-                  type="button"
-                  onClick={() => {
-                    setSelectedFloorNum(floor.floorNumber);
-                    setSelectedWingId(floor.wings[0]?.id ?? null);
-                  }}
-                  className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)]/60 p-3 text-left hover:border-amber-500/50 hover:bg-[var(--bg-hover)] cursor-pointer"
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="font-mono text-xs font-bold text-amber-300">{floor.code}</span>
-                    <span className="text-xs text-[var(--text-muted)]">{floor.totalCount}건</span>
-                  </div>
-                  <div className="mt-1 text-sm font-semibold">{floor.title}</div>
-                  <div className="mt-1.5 flex flex-wrap gap-1">
-                    {floor.wings.map((w) => (
-                      <span
-                        key={w.id}
-                        className="rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]"
-                      >
-                        {w.label} ({w.items.length})
-                      </span>
-                    ))}
-                  </div>
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-      </div>
+            {shelfList}
+          </section>
+        ) : (
+          <aside
+            aria-label="서가"
+            className="panel anim-card absolute bottom-[72px] right-3.5 top-14 z-20 flex w-[360px] flex-col overflow-hidden min-[1280px]:bottom-4"
+            style={{ boxShadow: 'var(--shadow)' }}
+          >
+            {shelfList}
+          </aside>
+        ))}
     </div>
   );
 };
