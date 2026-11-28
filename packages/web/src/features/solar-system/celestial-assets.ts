@@ -259,6 +259,39 @@ export function createCosmicEnvironment(quality: GraphicsQuality): THREE.Group {
 /**
  * 2. 발광 항성(태양): GLSL 플라즈마 표면 셰이더 + 다층 코로나 글로우
  */
+/** 태양 반지름 (첫 궤도 16과의 간격을 유지하는 선에서 확대) */
+export const SUN_RADIUS = 5.6;
+
+/** 가운데서 퍼지는 빛줄기 텍스처 (결정적 시드) */
+function createSunRaysTexture(size: number, seed: number): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const c = size / 2;
+  ctx.globalCompositeOperation = 'lighter';
+  const rays = 22;
+  for (let i = 0; i < rays; i += 1) {
+    const ang = (i / rays) * Math.PI * 2 + (hash3(i, 3, 5, seed) - 0.5) * 0.25;
+    const len = c * (0.45 + hash3(i, 7, 11, seed) * 0.55);
+    const width = 0.035 + hash3(i, 13, 17, seed) * 0.05;
+    const grad = ctx.createRadialGradient(c, c, c * 0.12, c, c, len);
+    grad.addColorStop(0, 'rgba(255, 226, 150, 0.55)');
+    grad.addColorStop(0.45, 'rgba(255, 170, 70, 0.22)');
+    grad.addColorStop(1, 'rgba(255, 120, 40, 0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.moveTo(c, c);
+    ctx.arc(c, c, len, ang - width, ang + width);
+    ctx.closePath();
+    ctx.fill();
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 export interface SunSystemHandle {
   group: THREE.Group;
   update: (elapsedSec: number) => void;
@@ -327,63 +360,76 @@ export function createSunSystem(quality: GraphicsQuality): SunSystemHandle {
         vec3 p = vLocalPos * 4.8 + vec3(uTime * 0.06, -uTime * 0.04, uTime * 0.05);
         float n1 = fbm(p);
         float n2 = fbm(p * 2.1 - vec3(uTime * 0.08));
-        float plasma = clamp(n1 * 0.65 + n2 * 0.5, 0.0, 1.0);
+        // 쌀알 무늬(granulation) — 작은 대류 셀
+        float gran = fbm(vLocalPos * 15.0 + vec3(uTime * 0.12));
+        float plasma = clamp(n1 * 0.62 + n2 * 0.48 + (gran - 0.5) * 0.28, 0.0, 1.0);
 
-        vec3 coreWhite = vec3(1.0, 0.99, 0.90);
-        vec3 midGold   = vec3(1.0, 0.78, 0.30);
-        vec3 deepFlare = vec3(0.92, 0.42, 0.10);
+        // 톤매핑을 끄고(toneMapped=false) 채도 높은 백열 → 황금 → 주황 플라즈마
+        vec3 coreWhite = vec3(1.0, 0.97, 0.82);
+        vec3 midGold   = vec3(1.0, 0.72, 0.16);
+        vec3 deepFlare = vec3(0.93, 0.34, 0.04);
 
-        vec3 col = mix(deepFlare, midGold, smoothstep(0.18, 0.58, plasma));
-        col = mix(col, coreWhite, smoothstep(0.55, 0.88, plasma));
+        vec3 col = mix(deepFlare, midGold, smoothstep(0.16, 0.56, plasma));
+        col = mix(col, coreWhite, smoothstep(0.6, 0.92, plasma));
 
-        // 중심부가 더 백열에 가깝고 가장자리가 따스한 황금 코로나로 번지도록 조절
+        // 흑점: 드물게 나타나는 어두운 반점
+        float spot = smoothstep(0.7, 0.8, fbm(vLocalPos * 3.2 + vec3(4.1, uTime * 0.01, 1.7)));
+        col *= 1.0 - spot * 0.45;
+
+        // 주연감광(limb darkening): 중심은 눈부시게, 가장자리는 짙은 주황빛
         float ndotv = max(dot(normalize(vNormalDir), normalize(vViewDir)), 0.0);
-        col = mix(vec3(1.0, 0.62, 0.18), col, pow(ndotv, 0.35));
-        col += coreWhite * pow(ndotv, 2.2) * 0.25;
+        float limb = pow(ndotv, 0.45);
+        col = mix(vec3(1.0, 0.42, 0.06), col, limb);
+        col += coreWhite * pow(ndotv, 3.0) * 0.35;
 
-        gl_FragColor = vec4(col, 1.0);
+        gl_FragColor = vec4(col * 1.12, 1.0);
       }
     `,
+    toneMapped: false,
   });
 
-  const sunSphere = new THREE.Mesh(new THREE.SphereGeometry(4.6, segs, Math.round(segs * 0.7)), sunMat);
+  const sunSphere = new THREE.Mesh(new THREE.SphereGeometry(SUN_RADIUS, segs, Math.round(segs * 0.7)), sunMat);
   group.add(sunSphere);
 
-  // 내부 백열 코로나 스프라이트
-  const innerCoronaTex = createRadialGlowTexture(256, [
-    [0.0, 'rgba(255, 252, 232, 0.95)'],
-    [0.24, 'rgba(255, 224, 130, 0.65)'],
-    [0.52, 'rgba(255, 162, 54, 0.22)'],
-    [0.82, 'rgba(225, 108, 28, 0.05)'],
-    [1.0, 'rgba(0, 0, 0, 0)'],
-  ]);
+  const glowMat = (map: THREE.Texture, opacity = 1) =>
+    new THREE.SpriteMaterial({ map, transparent: true, opacity, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
+
+  // 표면 바로 위 백열 코로나 (가장자리를 부드럽게 번지게)
   const innerCorona = new THREE.Sprite(
-    new THREE.SpriteMaterial({
-      map: innerCoronaTex,
-      transparent: true,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    }),
+    glowMat(
+      createRadialGlowTexture(256, [
+        [0.0, 'rgba(255, 250, 225, 1)'],
+        [0.3, 'rgba(255, 232, 150, 0.95)'],
+        [0.42, 'rgba(255, 186, 70, 0.6)'],
+        [0.62, 'rgba(255, 128, 30, 0.2)'],
+        [1.0, 'rgba(0, 0, 0, 0)'],
+      ]),
+    ),
   );
-  innerCorona.scale.set(17.5, 17.5, 1);
+  innerCorona.scale.setScalar(SUN_RADIUS * 3.3);
   group.add(innerCorona);
 
-  // 외부 은은한 빛 번짐 (주변 행성 가독성을 해치지 않는 절제된 강도)
-  const outerCoronaTex = createRadialGlowTexture(256, [
-    [0.0, 'rgba(255, 210, 120, 0.26)'],
-    [0.38, 'rgba(255, 152, 64, 0.09)'],
-    [0.75, 'rgba(180, 96, 48, 0.02)'],
-    [1.0, 'rgba(0, 0, 0, 0)'],
-  ]);
+  // 천천히 도는 빛줄기(코로나 스트리머) 2겹 — 반대 방향 회전으로 일렁임
+  const raysTex = createSunRaysTexture(512, 7);
+  const raysA = new THREE.Sprite(glowMat(raysTex, 0.75));
+  raysA.scale.setScalar(SUN_RADIUS * 6.4);
+  group.add(raysA);
+  const raysB = new THREE.Sprite(glowMat(createSunRaysTexture(512, 29), 0.45));
+  raysB.scale.setScalar(SUN_RADIUS * 8.6);
+  group.add(raysB);
+
+  // 넓은 빛 번짐 (행성 라벨 가독성을 해치지 않는 선)
   const outerCorona = new THREE.Sprite(
-    new THREE.SpriteMaterial({
-      map: outerCoronaTex,
-      transparent: true,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    }),
+    glowMat(
+      createRadialGlowTexture(256, [
+        [0.0, 'rgba(255, 196, 96, 0.55)'],
+        [0.22, 'rgba(255, 150, 50, 0.22)'],
+        [0.5, 'rgba(220, 100, 40, 0.07)'],
+        [1.0, 'rgba(0, 0, 0, 0)'],
+      ]),
+    ),
   );
-  outerCorona.scale.set(34, 34, 1);
+  outerCorona.scale.setScalar(SUN_RADIUS * 11);
   group.add(outerCorona);
 
   return {
@@ -391,6 +437,10 @@ export function createSunSystem(quality: GraphicsQuality): SunSystemHandle {
     update: (elapsedSec: number) => {
       uniforms.uTime.value = elapsedSec;
       sunSphere.rotation.y = elapsedSec * 0.04;
+      (raysA.material as THREE.SpriteMaterial).rotation = elapsedSec * 0.025;
+      (raysB.material as THREE.SpriteMaterial).rotation = -elapsedSec * 0.016;
+      const pulse = 1 + Math.sin(elapsedSec * 0.9) * 0.025;
+      innerCorona.scale.setScalar(SUN_RADIUS * 3.3 * pulse);
     },
   };
 }

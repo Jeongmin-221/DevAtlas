@@ -27,6 +27,7 @@ import {
   createSunSystem,
   disposeCelestialTree,
   type GraphicsQuality,
+  SUN_RADIUS,
   type SunSystemHandle,
 } from './celestial-assets';
 import {
@@ -553,6 +554,15 @@ export const SolarSystemView: React.FC<SolarSystemViewProps> = ({
         trailMat.opacity += (trailGoal - trailMat.opacity) * 0.2;
         if (isHover && !isSel) haloTarget = p;
       }
+      // 태양 최소 화면 크기: 멀리서도 항성으로 읽히도록 (첫 궤도와 겹치지 않게 최대 2배)
+      if (refs.sunHandle) {
+        const sunDist = Math.max(0.001, camera.position.length());
+        const sunPx = (SUN_RADIUS * focalPx) / sunDist;
+        const sunGoal = Math.min(2, Math.max(1, (isSmallScreen ? 24 : 38) / sunPx));
+        const sg = refs.sunHandle.group;
+        sg.scale.setScalar(sg.scale.x + (sunGoal - sg.scale.x) * 0.18);
+      }
+
       if (haloTarget) {
         refs.halo.visible = true;
         refs.halo.position.copy(haloTarget.pivot.position);
