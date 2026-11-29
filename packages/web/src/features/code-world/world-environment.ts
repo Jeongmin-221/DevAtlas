@@ -308,27 +308,144 @@ export function resolveWorldBiomeTheme(planetBiome?: PlanetBiomePalette | null):
 /** 태양 방향 (조명·하늘·바다 스펙큘러가 모두 같은 방향을 공유) */
 export const SUN_DIRECTION = new THREE.Vector3(0.62, 0.58, 0.52).normalize();
 
+// ─────────────────────────────── 낮과 밤 ───────────────────────────────
+
+export type TimeOfDayMode = 'auto' | 'day' | 'sunset' | 'night';
+
+/** 고정 시간대의 위상 (0 = 일출, 0.25 = 정오, 0.5 = 일몰, 0.75 = 자정) */
+export const TIME_OF_DAY_PRESETS: Record<Exclude<TimeOfDayMode, 'auto'>, number> = {
+  day: 0.16, // 기존 낮 조명과 비슷한 태양 고도
+  sunset: 0.49,
+  night: 0.76,
+};
+
+/** 자동 모드 하루 길이(초). 밤은 낮보다 2.2배 빠르게 지나간다 */
+export const DAY_CYCLE_SECONDS = 300;
+
+export interface TimeOfDayState {
+  phase: number;
+  /** 태양 방향 (지평선 아래면 y < 0) */
+  sunDir: THREE.Vector3;
+  /** 달 방향 (태양 반대편, 항상 지평선 위) */
+  moonDir: THREE.Vector3;
+  /** 0(밤) ~ 1(낮) */
+  day: number;
+  /** 노을 강도 0 ~ 1 (태양이 지평선 근처일 때 최대) */
+  dusk: number;
+  /** 0 ~ 1 (완전한 밤일수록 1) */
+  night: number;
+  /** 주광원(태양 또는 달) */
+  keyDir: THREE.Vector3;
+  keyColor: THREE.Color;
+  keyIntensity: number;
+  hemiSky: THREE.Color;
+  hemiGround: THREE.Color;
+  hemiIntensity: number;
+  fogColor: THREE.Color;
+  /** 무광 셰이더(바다 등)에 곱할 빛 색 */
+  ambientTint: THREE.Color;
+  skyHorizon: THREE.Color;
+  /** 도시 창문 불빛 0 ~ 1 */
+  windowGlow: number;
+}
+
+const tmpA = new THREE.Color();
+const tmpB = new THREE.Color();
+
+/** 낮 색 → 노을 색(가중 wB) → 밤 색(가중 wC) 순차 혼합 */
+function mix3(a: string | THREE.Color, b: string | THREE.Color, c: string | THREE.Color, wB: number, wC: number): THREE.Color {
+  const out = new THREE.Color(a);
+  out.lerp(tmpA.set(b), THREE.MathUtils.clamp(wB, 0, 1));
+  out.lerp(tmpB.set(c), THREE.MathUtils.clamp(wC, 0, 1));
+  return out;
+}
+
+/** 위상 → 태양 방향. 최대 고도 약 62°, 하루 동안 방위가 천천히 돈다 */
+export function sunDirectionAt(phase: number): THREE.Vector3 {
+  const theta = phase * Math.PI * 2;
+  const elev = Math.sin(theta) * 1.08;
+  const az = 0.69 + (phase - 0.16) * 2.4;
+  return new THREE.Vector3(Math.cos(elev) * Math.cos(az), Math.sin(elev), Math.cos(elev) * Math.sin(az)).normalize();
+}
+
+/** 위상과 바이옴 테마로 하늘·조명·안개 상태를 계산 (순수 함수) */
+export function computeTimeOfDay(phase: number, theme: WorldBiomeTheme): TimeOfDayState {
+  const p = ((phase % 1) + 1) % 1;
+  const sunDir = sunDirectionAt(p);
+  const moonDir = new THREE.Vector3(-sunDir.x, Math.abs(sunDir.y) * 0.85 + 0.12, -sunDir.z).normalize();
+  const h = sunDir.y;
+  const day = THREE.MathUtils.smoothstep(h, -0.06, 0.22);
+  const dusk = Math.max(0, 1 - Math.abs(h - 0.03) / 0.2) * (1 - THREE.MathUtils.smoothstep(h, 0.18, 0.3));
+  const night = 1 - THREE.MathUtils.smoothstep(h, -0.22, -0.02);
+
+  const sunUp = h > -0.03;
+  const keyDir = sunUp ? sunDir.clone() : moonDir.clone();
+  const keyColor = sunUp ? new THREE.Color(theme.sunColor).lerp(tmpA.set('#ff8a4c'), dusk * 0.85) : new THREE.Color('#9db4ff');
+  const keyIntensity = sunUp ? theme.sunIntensity * (0.18 + 0.82 * THREE.MathUtils.smoothstep(h, -0.03, 0.3)) : 0.5 * night + 0.06;
+
+  const nightFog = new THREE.Color(theme.skyZenith).lerp(tmpA.set('#0b1430'), 0.82);
+  const fogColor = mix3(theme.fogColor, '#f2b48c', nightFog, dusk * 0.75, night);
+  const hemiSky = mix3(theme.hemiSky, '#ffc8a2', '#3d5994', dusk * 0.7, night);
+  const hemiGround = mix3(theme.hemiGround, '#6b4e46', '#141a2c', dusk * 0.5, night);
+  const hemiIntensity = THREE.MathUtils.lerp(theme.hemiIntensity, 0.75, night);
+  const ambientTint = mix3('#ffffff', '#ffd2b4', '#3a4a78', dusk * 0.7, night * 0.95);
+  const skyHorizon = mix3(theme.skyHorizon, '#ffb27a', '#1d2c55', dusk, night);
+  const windowGlow = THREE.MathUtils.smoothstep(-h, -0.08, 0.12);
+
+  return {
+    phase: p,
+    sunDir,
+    moonDir,
+    day,
+    dusk,
+    night,
+    keyDir,
+    keyColor,
+    keyIntensity,
+    hemiSky,
+    hemiGround,
+    hemiIntensity,
+    fogColor,
+    ambientTint,
+    skyHorizon,
+    windowGlow,
+  };
+}
+
+/** 자동 모드 위상 진행: 밤에는 더 빠르게 지나가 하루의 대부분을 낮·노을로 */
+export function advanceDayPhase(phase: number, dt: number): number {
+  const h = sunDirectionAt(phase).y;
+  const speed = h < -0.05 ? 2.2 : 1;
+  return (phase + (dt / DAY_CYCLE_SECONDS) * speed) % 1;
+}
+
 export interface SkySystemHandle {
   group: THREE.Group;
-  update: (dt: number, cameraPos: THREE.Vector3) => void;
+  update: (dt: number, cameraPos: THREE.Vector3, tod?: TimeOfDayState) => void;
 }
 
 /**
- * 하늘 돔 + 지평선 대기 산란 그라데이션 + 원경 구름.
- * 구름은 세계 지도 카메라 고도보다 바깥(원경)에만 두어 섬을 가리지 않는다.
+ * 하늘 돔: 낮(바이옴 팔레트) · 노을 · 밤 3단 그라데이션 + 고층 권운 + 태양 원반·광륜 + 달 + 별.
+ * 원경 로우폴리 구름은 시간대에 맞춰 색이 바뀐다. 구름은 세계 지도 카메라 고도 바깥(원경)에만 둔다.
  */
 export function createDaytimeSkySystem(theme: WorldBiomeTheme): SkySystemHandle {
   const group = new THREE.Group();
 
+  const uniforms = {
+    uTime: { value: 0 },
+    uSunDir: { value: SUN_DIRECTION.clone() },
+    uMoonDir: { value: new THREE.Vector3(-0.6, 0.5, -0.6).normalize() },
+    uDusk: { value: 0 },
+    uNight: { value: 0 },
+    uZenithColor: { value: new THREE.Color(theme.skyZenith) },
+    uMidSkyColor: { value: new THREE.Color(theme.skyMid) },
+    uHorizonColor: { value: new THREE.Color(theme.skyHorizon) },
+    uSunWarmColor: { value: new THREE.Color(theme.sunWarm) },
+    uFogColor: { value: new THREE.Color(theme.fogColor) },
+  };
+
   const skyMat = new THREE.ShaderMaterial({
-    uniforms: {
-      uSunDir: { value: SUN_DIRECTION.clone() },
-      uZenithColor: { value: new THREE.Color(theme.skyZenith) },
-      uMidSkyColor: { value: new THREE.Color(theme.skyMid) },
-      uHorizonColor: { value: new THREE.Color(theme.skyHorizon) },
-      uSunWarmColor: { value: new THREE.Color(theme.sunWarm) },
-      uFogColor: { value: new THREE.Color(theme.fogColor) },
-    },
+    uniforms,
     vertexShader: /* glsl */ `
       varying vec3 vWorldDir;
       void main() {
@@ -338,21 +455,94 @@ export function createDaytimeSkySystem(theme: WorldBiomeTheme): SkySystemHandle 
       }
     `,
     fragmentShader: /* glsl */ `
+      uniform float uTime;
       uniform vec3 uSunDir;
+      uniform vec3 uMoonDir;
+      uniform float uDusk;
+      uniform float uNight;
       uniform vec3 uZenithColor;
       uniform vec3 uMidSkyColor;
       uniform vec3 uHorizonColor;
       uniform vec3 uSunWarmColor;
       uniform vec3 uFogColor;
       varying vec3 vWorldDir;
+
+      float hash3(vec3 p) {
+        p = fract(p * 0.3183099 + vec3(0.11, 0.17, 0.13));
+        p *= 17.0;
+        return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
+      }
+      float hash2(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+      float vnoise(vec2 p) {
+        vec2 i = floor(p);
+        vec2 f = fract(p);
+        vec2 u = f * f * (3.0 - 2.0 * f);
+        return mix(mix(hash2(i), hash2(i + vec2(1.0, 0.0)), u.x), mix(hash2(i + vec2(0.0, 1.0)), hash2(i + vec2(1.0, 1.0)), u.x), u.y);
+      }
+      float fbm(vec2 p) {
+        float v = 0.0;
+        float a = 0.5;
+        for (int i = 0; i < 4; i++) { v += a * vnoise(p); p = p * 2.03 + vec2(1.7, -0.9); a *= 0.5; }
+        return v;
+      }
+
       void main() {
         vec3 d = normalize(vWorldDir);
         float h = clamp(d.y, 0.0, 1.0);
-        vec3 col = mix(uHorizonColor, uMidSkyColor, smoothstep(0.0, 0.32, h));
-        col = mix(col, uZenithColor, smoothstep(0.3, 0.95, h));
-        float sunDot = max(dot(d, normalize(uSunDir)), 0.0);
-        col += uSunWarmColor * pow(sunDot, 6.0) * 0.28;
-        col += vec3(1.0, 0.97, 0.88) * smoothstep(0.9975, 0.9993, sunDot);
+        vec3 sunD = normalize(uSunDir);
+
+        // 낮: 바이옴 팔레트
+        // 지평선 띠는 얇게, 그 위는 곧바로 하늘색 → 천정 파랑 (낮은 시점에서도 푸른 하늘이 보이게)
+        vec3 dayCol = mix(uHorizonColor, uMidSkyColor, smoothstep(0.0, 0.1, h));
+        dayCol = mix(dayCol, uZenithColor, smoothstep(0.08, 0.55, h));
+        // 노을: 지평선 주홍 → 분홍 → 보랏빛 천정, 태양 쪽 하늘이 더 붉게
+        vec2 dh = normalize(d.xz + vec2(1e-4));
+        vec2 sh = normalize(sunD.xz + vec2(1e-4));
+        float sunSide = max(dot(dh, sh), 0.0);
+        vec3 duskCol = mix(vec3(1.0, 0.55, 0.30), vec3(0.93, 0.47, 0.55), smoothstep(0.0, 0.22, h));
+        duskCol = mix(duskCol, vec3(0.27, 0.27, 0.55), smoothstep(0.18, 0.8, h));
+        duskCol = mix(duskCol * vec3(0.78, 0.72, 0.95), duskCol, 0.45 + 0.55 * sunSide);
+        // 밤: 짙은 남색, 지평선은 살짝 밝게
+        vec3 nightCol = mix(vec3(0.07, 0.11, 0.24), vec3(0.015, 0.03, 0.09), smoothstep(0.0, 0.6, h));
+
+        vec3 col = mix(dayCol, duskCol, uDusk);
+        col = mix(col, nightCol, uNight);
+
+        // 고층 권운: 하늘 면에 투영한 fbm, 시간대 색
+        vec2 cp = d.xz / max(d.y + 0.12, 0.05) * 1.35 + vec2(uTime * 0.004, uTime * 0.0015);
+        float cl = fbm(cp * 1.2) * 0.75 + fbm(cp * 3.1 + 4.0) * 0.25;
+        float cloud = smoothstep(0.5, 0.78, cl) * smoothstep(0.03, 0.32, d.y) * (1.0 - smoothstep(0.75, 1.0, d.y));
+        vec3 cloudDusk = mix(vec3(1.0, 0.66, 0.5), vec3(1.0, 0.82, 0.62), sunSide);
+        vec3 cloudCol = mix(mix(vec3(1.0), cloudDusk, uDusk), vec3(0.16, 0.2, 0.32), uNight);
+        col = mix(col, cloudCol, cloud * mix(0.55, 0.42, uNight));
+
+        // 태양: 넓은 대기광 + 원반 (지평선 아래로 지면 사라짐)
+        float sunDot = max(dot(d, sunD), 0.0);
+        float sunVis = smoothstep(-0.08, 0.02, sunD.y);
+        col += mix(uSunWarmColor, vec3(1.0, 0.5, 0.2), uDusk) * pow(sunDot, 6.0) * (0.3 + uDusk * 0.5) * sunVis;
+        col += vec3(1.0, 0.85, 0.6) * pow(sunDot, 64.0) * 0.5 * sunVis;
+        col = mix(col, vec3(1.0, 0.97, 0.86), smoothstep(0.9975, 0.9992, sunDot) * sunVis);
+
+        // 별: 방향 격자 해시 + 반짝임 + 은하수 띠, 지평선 근처와 구름 뒤는 옅게
+        vec3 sd = d * 260.0;
+        vec3 cell = floor(sd);
+        float hs = hash3(cell);
+        vec3 f = fract(sd) - 0.5;
+        float star = step(0.975, hs) * smoothstep(0.32, 0.0, length(f));
+        float twinkle = 0.65 + 0.35 * sin(uTime * (1.5 + hs * 4.0) + hs * 40.0);
+        float band = exp(-pow(dot(d, normalize(vec3(0.3, 0.2, 1.0))) * 3.2, 2.0));
+        col += vec3(0.9, 0.95, 1.0) * star * twinkle * uNight * smoothstep(0.02, 0.25, d.y) * (1.0 - cloud * 0.8);
+        col += vec3(0.16, 0.2, 0.36) * band * fbm(d.xy * 6.0) * uNight * 0.6 * smoothstep(0.0, 0.3, d.y);
+
+        // 달: 원반 + 은은한 광륜
+        vec3 moonD = normalize(uMoonDir);
+        float moonDot = max(dot(d, moonD), 0.0);
+        float moonVis = uNight * smoothstep(0.0, 0.08, moonD.y);
+        col += vec3(0.55, 0.65, 0.95) * pow(moonDot, 40.0) * 0.35 * moonVis;
+        float disc = smoothstep(0.99935, 0.9996, moonDot);
+        float crater = 0.85 + 0.15 * vnoise(d.xz * 900.0);
+        col = mix(col, vec3(0.93, 0.95, 1.0) * crater, disc * moonVis);
+
         // 지평선 아래는 안개색으로 녹여 바다 원경과 이음매 없이 연결
         col = mix(col, uFogColor, smoothstep(0.06, -0.04, d.y));
         gl_FragColor = vec4(col, 1.0);
@@ -364,22 +554,21 @@ export function createDaytimeSkySystem(theme: WorldBiomeTheme): SkySystemHandle 
     depthWrite: false,
     fog: false,
   });
-  const skyDome = new THREE.Mesh(new THREE.SphereGeometry(1500, 32, 16), skyMat);
+  const skyDome = new THREE.Mesh(new THREE.SphereGeometry(1500, 48, 24), skyMat);
   skyDome.renderOrder = -10;
   group.add(skyDome);
 
+  let skyRingMat: THREE.MeshBasicMaterial | null = null;
   if (theme.hasSkyRing) {
-    const skyRing = new THREE.Mesh(
-      new THREE.RingGeometry(640, 760, 96, 1, 0, Math.PI),
-      new THREE.MeshBasicMaterial({
-        color: theme.skyRingColor,
-        transparent: true,
-        opacity: 0.2,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-        fog: false,
-      }),
-    );
+    skyRingMat = new THREE.MeshBasicMaterial({
+      color: theme.skyRingColor,
+      transparent: true,
+      opacity: 0.2,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      fog: false,
+    });
+    const skyRing = new THREE.Mesh(new THREE.RingGeometry(640, 760, 96, 1, 0, Math.PI), skyRingMat);
     skyRing.position.set(0, -110, -320);
     skyRing.rotation.x = 0.42;
     skyRing.rotation.z = 0.28;
@@ -388,8 +577,9 @@ export function createDaytimeSkySystem(theme: WorldBiomeTheme): SkySystemHandle 
 
   // 원경 구름: 납작한 로우폴리 퍼프 클러스터를 지평선 근처 원환에 배치
   const cloudGroup = new THREE.Group();
+  const cloudBase = new THREE.Color(theme.cloudColor);
   const cloudMat = new THREE.MeshLambertMaterial({
-    color: theme.cloudColor,
+    color: cloudBase.clone(),
     emissive: new THREE.Color(theme.skyHorizon),
     emissiveIntensity: 0.35,
     flatShading: true,
@@ -421,14 +611,28 @@ export function createDaytimeSkySystem(theme: WorldBiomeTheme): SkySystemHandle 
   }
   group.add(cloudGroup);
 
+  let elapsed = 0;
   return {
     group,
-    update: (dt: number, cameraPos: THREE.Vector3) => {
+    update: (dt: number, cameraPos: THREE.Vector3, tod?: TimeOfDayState) => {
+      elapsed += dt;
+      uniforms.uTime.value = elapsed;
       // 하늘 돔과 구름 링은 카메라를 따라다녀 어떤 줌에서도 지평선이 일정하게 유지됨
       group.position.set(cameraPos.x, 0, cameraPos.z);
       for (const c of clouds) {
         c.angle += dt * c.speed;
         c.mesh.position.set(Math.cos(c.angle) * c.radius, c.y, Math.sin(c.angle) * c.radius);
+      }
+      if (tod) {
+        uniforms.uSunDir.value.copy(tod.sunDir);
+        uniforms.uMoonDir.value.copy(tod.moonDir);
+        uniforms.uDusk.value = tod.dusk;
+        uniforms.uNight.value = tod.night;
+        uniforms.uFogColor.value.copy(tod.fogColor);
+        cloudMat.color.copy(cloudBase).lerp(tmpA.set('#ffb89a'), tod.dusk * 0.6).lerp(tmpB.set('#2a3552'), tod.night * 0.85);
+        cloudMat.emissive.copy(tod.skyHorizon);
+        cloudMat.emissiveIntensity = THREE.MathUtils.lerp(0.35, 0.12, tod.night);
+        if (skyRingMat) skyRingMat.opacity = THREE.MathUtils.lerp(0.2, 0.32, tod.night);
       }
     },
   };
@@ -436,7 +640,7 @@ export function createDaytimeSkySystem(theme: WorldBiomeTheme): SkySystemHandle 
 
 export interface OceanHandle {
   mesh: THREE.Mesh;
-  update: (elapsedSec: number) => void;
+  update: (elapsedSec: number, tod?: TimeOfDayState) => void;
   setDepthMap: (map: { texture: THREE.Texture; minX: number; minZ: number; sizeX: number; sizeZ: number } | null) => void;
   dispose: () => void;
 }
@@ -465,6 +669,8 @@ export function createShimmeringOcean(theme: WorldBiomeTheme, fogDensity: number
     uDepthMin: { value: new THREE.Vector2(0, 0) },
     uDepthSize: { value: new THREE.Vector2(1, 1) },
     uHasDepth: { value: 0 },
+    uLightTint: { value: new THREE.Color('#ffffff') },
+    uSpecColor: { value: new THREE.Color(1.0, 0.96, 0.86) },
   };
 
   const mat = new THREE.ShaderMaterial({
@@ -491,6 +697,8 @@ export function createShimmeringOcean(theme: WorldBiomeTheme, fogDensity: number
       uniform vec2 uDepthMin;
       uniform vec2 uDepthSize;
       uniform float uHasDepth;
+      uniform vec3 uLightTint;
+      uniform vec3 uSpecColor;
       varying vec3 vWorldPos;
 
       float hash(vec2 p) {
@@ -551,8 +759,9 @@ export function createShimmeringOcean(theme: WorldBiomeTheme, fogDensity: number
         vec3 H = normalize(L + V);
         float spec = pow(max(dot(N, H), 0.0), 90.0) * 0.55;
         float fresnel = pow(1.0 - max(dot(N, V), 0.0), 4.0);
+        col *= uLightTint;
         col = mix(col, uSkyColor, fresnel * 0.45);
-        col += vec3(1.0, 0.96, 0.86) * spec;
+        col += uSpecColor * spec * step(0.0, L.y);
 
         float camDist = length(cameraPosition - vWorldPos);
         float fogFactor = 1.0 - exp(-pow(camDist * uFogDensity, 2.0));
@@ -571,8 +780,15 @@ export function createShimmeringOcean(theme: WorldBiomeTheme, fogDensity: number
 
   return {
     mesh,
-    update: (elapsedSec: number) => {
+    update: (elapsedSec: number, tod?: TimeOfDayState) => {
       uniforms.uTime.value = elapsedSec;
+      if (tod) {
+        uniforms.uSunDir.value.copy(tod.keyDir);
+        uniforms.uLightTint.value.copy(tod.ambientTint);
+        uniforms.uSkyColor.value.copy(tod.skyHorizon);
+        uniforms.uFogColor.value.copy(tod.fogColor);
+        uniforms.uSpecColor.value.copy(tod.keyColor).multiplyScalar(tod.night > 0.5 ? 0.55 : 1);
+      }
     },
     setDepthMap: (map) => {
       if (!map) {

@@ -179,9 +179,66 @@ function normalizeGlbScene(raw: THREE.Object3D): NormalizedAsset {
   };
 }
 
+// ─────────────────────────────── 밤 창문 불빛 ───────────────────────────────
+/**
+ * Kenney City Kit 팔레트(colormap 8열 × 4행)에서 유리창은 6번째 열 · 2번째 행(연하늘색) 칸.
+ * 그 칸만 따뜻한 빛을 내는 발광 맵을 만들어, 밤에 emissiveIntensity만 올리면 창문이 켜진다.
+ */
+let windowGlowMap: THREE.CanvasTexture | null = null;
+const windowGlowMaterials = new Set<THREE.MeshStandardMaterial>();
+let windowGlowLevel = 0;
+
+function getWindowGlowMap(): THREE.CanvasTexture | null {
+  if (windowGlowMap) return windowGlowMap;
+  if (typeof document === 'undefined') return null;
+  const c = document.createElement('canvas');
+  c.width = 64;
+  c.height = 32;
+  const g = c.getContext('2d');
+  if (!g) return null;
+  g.fillStyle = '#000';
+  g.fillRect(0, 0, 64, 32);
+  g.fillStyle = '#ffc874';
+  g.fillRect(40, 8, 8, 8); // 열 5 · 행 1 (8px × 8px 셀)
+  windowGlowMap = new THREE.CanvasTexture(c);
+  windowGlowMap.colorSpace = THREE.SRGBColorSpace;
+  windowGlowMap.flipY = false; // glTF UV 규약과 동일
+  windowGlowMap.magFilter = THREE.NearestFilter;
+  windowGlowMap.minFilter = THREE.NearestFilter;
+  windowGlowMap.generateMipmaps = false;
+  return windowGlowMap;
+}
+
+function enableWindowGlow(root: THREE.Object3D): void {
+  const map = getWindowGlowMap();
+  if (!map) return;
+  root.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    for (const m of mats) {
+      const std = m as THREE.MeshStandardMaterial;
+      if (!std.isMeshStandardMaterial || !std.name.startsWith('colormap')) continue;
+      std.emissiveMap = map;
+      std.emissive = new THREE.Color('#ffffff');
+      std.emissiveIntensity = windowGlowLevel;
+      std.needsUpdate = true;
+      windowGlowMaterials.add(std);
+    }
+  });
+}
+
+/** 도시 건물 창문 불빛 세기 (0 = 낮, 약 1.6 = 깊은 밤) */
+export function setCityWindowGlow(level: number): void {
+  if (Math.abs(level - windowGlowLevel) < 0.002) return;
+  windowGlowLevel = level;
+  for (const m of windowGlowMaterials) m.emissiveIntensity = level;
+}
+
 async function loadOne(loader: GLTFLoader, file: string): Promise<NormalizedAsset | null> {
   try {
     const gltf = await loader.loadAsync(`${ASSET_BASE}/${file}`);
+    if (/^(commercial|suburban|industrial)\//.test(file)) enableWindowGlow(gltf.scene);
     return normalizeGlbScene(gltf.scene);
   } catch {
     return null;
