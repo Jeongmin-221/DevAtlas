@@ -1,12 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Box, ChevronDown, ChevronRight, FolderTree, ListTree, MoreHorizontal, RefreshCw, Route, Search } from 'lucide-react';
+import { Box, ChevronDown, ChevronRight, Clock4, FolderTree, ListTree, Moon, MoreHorizontal, RefreshCw, Route, Search, Sun, Sunset } from 'lucide-react';
 import type { CodeEdgeKind } from '@devatlas/shared';
 import { api } from '../../api/client';
 import { SelectionCard } from '../../components/space/SelectionCard';
 import { RELATION_COLORS, useIsMobile } from '../../components/space/primitives';
 import { useWorkspaceStore } from '../../stores/workspace';
 import { CodeWorldCanvas, type GovernmentInfo } from '../code-world/CodeWorldCanvas';
+import type { TimeOfDayMode } from '../code-world/world-environment';
 import { PLANET_BIOMES } from '../solar-system/solar-model';
 import { buildCodeWorldModel, hydratePersistedCodeWorld, isAuxiliaryNode } from '../code-world/world-model';
 
@@ -46,7 +47,23 @@ export const GraphView: React.FC<GraphViewProps> = ({ projectSlug }) => {
   const [displayMode, setDisplayMode] = useState<'world' | 'tree'>('world');
   const [showAuxiliary, setShowAuxiliary] = useState<boolean>(false);
   const [animateTraffic, setAnimateTraffic] = useState<boolean>(true);
-  const [popover, setPopover] = useState<'relations' | 'more' | null>(null);
+  const [popover, setPopover] = useState<'relations' | 'more' | 'time' | null>(null);
+  const [timeOfDay, setTimeOfDay] = useState<TimeOfDayMode>(() => {
+    try {
+      const v = window.localStorage.getItem('devatlas.timeOfDay');
+      return v === 'day' || v === 'sunset' || v === 'night' ? v : 'auto';
+    } catch {
+      return 'auto';
+    }
+  });
+  const changeTimeOfDay = (mode: TimeOfDayMode) => {
+    setTimeOfDay(mode);
+    try {
+      window.localStorage.setItem('devatlas.timeOfDay', mode);
+    } catch {
+      /* 저장 실패는 무시 */
+    }
+  };
   const [anchor, setAnchor] = useState<{ x: number; y: number } | null>(null);
   const [allowedKinds, setAllowedKinds] = useState<CodeEdgeKind[]>(['imports', 'calls', 'extends', 'implements', 'exports']);
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -234,6 +251,43 @@ export const GraphView: React.FC<GraphViewProps> = ({ projectSlug }) => {
           </div>
         )}
       </div>
+      <div className="relative">
+        <button
+          type="button"
+          className="btn ghost"
+          style={{ height: 26 }}
+          aria-label={`시간대: ${TIME_OPTIONS.find((o) => o.mode === timeOfDay)?.label}`}
+          aria-expanded={popover === 'time'}
+          title="낮과 밤"
+          onClick={() => setPopover((p) => (p === 'time' ? null : 'time'))}
+        >
+          {React.createElement(TIME_OPTIONS.find((o) => o.mode === timeOfDay)?.icon ?? Clock4, { className: 'h-3.5 w-3.5' })}
+          {!mobile && TIME_OPTIONS.find((o) => o.mode === timeOfDay)?.label}
+        </button>
+        {popover === 'time' && (
+          <div className="panel anim-card absolute bottom-10 left-1/2 flex w-48 -translate-x-1/2 flex-col gap-0.5 p-1.5" style={{ boxShadow: 'var(--shadow)' }} role="radiogroup" aria-label="시간대">
+            {TIME_OPTIONS.map((o) => (
+              <button
+                key={o.mode}
+                type="button"
+                role="radio"
+                aria-label={o.label}
+                aria-checked={timeOfDay === o.mode}
+                className={`ni ${timeOfDay === o.mode ? 'on' : ''}`}
+                style={{ height: mobile ? 40 : 30 }}
+                onClick={() => {
+                  changeTimeOfDay(o.mode);
+                  setPopover(null);
+                }}
+              >
+                {React.createElement(o.icon, { className: 'h-3.5 w-3.5' })}
+                <span className="flex-1 text-[var(--fg)]">{o.label}</span>
+                {o.hint && <span className="dim text-[11.5px]">{o.hint}</span>}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
       <button type="button" className="btn ghost" style={{ height: 26 }} onClick={() => setSearchOpen(true)} aria-label="코드 검색 (Ctrl K)" title="코드 검색">
         <Search className="h-3.5 w-3.5" />
         <span className="kbd">/</span>
@@ -298,6 +352,7 @@ export const GraphView: React.FC<GraphViewProps> = ({ projectSlug }) => {
           onStartNewWiki={startWikiForNode}
           onBackToSolarSystem={() => setActiveView('solar')}
           animateTraffic={animateTraffic}
+          timeOfDay={timeOfDay}
           onSelectionAnchor={setAnchor}
           hideChrome={activeView === 'wiki'}
         />
@@ -411,3 +466,10 @@ export const GraphView: React.FC<GraphViewProps> = ({ projectSlug }) => {
     </div>
   );
 };
+
+const TIME_OPTIONS: Array<{ mode: TimeOfDayMode; label: string; hint?: string; icon: typeof Sun }> = [
+  { mode: 'auto', label: '자동', hint: '5분 주기', icon: Clock4 },
+  { mode: 'day', label: '낮', icon: Sun },
+  { mode: 'sunset', label: '노을', icon: Sunset },
+  { mode: 'night', label: '밤', icon: Moon },
+];
