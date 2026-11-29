@@ -151,9 +151,13 @@ export const PLANET_BIOMES: PlanetBiomePalette[] = [
  * 로그 스케일 + 상하한 정규화로 행성 크기를 계산해
  * 태양 대비 균형 잡힌 천체 비율을 유지한다.
  */
+export const PLANET_RADIUS_MIN = 0.75;
+export const PLANET_RADIUS_MAX = 1.65;
+
 export function computePlanetRadius(fileCount: number): number {
-  const raw = 1.05 + Math.log2(Math.max(0, fileCount) + 2) * 0.19;
-  return Math.round(Math.min(2.35, Math.max(1.05, raw)) * 100) / 100;
+  // 궤도 간격(바깥 약 5.8) 대비 행성이 너무 커 보이지 않도록 v3.1보다 약 30% 작게
+  const raw = PLANET_RADIUS_MIN + Math.log2(Math.max(0, fileCount) + 2) * 0.13;
+  return Math.round(Math.min(PLANET_RADIUS_MAX, Math.max(PLANET_RADIUS_MIN, raw)) * 100) / 100;
 }
 
 export function computeCivilizationTier(summary: SolarPlanetSummary): 0 | 1 | 2 | 3 {
