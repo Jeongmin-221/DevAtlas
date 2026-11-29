@@ -68,9 +68,9 @@ function estimateLabelWidth(text: string, fontPx: number): number {
 }
 
 /** 행성 최소 화면 반경(px): 멀리 있어도 클릭·인지 가능한 크기를 보장 */
-const MIN_PLANET_PX_DESKTOP = 11;
-const MIN_PLANET_PX_MOBILE = 8.5;
-const MAX_PLANET_DISPLAY_BOOST = 3.4;
+const MIN_PLANET_PX_DESKTOP = 8;
+const MIN_PLANET_PX_MOBILE = 6;
+const MAX_PLANET_DISPLAY_BOOST = 2.6;
 
 export const SolarSystemView: React.FC<SolarSystemViewProps> = ({
   isAdmin,
@@ -908,7 +908,7 @@ export const SolarSystemView: React.FC<SolarSystemViewProps> = ({
       const curX = Math.cos(liveAngle) * selectedPlanet.displayOrbitRadius;
       const curZ = Math.sin(liveAngle) * selectedPlanet.displayOrbitRadius;
       const portrait = Math.min(2.1, Math.max(1, 1.15 / Math.max(0.35, refs.camera.aspect)));
-      const dist = Math.max(11, selectedPlanet.radius * (selectedPlanet.biome.hasRing ? 7 : 6)) * portrait;
+      const dist = Math.max(8, selectedPlanet.radius * (selectedPlanet.biome.hasRing ? 7 : 6)) * portrait;
       // 태양(0,0,0)에서 행성으로 향하는 벡터 기준으로 약 52° 측면에서 바라봐 낮/밤 명암과 대기를 극적으로 표현
       const toSunAngle = Math.atan2(-curZ, -curX);
       const viewAngle = toSunAngle + 0.9;

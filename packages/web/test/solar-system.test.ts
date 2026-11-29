@@ -57,10 +57,10 @@ describe('Solar System & External Service Satellites model', () => {
     const medium = computePlanetRadius(50);
     const huge = computePlanetRadius(50000);
 
-    expect(tiny).toBeGreaterThanOrEqual(1.05);
+    expect(tiny).toBeGreaterThanOrEqual(0.75);
     expect(medium).toBeGreaterThan(tiny);
     expect(huge).toBeGreaterThanOrEqual(medium);
-    expect(huge).toBeLessThanOrEqual(2.35);
+    expect(huge).toBeLessThanOrEqual(1.65);
   });
 
   it('renders individual satellites when count <= threshold and groups by category when count > threshold', () => {
