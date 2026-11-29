@@ -330,7 +330,7 @@ export function createDevAtlasMcpServer(core: CoreContext, options?: McpServerOp
     },
   );
 
-  server.tool('list_work_sessions', '프로젝트의 작업 세션을 최근 수정 순으로 조회합니다.', {
+  server.tool('list_work_sessions', '프로젝트의 작업 세션을 최근 수정 순으로 조회합니다. 설명이 "[작업 지시] 실행 도구: …"로 시작하는 active 세션은 사용자가 DevAtlas 홈에서 보낸 작업 지시입니다: 본문을 수행하고 결과를 그 세션(sessionId)에 지식으로 기록하세요. 끝나면 manage_work_session으로 status를 closed로 바꿉니다.', {
     project: z.string(), status: WorkSessionStatusSchema.optional(),
   }, async ({project,status}) => {
     assertScope('read');

@@ -16,3 +16,4 @@ export * from './services/job-runner.js';
 export * from './services/analysis-service.js';
 export * from './services/work-session-service.js';
 export * from './services/knowledge-graph.js';
+export * from './services/git-activity-service.js';
