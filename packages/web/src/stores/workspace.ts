@@ -2,11 +2,11 @@ import { create } from 'zustand';
 
 /**
  * v3 공간형 정보 구조.
- * 최상위 공간: 태양계(solar) · 홈(home: 대시보드 · 작업 지시) · 도서관(knowledge).
+ * 최상위 공간은 두 개뿐: 태양계(solar) · 도서관(knowledge).
  * graph(Code World)와 wiki(중앙정부 문서 시트)는 태양계 공간의 하위 상태다.
  */
-export type WorkspaceView = 'solar' | 'graph' | 'wiki' | 'knowledge' | 'home';
-export type SpaceId = 'solar' | 'home' | 'library';
+export type WorkspaceView = 'solar' | 'graph' | 'wiki' | 'knowledge';
+export type SpaceId = 'solar' | 'library';
 export type SettingsSection = 'general' | 'display' | 'tokens' | 'server';
 export type ThemeMode = 'dark' | 'light';
 
@@ -26,7 +26,7 @@ export function applyTheme(theme: ThemeMode): void {
 }
 
 export function spaceOf(view: WorkspaceView): SpaceId {
-  return view === 'knowledge' ? 'library' : view === 'home' ? 'home' : 'solar';
+  return view === 'knowledge' ? 'library' : 'solar';
 }
 
 interface WorkspaceState {
@@ -46,8 +46,6 @@ interface WorkspaceState {
   settingsOpen: boolean;
   settingsSection: SettingsSection;
   newProjectOpen: boolean;
-  /** 모바일 왼쪽 메뉴 */
-  drawerOpen: boolean;
   theme: ThemeMode;
   /** 도서관 프로젝트 필터 (null = 모든 프로젝트) */
   libraryProjectSlug: string | null;
@@ -67,7 +65,6 @@ interface WorkspaceState {
   openSettings: (section?: SettingsSection) => void;
   closeSettings: () => void;
   setNewProjectOpen: (open: boolean) => void;
-  setDrawerOpen: (open: boolean) => void;
   setTheme: (theme: ThemeMode) => void;
   setLibraryProject: (slug: string | null) => void;
 
@@ -110,7 +107,6 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
   settingsOpen: false,
   settingsSection: 'general',
   newProjectOpen: false,
-  drawerOpen: false,
   theme: readTheme(),
   libraryProjectSlug: null,
 
@@ -121,7 +117,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
 
   setActiveView: (view) => set({ activeView: view }),
 
-  goSpace: (space) => set({ activeView: space === 'library' ? 'knowledge' : space === 'home' ? 'home' : 'solar', drawerOpen: false }),
+  goSpace: (space) => set({ activeView: space === 'library' ? 'knowledge' : 'solar' }),
 
   selectNode: (key) => set({ selectedNodeKey: key }),
   setFocusedNode: (key) => set({ focusedNodeKey: key }),
@@ -152,7 +148,6 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
   openSettings: (section) =>
     set((state) => ({ settingsOpen: true, settingsSection: section ?? state.settingsSection, searchModalOpen: false })),
   closeSettings: () => set({ settingsOpen: false }),
-  setDrawerOpen: (open) => set({ drawerOpen: open }),
   setNewProjectOpen: (open) => set({ newProjectOpen: open }),
   setTheme: (theme) => {
     try {

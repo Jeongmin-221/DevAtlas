@@ -3,13 +3,11 @@ import { useQuery } from '@tanstack/react-query';
 import { api } from './api/client';
 import { LoginView } from './components/LoginView';
 import { CommandPalette } from './components/space/CommandPalette';
-import { MobileDrawer, MobileTabBar, TAB_BAR_HEIGHT } from './components/space/MobileShell';
 import { NewProjectDialog } from './components/space/NewProjectDialog';
 import { SettingsDrawer } from './components/space/SettingsDrawer';
 import { SpaceNav } from './components/space/SpaceNav';
-import { Logo, useIsMobile } from './components/space/primitives';
+import { Logo } from './components/space/primitives';
 import { GraphView } from './features/graph/GraphView';
-import { HomeView } from './features/home/HomeView';
 import { LibrarySpace } from './features/knowledge/LibrarySpace';
 import { SolarSystemView } from './features/solar-system/SolarSystemView';
 import { WikiSheet } from './features/wiki/WikiView';
@@ -18,8 +16,7 @@ import { applyTheme, spaceOf, useWorkspaceStore } from './stores/workspace';
 /**
  * v3 공간형 앱 셸.
  * 상시 UI는 상단 바(SpaceNav)뿐이고, 그 아래는 항상 전체 화면 공간이다.
- * 태양계(행성 → Code World → 중앙정부 위키 시트) · 홈(대시보드 · 작업 지시) · 도서관 세 공간.
- * 모바일은 하단 탭(태양계 · 홈 · 도서관)과 왼쪽 메뉴를 쓰고, Code World 안에서는 탭 없이 전체 화면.
+ * 태양계(행성 → Code World → 중앙정부 위키 시트) · 도서관 두 공간만 존재한다.
  */
 export const App: React.FC = () => {
   const selectedProjectSlug = useWorkspaceStore((s) => s.selectedProjectSlug);
@@ -30,7 +27,6 @@ export const App: React.FC = () => {
   const jumpToProjectCodeNode = useWorkspaceStore((s) => s.jumpToProjectCodeNode);
   const openProjectLibrary = useWorkspaceStore((s) => s.openProjectLibrary);
   const theme = useWorkspaceStore((s) => s.theme);
-  const mobile = useIsMobile();
 
   useEffect(() => applyTheme(theme), [theme]);
 
@@ -58,18 +54,11 @@ export const App: React.FC = () => {
   const isAdmin = Boolean(authData.principal?.scopes.includes('admin'));
   const space = spaceOf(activeView);
   const inWorld = (activeView === 'graph' || activeView === 'wiki') && selectedProjectSlug;
-  const showTabs = mobile && !inWorld;
 
   return (
     <div className="relative h-full overflow-hidden bg-[var(--bg)] text-[var(--fg)]">
-      <div
-        key={inWorld ? `world:${selectedProjectSlug}` : space}
-        className="anim-fade absolute inset-x-0 top-0"
-        style={{ bottom: showTabs ? `calc(${TAB_BAR_HEIGHT}px + env(safe-area-inset-bottom))` : 0 }}
-      >
-        {space === 'home' ? (
-          <HomeView />
-        ) : space === 'library' ? (
+      <div key={inWorld ? `world:${selectedProjectSlug}` : space} className="anim-fade absolute inset-0">
+        {space === 'library' ? (
           <LibrarySpace />
         ) : inWorld ? (
           <>
@@ -88,8 +77,6 @@ export const App: React.FC = () => {
       </div>
 
       <SpaceNav accountName={authData.principal?.name ?? null} />
-      {showTabs && <MobileTabBar />}
-      {mobile && <MobileDrawer accountName={authData.principal?.name ?? null} isAdmin={isAdmin} />}
       <CommandPalette />
       <SettingsDrawer auth={authData} isAdmin={isAdmin} />
       <NewProjectDialog />

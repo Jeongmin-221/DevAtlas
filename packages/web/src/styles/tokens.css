@@ -748,21 +748,3 @@ body,
   text-align: center;
   box-shadow: 0 4px 16px rgba(60, 40, 20, 0.18);
 }
-
-/* 모바일 왼쪽 메뉴 */
-@keyframes da-drawer-in {
-  from {
-    transform: translateX(-100%);
-  }
-  to {
-    transform: translateX(0);
-  }
-}
-.anim-drawer {
-  animation: da-drawer-in 220ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
-}
-@media (prefers-reduced-motion: reduce) {
-  .anim-drawer {
-    animation: none;
-  }
-}
