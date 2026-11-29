@@ -271,6 +271,7 @@ export const GraphView: React.FC<GraphViewProps> = ({ projectSlug }) => {
                 key={o.mode}
                 type="button"
                 role="radio"
+                aria-label={o.label}
                 aria-checked={timeOfDay === o.mode}
                 className={`ni ${timeOfDay === o.mode ? 'on' : ''}`}
                 style={{ height: mobile ? 40 : 30 }}

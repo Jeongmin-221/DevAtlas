@@ -503,7 +503,7 @@ export function createDaytimeSkySystem(theme: WorldBiomeTheme): SkySystemHandle 
         duskCol = mix(duskCol, vec3(0.27, 0.27, 0.55), smoothstep(0.18, 0.8, h));
         duskCol = mix(duskCol * vec3(0.78, 0.72, 0.95), duskCol, 0.45 + 0.55 * sunSide);
         // 밤: 짙은 남색, 지평선은 살짝 밝게
-        vec3 nightCol = mix(vec3(0.07, 0.11, 0.24), vec3(0.015, 0.03, 0.09), smoothstep(0.0, 0.6, h));
+        vec3 nightCol = mix(vec3(0.035, 0.06, 0.15), vec3(0.01, 0.02, 0.07), smoothstep(0.0, 0.4, h));
 
         vec3 col = mix(dayCol, duskCol, uDusk);
         col = mix(col, nightCol, uNight);
@@ -514,7 +514,7 @@ export function createDaytimeSkySystem(theme: WorldBiomeTheme): SkySystemHandle 
         float cloud = smoothstep(0.5, 0.78, cl) * smoothstep(0.03, 0.32, d.y) * (1.0 - smoothstep(0.75, 1.0, d.y));
         vec3 cloudDusk = mix(vec3(1.0, 0.66, 0.5), vec3(1.0, 0.82, 0.62), sunSide);
         vec3 cloudCol = mix(mix(vec3(1.0), cloudDusk, uDusk), vec3(0.16, 0.2, 0.32), uNight);
-        col = mix(col, cloudCol, cloud * mix(0.55, 0.42, uNight));
+        col = mix(col, cloudCol, cloud * mix(0.55, 0.1, uNight)); // 밤에는 은하수를 가리지 않게 옅게
 
         // 태양: 넓은 대기광 + 원반 (지평선 아래로 지면 사라짐)
         float sunDot = max(dot(d, sunD), 0.0);
@@ -523,16 +523,39 @@ export function createDaytimeSkySystem(theme: WorldBiomeTheme): SkySystemHandle 
         col += vec3(1.0, 0.85, 0.6) * pow(sunDot, 64.0) * 0.5 * sunVis;
         col = mix(col, vec3(1.0, 0.97, 0.86), smoothstep(0.9975, 0.9992, sunDot) * sunVis);
 
-        // 별: 방향 격자 해시 + 반짝임 + 은하수 띠, 지평선 근처와 구름 뒤는 옅게
+        // ── 은하수: Code World 카메라는 지평선 위 약 10°까지만 보이므로,
+        //    기본 시선(-z) 쪽 지평선 위로 낮게 아치를 그리는 대원 띠로 배치 ──
+        vec3 galN = normalize(vec3(0.1, 0.98, 0.17));
+        vec3 galU = normalize(cross(galN, vec3(0.0, 1.0, 0.0)));
+        vec3 galV = cross(galN, galU);
+        float gLat = dot(d, galN);
+        float gLon = atan(dot(d, galV), dot(d, galU));
+        float width = 0.11 + 0.04 * sin(gLon * 1.7 + 0.8);
+        float core = exp(-pow(gLat / width, 2.0));
+        float bulge = exp(-pow(dot(d, normalize(vec3(-0.25, 0.12, -1.0))) - 1.0, 2.0) / 0.08); // 기본 시선 쪽 은하 중심부: 더 밝고 따뜻하게
+        vec2 gp = vec2(gLon * 4.0, gLat * 18.0);
+        float neb = fbm(gp * 1.5) * 0.6 + fbm(gp * 4.3 + 3.0) * 0.4;
+        // 띠 가운데를 가르는 어두운 성간 먼지 줄
+        float dust = smoothstep(0.42, 0.72, fbm(gp * 2.2 + 7.0)) * exp(-pow(gLat / (width * 0.4), 2.0));
+        float nebC = smoothstep(0.28, 0.82, neb); // 구름 같은 덩어리감
+        float milky = core * (0.12 + 1.35 * nebC) * (0.6 + 0.9 * bulge) * (1.0 - dust * 0.85);
+        vec3 mwCol = mix(vec3(0.09, 0.12, 0.3), vec3(0.5, 0.38, 0.26), bulge * core * core);
+        float skyFade = smoothstep(-0.01, 0.045, d.y) * (1.0 - cloud * 0.3) * uNight;
+        col += mwCol * milky * 0.8 * skyFade;
+        // 분홍빛 성운 조각
+        col += vec3(0.55, 0.16, 0.28) * smoothstep(0.66, 0.86, fbm(gp * 3.1 + 11.0)) * core * 0.22 * skyFade;
+
+        // 별: 밝은 별 + 은하수 띠에 몰린 잔별, 반짝임, 지평선 근처와 구름 뒤는 옅게
         vec3 sd = d * 260.0;
-        vec3 cell = floor(sd);
-        float hs = hash3(cell);
-        vec3 f = fract(sd) - 0.5;
-        float star = step(0.975, hs) * smoothstep(0.32, 0.0, length(f));
+        float hs = hash3(floor(sd));
+        float star = step(0.975 - core * 0.012, hs) * smoothstep(0.32, 0.0, length(fract(sd) - 0.5));
         float twinkle = 0.65 + 0.35 * sin(uTime * (1.5 + hs * 4.0) + hs * 40.0);
-        float band = exp(-pow(dot(d, normalize(vec3(0.3, 0.2, 1.0))) * 3.2, 2.0));
-        col += vec3(0.9, 0.95, 1.0) * star * twinkle * uNight * smoothstep(0.02, 0.25, d.y) * (1.0 - cloud * 0.8);
-        col += vec3(0.16, 0.2, 0.36) * band * fbm(d.xy * 6.0) * uNight * 0.6 * smoothstep(0.0, 0.3, d.y);
+        vec3 sd2 = d * 620.0;
+        float hs2 = hash3(floor(sd2) + 17.0);
+        float dimStar = step(0.991 - core * 0.09, hs2) * smoothstep(0.3, 0.0, length(fract(sd2) - 0.5));
+        vec3 starTint = mix(vec3(0.75, 0.85, 1.0), vec3(1.0, 0.88, 0.7), step(0.6, fract(hs * 7.0)));
+        col += starTint * star * twinkle * skyFade * 1.1;
+        col += vec3(0.8, 0.85, 1.0) * dimStar * (0.3 + core * 0.55) * skyFade;
 
         // 달: 원반 + 은은한 광륜
         vec3 moonD = normalize(uMoonDir);
@@ -629,9 +652,11 @@ export function createDaytimeSkySystem(theme: WorldBiomeTheme): SkySystemHandle 
         uniforms.uDusk.value = tod.dusk;
         uniforms.uNight.value = tod.night;
         uniforms.uFogColor.value.copy(tod.fogColor);
-        cloudMat.color.copy(cloudBase).lerp(tmpA.set('#ffb89a'), tod.dusk * 0.6).lerp(tmpB.set('#2a3552'), tod.night * 0.85);
-        cloudMat.emissive.copy(tod.skyHorizon);
-        cloudMat.emissiveIntensity = THREE.MathUtils.lerp(0.35, 0.12, tod.night);
+        // 밤 구름은 어두운 덩어리 대신 달빛 받은 옅은 푸른 구름으로, 은하수를 가리지 않게 반투명
+        cloudMat.color.copy(cloudBase).lerp(tmpA.set('#ffb89a'), tod.dusk * 0.6).lerp(tmpB.set('#5d6f9c'), tod.night * 0.8);
+        cloudMat.emissive.copy(tod.skyHorizon).lerp(tmpB.set('#3b4a78'), tod.night);
+        cloudMat.emissiveIntensity = THREE.MathUtils.lerp(0.35, 0.5, tod.night);
+        cloudMat.opacity = theme.cloudOpacity * THREE.MathUtils.lerp(1, 0.38, tod.night);
         if (skyRingMat) skyRingMat.opacity = THREE.MathUtils.lerp(0.2, 0.32, tod.night);
       }
     },
