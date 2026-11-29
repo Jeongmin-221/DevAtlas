@@ -125,4 +125,17 @@ export function registerProjectRoutes(app: FastifyInstance, core: CoreContext): 
       }
     },
   );
+
+  // 읽기 전용 Git 활동 요약 (모바일 홈 대시보드: 원격 반영 커밋 수 · 앞섬/뒤처짐 · 미커밋 파일)
+  app.get<{ Params: { projectId: string }; Querystring: { days?: string } }>(
+    '/api/v1/projects/:projectId/git/activity',
+    { preHandler: requireScope(core, 'read') },
+    async (req, reply) => {
+      const project = core.projects.resolveProject(req.params.projectId);
+      if (!project) return reply.code(404).send({ error: 'Project not found' });
+      const days = Number.parseInt(req.query.days ?? '7', 10);
+      if (!Number.isFinite(days) || days < 1 || days > 90) return reply.code(400).send({ error: 'days must be 1-90' });
+      return { activity: await core.git.getActivity(project, days) };
+    },
+  );
 }

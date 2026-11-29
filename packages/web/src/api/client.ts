@@ -1,4 +1,5 @@
 import type {
+  GitActivity,
   WorkSession,
   CreateWorkSessionInput,
   UpdateWorkSessionInput,
@@ -165,6 +166,9 @@ export const api = {
       request<FilePreviewResponse>(
         `/api/v1/projects/${encodeURIComponent(projectRef)}/files/preview?path=${encodeURIComponent(filePath)}`,
       ),
+
+    gitActivity: (projectRef: string, days: number) =>
+      request<{ activity: GitActivity }>(`/api/v1/projects/${encodeURIComponent(projectRef)}/git/activity?days=${days}`),
   },
 
   analysis: {

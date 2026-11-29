@@ -678,3 +678,20 @@ export const SolarSystemOverviewSchema = z.object({
   planets: z.array(SolarPlanetSummarySchema),
 });
 export type SolarSystemOverview = z.infer<typeof SolarSystemOverviewSchema>;
+
+// --- Git 활동 (읽기 전용 요약: 모바일 홈 대시보드) ---
+export const GitActivitySchema = z.object({
+  available: z.boolean(),
+  /** available=false 사유: path_not_allowed | path_missing | not_a_git_repo */
+  reason: z.string().nullable(),
+  branch: z.string().nullable(),
+  /** 원격 추적 브랜치 (예: origin/main). 없으면 daily는 로컬 HEAD 커밋 기준 */
+  upstream: z.string().nullable(),
+  ahead: z.number().int().nonnegative(),
+  behind: z.number().int().nonnegative(),
+  dirtyFiles: z.number().int().nonnegative(),
+  lastPushAt: z.string().nullable(),
+  total: z.number().int().nonnegative(),
+  daily: z.array(z.object({ date: z.string(), count: z.number().int().nonnegative() })),
+});
+export type GitActivity = z.infer<typeof GitActivitySchema>;
