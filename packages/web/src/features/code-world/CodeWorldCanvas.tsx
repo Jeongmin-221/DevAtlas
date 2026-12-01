@@ -30,7 +30,7 @@ import {
 } from './world-model';
 import type { PlanetBiomePalette } from '../solar-system/solar-model';
 import {
-  advanceDayPhase,
+  getSharedDayPhase,
   computeTimeOfDay,
   createDaytimeSkySystem,
   createShimmeringOcean,
@@ -571,8 +571,8 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
     let shadowDirty = true;
     const tmpPos = new THREE.Vector3();
     const tmpNext = new THREE.Vector3();
-    // 낮과 밤: 시작은 오전, 고정 모드로 바꾸면 해당 위상까지 부드럽게 흘러간다
-    let dayPhase = stateRef.current.timeOfDay === 'auto' ? 0.12 : TIME_OF_DAY_PRESETS[stateRef.current.timeOfDay];
+    // 자동 시간대는 다른 화면과 같은 시계를 사용한다.
+    let dayPhase = stateRef.current.timeOfDay === 'auto' ? getSharedDayPhase() : TIME_OF_DAY_PRESETS[stateRef.current.timeOfDay];
     const lastKeyDir = new THREE.Vector3();
     const fogColor = (scene.fog as THREE.FogExp2).color;
     const bgColor = scene.background as THREE.Color;
@@ -590,14 +590,12 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
       elapsedSec += dt;
 
       const todMode = stateRef.current.timeOfDay;
-      if (todMode === 'auto') {
-        dayPhase = advanceDayPhase(dayPhase, dt);
-      } else {
-        const goal = TIME_OF_DAY_PRESETS[todMode];
-        let delta = goal - dayPhase;
-        delta -= Math.round(delta); // 원형 최단 경로
-        dayPhase = Math.abs(delta) < 0.0005 ? goal : (dayPhase + delta * Math.min(1, dt * 2.2) + 1) % 1;
-      }
+      const targetPhase = todMode === 'auto' ? getSharedDayPhase() : TIME_OF_DAY_PRESETS[todMode];
+      let phaseDelta = targetPhase - dayPhase;
+      phaseDelta -= Math.round(phaseDelta);
+      dayPhase = Math.abs(phaseDelta) < 0.0015
+        ? targetPhase
+        : (dayPhase + phaseDelta * Math.min(1, dt * 2.2) + 1) % 1;
       const tod = computeTimeOfDay(dayPhase, biomeTheme);
       hemi.color.copy(tod.hemiSky);
       hemi.groundColor.copy(tod.hemiGround);
@@ -738,6 +736,7 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
     };
     const onVisibilityChange = () => {
       if (!document.hidden && !isDisposed && rafId === 0) {
+        if (stateRef.current.timeOfDay === 'auto') dayPhase = getSharedDayPhase();
         prevTime = performance.now();
         animate();
       }

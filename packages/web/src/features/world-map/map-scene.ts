@@ -1,3 +1,4 @@
+import type { TimeOfDayState } from '../code-world/world-environment';
 import * as THREE from 'three';
 import { buildOceanScene } from './ocean-scene';
 import { cloneProp, HexInstancer, type MapAssetPack, type PropName } from './map-assets';
@@ -34,7 +35,7 @@ export interface WorldMapScene {
   harbors: HarborHandle[];
   pickables: THREE.Object3D[];
   /** 바다 물결 · 깃발 흔들림 (하늘은 카메라를 따라간다) */
-  update: (elapsed: number, camera: THREE.Camera) => void;
+  update: (elapsed: number, camera: THREE.Camera, light: TimeOfDayState) => void;
 }
 
 const ROT_STEP = Math.PI / 3;
@@ -319,9 +320,9 @@ export function buildWorldMapScene(
 
   const rx = Math.max(-layout.bounds.minX, layout.bounds.maxX) + 1.6;
   const rz = Math.max(-layout.bounds.minZ, layout.bounds.maxZ) + 1.6;
-  const update = (elapsed: number, camera: THREE.Camera) => {
+  const update = (elapsed: number, camera: THREE.Camera, light: TimeOfDayState) => {
     serviceBoats.update(elapsed);
-    ocean.update(elapsed, camera);
+    ocean.update(elapsed, camera, light);
     for (const c of continents) {
       const banner = c.flag.userData.banner as THREE.Mesh | undefined;
       if (banner) banner.rotation.y = Math.sin(elapsed * 1.6 + c.center.x) * 0.3;

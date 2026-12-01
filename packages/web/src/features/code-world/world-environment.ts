@@ -412,11 +412,30 @@ export function computeTimeOfDay(phase: number, theme: WorldBiomeTheme): TimeOfD
   };
 }
 
-/** 자동 모드 위상 진행: 밤에는 더 빠르게 지나가 하루의 대부분을 낮·노을로 */
+const TWILIGHT_PHASE = Math.asin(Math.asin(0.05) / 1.08) / (Math.PI * 2);
+const NIGHT_START = 0.5 + TWILIGHT_PHASE;
+const NIGHT_END = 1 - TWILIGHT_PHASE;
+const NIGHT_RATE = 2.2;
+const NIGHT_DURATION = (NIGHT_END - NIGHT_START) / NIGHT_RATE;
+const CYCLE_DURATION = NIGHT_START + NIGHT_DURATION + 1 - NIGHT_END;
+
+/** 낮과 노을은 길게, 밤은 빠르게 진행한다. 큰 시간 간격도 경계에서 정확히 계산한다. */
 export function advanceDayPhase(phase: number, dt: number): number {
-  const h = sunDirectionAt(phase).y;
-  const speed = h < -0.05 ? 2.2 : 1;
-  return (phase + (dt / DAY_CYCLE_SECONDS) * speed) % 1;
+  const p = ((phase % 1) + 1) % 1;
+  const daylight = Math.min(p, NIGHT_START);
+  const night = Math.max(0, Math.min(p, NIGHT_END) - NIGHT_START);
+  const dawn = Math.max(0, p - NIGHT_END);
+  const start = daylight + night / NIGHT_RATE + dawn;
+  const units = start + (dt / DAY_CYCLE_SECONDS) % CYCLE_DURATION;
+  const elapsed = ((units % CYCLE_DURATION) + CYCLE_DURATION) % CYCLE_DURATION;
+  if (elapsed < NIGHT_START) return elapsed;
+  if (elapsed < NIGHT_START + NIGHT_DURATION) return NIGHT_START + (elapsed - NIGHT_START) * NIGHT_RATE;
+  return NIGHT_END + elapsed - NIGHT_START - NIGHT_DURATION;
+}
+
+/** 공통 시계는 화면이 바뀌거나 탭을 다시 열어도 같은 위상을 계산한다. */
+export function getSharedDayPhase(now = Date.now()): number {
+  return advanceDayPhase(0, now / 1000);
 }
 
 export interface SkySystemHandle {
