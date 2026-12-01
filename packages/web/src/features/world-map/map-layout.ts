@@ -688,7 +688,7 @@ export function buildWorldMapLayout(planets: SolarPlanetRenderModel[], screenAsp
     });
   });
   // 지도 바깥 테두리: 먼 해안선 띠. 군데군데(약 10곳) 바다 물길을 남겨 배가 드나든다
-  const BORDER = 5;
+  const BORDER = 10;
   const borderRand = mulberry32(hashString(ranked.map((m) => m.summary.projectId).join('|')) ^ 0x51ed2701);
   const ph = [borderRand() * 6.28, borderRand() * 6.28, borderRand() * 6.28];
   const borderLand: PlacedTile[] = [];
@@ -721,8 +721,8 @@ export function buildWorldMapLayout(planets: SolarPlanetRenderModel[], screenAsp
         }
         if (near) continue;
         const depthIn = out - 1.2;
-        const asset: HexTileName = depthIn < 0.9 ? 'sand' : n > 0.78 && depthIn > 2 ? 'stone-mountain' : n > 0.6 ? 'grass-forest' : 'grass';
-        const elevation = asset === 'sand' ? 0 : asset === 'stone-mountain' ? 0.32 : depthIn > 2.5 ? 0.16 : 0;
+        const asset: HexTileName = depthIn < 0.9 ? 'sand' : n > 0.74 && depthIn > 3 ? 'stone-mountain' : n > 0.58 ? 'grass-forest' : 'grass';
+        const elevation = asset === 'sand' ? 0 : asset === 'stone-mountain' ? 0.32 + Math.min(0.32, (depthIn - 3) * 0.06) : depthIn > 2.5 ? 0.16 : 0;
         borderLand.push({ q, r, x: w.x, z: w.z, asset, rot: Math.floor(borderRand() * 6), elevation });
         borderSet.add(key(q, r));
       }

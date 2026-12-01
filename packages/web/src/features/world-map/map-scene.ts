@@ -411,8 +411,8 @@ export function buildWorldMapScene(
   }
 
   // 배경 배는 테두리 땅 바깥 먼바다를 돈다
-  const rx = Math.max(-layout.bounds.minX, layout.bounds.maxX) + 8.5;
-  const rz = Math.max(-layout.bounds.minZ, layout.bounds.maxZ) + 8.5;
+  const rx = Math.max(-layout.bounds.minX, layout.bounds.maxX) + 13.5;
+  const rz = Math.max(-layout.bounds.minZ, layout.bounds.maxZ) + 13.5;
   const update = (elapsed: number, camera: THREE.Camera, light: TimeOfDayState) => {
     serviceBoats.update(elapsed);
     ocean.update(elapsed, camera, light);
