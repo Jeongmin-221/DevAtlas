@@ -594,6 +594,83 @@ body,
   color: #fff;
   background: rgba(14, 116, 144, 0.5);
 }
+
+/* 작업 정거장 · 출동 셔틀 라벨 */
+.station-label {
+  pointer-events: auto;
+  cursor: pointer;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  white-space: nowrap;
+  font: inherit;
+  padding: 3px 11px 4px;
+  border-radius: 10px;
+  color: #f2f4f8;
+  background: rgba(9, 13, 26, 0.7);
+  border: 1px solid rgba(125, 211, 252, 0.45);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.55);
+  transition: background-color 0.15s, border-color 0.15s;
+}
+.station-label:hover,
+.station-label.on {
+  background: rgba(14, 116, 144, 0.55);
+  border-color: rgba(125, 211, 252, 0.9);
+}
+.station-label-title {
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 17px;
+}
+.station-label-sub {
+  font-size: 11px;
+  line-height: 14px;
+  color: #b9d9ee;
+}
+.ship-label {
+  --ship-status: #38bdf8;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 260px;
+  white-space: nowrap;
+  padding: 2px 9px 2px 7px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  line-height: 17px;
+  color: #eef2f8;
+  background: rgba(9, 13, 26, 0.66);
+  border: 1px solid color-mix(in srgb, var(--ship-status) 55%, transparent);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.6);
+}
+.ship-label[data-status='queued'] {
+  --ship-status: #fbbf24;
+}
+.ship-label[data-status='completed'] {
+  --ship-status: #4ade80;
+}
+.ship-label[data-status='failed'],
+.ship-label[data-status='interrupted'] {
+  --ship-status: #f87171;
+}
+.ship-label-dot {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--ship-status);
+  box-shadow: 0 0 6px var(--ship-status);
+}
+.ship-label-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 600;
+}
+.ship-label-sub {
+  flex: none;
+  color: #b8c2d4;
+}
 @media (max-width: 640px) {
   .solar-label {
     font-size: 12.5px;

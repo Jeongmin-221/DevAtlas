@@ -2,7 +2,9 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { parseWorkspaceOrder, WORKSPACE_ORDER_PREFIX, type WorkSession } from '@devatlas/shared';
 import { api, type WorkspaceRun } from '../../api/client';
+import { useIsMobile } from '../../components/space/primitives';
 import { useWorkspaceStore } from '../../stores/workspace';
+import { useStationStore } from './station-store';
 
 const field = 'w-full rounded-lg border border-[var(--bg-3)] bg-[var(--bg-1)] px-3 py-2 text-sm';
 const panel = 'min-w-0 rounded-xl border border-[var(--bg-3)] p-4';
@@ -13,19 +15,33 @@ const active = (run: WorkspaceRun | null) => run?.status === 'queued' || run?.st
 
 export function WorkspaceHome() {
   const previousProject = useWorkspaceStore((state) => state.selectedProjectSlug);
-  const [projectChoice, setProjectChoice] = useState('');
+  // 장면(행성 · 셔틀)에서 고른 프로젝트와 같은 상태를 쓴다
+  const projectChoice = useStationStore((state) => state.pickedProjectId) ?? '';
+  const pick = useStationStore((state) => state.pick);
+  const mobile = useIsMobile();
   const projects = useQuery({ queryKey: ['workspace-projects'], queryFn: api.projects.list });
   const capabilities = useQuery({ queryKey: ['workspace-capabilities'], queryFn: api.workspace.capabilities });
   const choices = projects.data?.projects ?? [];
   const project = choices.find((p) => p.id === projectChoice) ?? choices.find((p) => p.slug === previousProject) ?? choices[0];
 
   return (
-    <main className="absolute inset-0 overflow-auto px-4 pb-8 pt-[calc(72px+env(safe-area-inset-top))] sm:px-8">
-      <div className="mx-auto grid max-w-5xl gap-5">
-        <h1 className="text-xl font-semibold">작업공간</h1>
-        <label className="grid max-w-sm gap-1.5 text-sm">
+    <aside
+      aria-label="작업 정거장"
+      className="anim-sheet absolute z-30 overflow-y-auto border border-[var(--line)] bg-[var(--bg-1)]"
+      style={
+        mobile
+          ? { left: 0, right: 0, bottom: 0, height: '56%', borderRadius: '16px 16px 0 0', paddingBottom: 'env(safe-area-inset-bottom)' }
+          : { right: 16, top: 56, bottom: 16, width: 'min(460px, calc(100% - 32px))', borderRadius: 14, boxShadow: 'var(--shadow)' }
+      }
+    >
+      <div className="grid gap-4 p-4">
+        <div>
+          <h1 className="text-lg font-semibold">작업 정거장</h1>
+          <p className="text-[12.5px] text-[var(--fg-2)]">작업을 실행하면 셔틀이 프로젝트 행성으로 출동해 작업하고, 끝나면 돌아옵니다. 행성을 눌러 프로젝트를 고를 수 있습니다.</p>
+        </div>
+        <label className="grid gap-1.5 text-sm">
           프로젝트
-          <select className={field} value={project?.id ?? ''} onChange={(event) => setProjectChoice(event.target.value)}>
+          <select className={field} value={project?.id ?? ''} onChange={(event) => pick(event.target.value)}>
             {!project && <option value="">{projects.isLoading ? '불러오는 중…' : '프로젝트 없음'}</option>}
             {choices.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
           </select>
@@ -34,14 +50,18 @@ export function WorkspaceHome() {
         {capabilities.error && <p role="alert">{capabilities.error.message}</p>}
         {project && <ProjectOrders key={project.id} projectId={project.id} enabled={capabilities.data?.tools.includes('Codex') ?? false} />}
       </div>
-    </main>
+    </aside>
   );
 }
 
 function ProjectOrders({ projectId, enabled }: { projectId: string; enabled: boolean }) {
   const [name, setName] = useState('');
   const [instructions, setInstructions] = useState('');
-  const [selected, setSelected] = useState('');
+  const pickedSession = useStationStore((state) => state.pickedSessionId);
+  const [selected, setSelected] = useState(pickedSession ?? '');
+  useEffect(() => {
+    if (pickedSession) setSelected(pickedSession);
+  }, [pickedSession]);
   const queryClient = useQueryClient();
   const queryKey = ['work-sessions', projectId];
   const sessions = useQuery({ queryKey, queryFn: () => api.sessions.list(projectId) });
@@ -64,7 +84,7 @@ function ProjectOrders({ projectId, enabled }: { projectId: string; enabled: boo
   }
 
   return (
-    <div className="grid items-start gap-4 md:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+    <div className="grid items-start gap-4">
       <div className="grid gap-4">
         <form className={`${panel} grid gap-3`} onSubmit={submit}>
           <h2 className="font-semibold">새 작업 지시</h2>
@@ -116,6 +136,13 @@ function OrderDetail({ projectId, session, enabled }: { projectId: string; sessi
     },
   });
   const polling = active(run);
+  const upsertRun = useStationStore((state) => state.upsertRun);
+
+  // 실행 상태를 정거장 장면에 알린다 (셔틀 출동 · 귀환)
+  useEffect(() => {
+    if (!run || !order) return;
+    upsertRun({ sessionId: session.id, projectId, title: session.name, tool: order.tool, status: run.status });
+  }, [run, order?.tool, session.id, session.name, projectId, upsertRun]);
 
   useEffect(() => {
     if (!watch) return;
