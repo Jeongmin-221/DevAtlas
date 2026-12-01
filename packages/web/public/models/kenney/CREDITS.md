@@ -33,3 +33,16 @@ CC0 원문: http://creativecommons.org/publicdomain/zero/1.0/
   금속 재질(환경맵 없는 우주에서 검게 보임)을 이름 기준으로 밝은 비금속 팔레트로 교체하고, 내보내기 시 붙은 노드 오프셋 (2, 0, 1.5)은 로드할 때 원점으로 되돌린다.
   정거장 아래 선체·궤도 링·표지등은 직접 만든 절차적 모델.
 - 작업 셔틀 기체는 Quaternius Spaceships Pack(CC0) — `../quaternius/spaceships/` 참고.
+
+## 3D 테이블 세계지도 (2026-12-02)
+라이선스 확인일: 2026-12-02 (각 키트 페이지 "CC0 License" 표기 및 동봉 `LICENSE.txt`).
+
+| 폴더 | 키트 | 출처 | 사용 |
+|---|---|---|---|
+| `hexagon/` | Hexagon Kit 2.0 | https://kenney.nl/assets/hexagon-kit | 대륙 지형 타일(풀·숲·언덕·모래·돌산·물), 도시 건물(마을·시장·성·항구 등), 다리 |
+| `pirate/` | Pirate Kit 2.1 | https://kenney.nl/assets/pirate-kit | 범선, 부두, 망루, 야자수, 바위, 깃발, 화물 소품 |
+| `watercraft/` | Watercraft Kit 2.1 | https://kenney.nl/assets/watercraft-kit | 화물선·예인선·돛단배·부표(무역로 위 작업 선박) |
+| `castle/` | Castle Kit 2.0 | https://kenney.nl/assets/castle-kit | 본부(작업공간) 육각 탑·성벽·깃발 |
+| `cartography/` | Cartography Pack (2D) | https://kenney.nl/assets/cartography-pack | 나침반·깃발·등대 아이콘(지도 UI) |
+
+각 GLB는 같은 폴더의 `Textures/colormap.png`(키트 공용 팔레트 텍스처)를 참조한다.

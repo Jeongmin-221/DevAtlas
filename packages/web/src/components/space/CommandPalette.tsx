@@ -97,7 +97,7 @@ export const CommandPalette: React.FC = () => {
           key: `p:${m.id}`,
           group: 'project',
           title: m.name,
-          meta: m.hasWorld ? `행성 · 국가 ${m.countryCount} · 파일 ${m.fileCount}` : '행성 · 분석 전',
+          meta: m.hasWorld ? `대륙 · 국가 ${m.countryCount} · 파일 ${m.fileCount}` : '대륙 · 분석 전',
           color: m.color,
           run: () => enterProjectCodeWorld(m.slug),
         });
@@ -252,7 +252,7 @@ export const CommandPalette: React.FC = () => {
               <span className="kbd">↑↓</span> 이동
             </span>
             <span>
-              <span className="kbd">↵</span> 열기 · 행성은 Code World 진입
+              <span className="kbd">↵</span> 열기 · 대륙은 Code World 진입
             </span>
             <span>
               <span className="kbd">@</span> 프로젝트

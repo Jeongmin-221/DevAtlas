@@ -1,7 +1,7 @@
 import React from 'react';
-import { ClipboardList, Search, Settings } from 'lucide-react';
+import { ClipboardList, Map as MapIcon, Search, Settings } from 'lucide-react';
 import { spaceOf, useWorkspaceStore, type SpaceId } from '../../stores/workspace';
-import { LibraryIcon, Logo, SolarIcon, useIsMobile } from './primitives';
+import { LibraryIcon, Logo, useIsMobile } from './primitives';
 
 interface SpaceNavProps {
   accountName: string | null;
@@ -20,7 +20,7 @@ export const SpaceNav: React.FC<SpaceNavProps> = ({ accountName }) => {
   const space = spaceOf(activeView);
 
   const tabs: Array<{ id: SpaceId; label: string; icon: React.ReactNode }> = [
-    { id: 'solar', label: '태양계', icon: <SolarIcon size={mobile ? 15 : 14} /> },
+    { id: 'solar', label: '세계지도', icon: <MapIcon size={mobile ? 15 : 14} /> },
     { id: 'library', label: '도서관', icon: <LibraryIcon size={mobile ? 15 : 14} /> },
     { id: 'workspace', label: '작업공간', icon: <ClipboardList size={mobile ? 15 : 14} /> },
   ];
@@ -35,7 +35,7 @@ export const SpaceNav: React.FC<SpaceNavProps> = ({ accountName }) => {
           background: 'linear-gradient(color-mix(in srgb, var(--bg) 70%, transparent), transparent)',
         }}
       >
-        <button type="button" onClick={() => goSpace('solar')} aria-label="DevAtlas 태양계로" className="flex cursor-pointer border-0 bg-transparent p-0">
+        <button type="button" onClick={() => goSpace('solar')} aria-label="DevAtlas 세계지도로" className="flex cursor-pointer border-0 bg-transparent p-0">
           <Logo />
         </button>
         <div className="flex flex-1 justify-center">
@@ -83,7 +83,7 @@ export const SpaceNav: React.FC<SpaceNavProps> = ({ accountName }) => {
       <button
         type="button"
         onClick={() => goSpace('solar')}
-        aria-label="DevAtlas 태양계로"
+        aria-label="DevAtlas 세계지도로"
         className="flex cursor-pointer items-center gap-2 justify-self-start border-0 bg-transparent p-0 text-[var(--fg)]"
       >
         <Logo />

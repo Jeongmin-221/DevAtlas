@@ -162,7 +162,7 @@ const GeneralSection: React.FC<{ auth: AuthMeResponse; isAdmin: boolean }> = ({ 
 
       <div className="flex flex-col gap-2">
         <div className="flex items-center gap-2">
-          <div className="sec flex-1">프로젝트 (행성 {metas.list.length})</div>
+          <div className="sec flex-1">프로젝트 (대륙 {metas.list.length})</div>
           {isAdmin && (
             <button
               type="button"

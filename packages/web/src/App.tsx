@@ -9,7 +9,8 @@ import { SpaceNav } from './components/space/SpaceNav';
 import { Logo } from './components/space/primitives';
 import { GraphView } from './features/graph/GraphView';
 import { LibrarySpace } from './features/knowledge/LibrarySpace';
-import { SolarSystemView } from './features/solar-system/SolarSystemView';
+import { WorldMapView } from './features/world-map/WorldMapView';
+import { OfficeView } from './features/workspace/OfficeView';
 import { WorkspaceHome } from './features/workspace/WorkspaceHome';
 import { useStationStore } from './features/workspace/station-store';
 import { WikiSheet } from './features/wiki/WikiView';
@@ -61,10 +62,18 @@ export const App: React.FC = () => {
 
   return (
     <div className="relative h-full overflow-hidden bg-[var(--bg)] text-[var(--fg)]">
-      {/* 태양계와 작업공간은 같은 우주 장면을 공유한다: 작업공간으로 가면 카메라가 정거장으로 이동 */}
-      <div key={inWorld ? `world:${selectedProjectSlug}` : space === 'library' ? 'library' : 'cosmos'} className="anim-fade absolute inset-0">
+      {/* 세계지도 · 작업 본부(사무실 내부) · 도서관 · Code World */}
+      <div
+        key={inWorld ? `world:${selectedProjectSlug}` : space === 'library' ? 'library' : space === 'workspace' ? 'office' : 'map'}
+        className="anim-fade absolute inset-0"
+      >
         {space === 'library' ? (
           <LibrarySpace />
+        ) : space === 'workspace' && !inWorld ? (
+          <>
+            <OfficeView />
+            <WorkspaceHome />
+          </>
         ) : inWorld ? (
           <>
             <GraphView projectSlug={selectedProjectSlug} />
@@ -72,13 +81,12 @@ export const App: React.FC = () => {
           </>
         ) : (
           <>
-            <SolarSystemView
+            <WorldMapView
               isAdmin={isAdmin}
               onOpenNewProject={() => setNewProjectOpen(true)}
               onEnterCodeWorld={enterProjectCodeWorld}
               onJumpToProjectNode={jumpToProjectCodeNode}
               onOpenProjectLibrary={openProjectLibrary}
-              stationMode={space === 'workspace'}
               onOpenStation={() => goSpace('workspace')}
               onPickProject={(projectId) => pickStation(projectId)}
               onPickRun={(sessionId, projectId) => {
@@ -86,7 +94,6 @@ export const App: React.FC = () => {
                 goSpace('workspace');
               }}
             />
-            {space === 'workspace' && <WorkspaceHome />}
           </>
         )}
       </div>

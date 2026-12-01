@@ -26,7 +26,7 @@ export function WorkspaceHome() {
 
   return (
     <aside
-      aria-label="작업 정거장"
+      aria-label="작업 본부"
       className="anim-sheet absolute z-30 overflow-y-auto border border-[var(--line)] bg-[var(--bg-1)]"
       style={
         mobile
@@ -36,8 +36,8 @@ export function WorkspaceHome() {
     >
       <div className="grid gap-4 p-4">
         <div>
-          <h1 className="text-lg font-semibold">작업 정거장</h1>
-          <p className="text-[12.5px] text-[var(--fg-2)]">작업을 실행하면 셔틀이 프로젝트 행성으로 출동해 작업하고, 끝나면 돌아옵니다. 행성을 눌러 프로젝트를 고를 수 있습니다.</p>
+          <h1 className="text-lg font-semibold">작업 본부</h1>
+          <p className="text-[12.5px] text-[var(--fg-2)]">작업을 실행하면 로봇 작업자가 사무실 책상에 앉아 일하고, 세계지도에서는 배가 그 프로젝트 대륙으로 출항합니다. 책상을 누르면 그 작업을 볼 수 있습니다.</p>
         </div>
         <label className="grid gap-1.5 text-sm">
           프로젝트
