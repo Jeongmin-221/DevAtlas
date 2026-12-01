@@ -345,17 +345,19 @@ export interface OfficeScene {
   pickables: () => THREE.Object3D[];
   syncRuns: (runs: Record<string, StationRun>) => void;
   update: (elapsed: number, dt: number) => void;
+  /** 밤 정도(0 = 낮, 1 = 한밤): 실내 조명 · 펜던트 등 · 1층 창문 불빛 */
+  setNight: (k: number) => void;
 }
 
 /** 1층 외관: 흰 외벽 + 가로 띠창, 앞면 유리 로비 + 출입문 + 간판, 층 사이 바닥판 */
-function buildGroundFloor(root: THREE.Group): void {
+function buildGroundFloor(root: THREE.Group): THREE.MeshStandardMaterial[] {
   const { halfX, halfZ } = OFFICE;
   const H = FLOOR1_H;
   const t = 0.18;
   const W = halfX * 2 + t * 2;
   const D = halfZ * 2 + t * 2;
   const facade = new THREE.MeshStandardMaterial({ color: '#f4f2ee', roughness: 0.85 });
-  const band = new THREE.MeshStandardMaterial({ color: '#2f4a63', roughness: 0.15, metalness: 0.4 });
+  const band = new THREE.MeshStandardMaterial({ color: '#2f4a63', roughness: 0.15, metalness: 0.4, emissive: '#ffcf7a', emissiveIntensity: 0 });
   const frameMat = new THREE.MeshStandardMaterial({ color: '#3b4252', roughness: 0.4, metalness: 0.5 });
   const g = new THREE.Group();
   root.add(g);
@@ -394,7 +396,8 @@ function buildGroundFloor(root: THREE.Group): void {
   g.add(backWin);
 
   // 유리 로비 (안쪽 어두운 실내 + 안내 데스크)
-  const lobbyBack = new THREE.Mesh(new THREE.PlaneGeometry(lobbyW, H - 0.4), new THREE.MeshStandardMaterial({ color: '#334155', roughness: 0.7 }));
+  const lobbyMat = new THREE.MeshStandardMaterial({ color: '#334155', roughness: 0.7, emissive: '#ffd9a0', emissiveIntensity: 0 });
+  const lobbyBack = new THREE.Mesh(new THREE.PlaneGeometry(lobbyW, H - 0.4), lobbyMat);
   lobbyBack.position.set(0, (H - 0.4) / 2, halfZ - 1.2);
   g.add(lobbyBack);
   const reception = new THREE.Mesh(new THREE.BoxGeometry(2.2, 1, 0.6), new THREE.MeshStandardMaterial({ color: '#c79a6a', roughness: 0.6 }));
@@ -452,6 +455,7 @@ function buildGroundFloor(root: THREE.Group): void {
   const step = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.1, 0.9), new THREE.MeshStandardMaterial({ color: '#cfc9be', roughness: 0.8 }));
   step.position.set(0, 0.03, halfZ + t + 0.6);
   g.add(step);
+  return [band, lobbyMat];
 }
 
 /** 책상 배치: 3열 × 3줄, 작업자는 +z(카메라 쪽)에 앉아 -z를 본다 */
@@ -465,7 +469,8 @@ export function buildOfficeScene(): OfficeScene {
   const floor2 = new THREE.Group();
   floor2.position.y = FLOOR1_H;
   root.add(floor2);
-  buildGroundFloor(root);
+  // 밤에 불이 켜지는 1층 창 · 로비 재질
+  const groundGlow = buildGroundFloor(root);
   const { halfX, halfZ, wallH } = OFFICE;
 
   // 바닥
@@ -649,6 +654,42 @@ export function buildOfficeScene(): OfficeScene {
     put('pottedPlant', 6.5, 4.3, 0, K * 1.3);
   });
 
+  // 책상 위 펜던트 등 + 밤에 켜지는 실내 조명 (천장이 없어 갓만 매단다)
+  const ceilingLights: THREE.PointLight[] = [];
+  const pendantMats: THREE.MeshStandardMaterial[] = [];
+  const cordMat = new THREE.MeshStandardMaterial({ color: '#2b2f38', roughness: 0.5 });
+  for (const z of DESK_ROWS) {
+    for (const x of DESK_COLS) {
+      const shadeMat = new THREE.MeshStandardMaterial({ color: '#f3efe6', roughness: 0.4, emissive: '#ffe2a8', emissiveIntensity: 0.15 });
+      pendantMats.push(shadeMat);
+      const shade = new THREE.Mesh(new THREE.ConeGeometry(0.26, 0.2, 18, 1, true), shadeMat);
+      shade.material.side = THREE.DoubleSide;
+      shade.position.set(x, 2.35, z + 0.1);
+      floor2.add(shade);
+      const cord = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, OFFICE.wallH - 2.45, 4), cordMat);
+      cord.position.set(x, 2.45 + (OFFICE.wallH - 2.45) / 2, z + 0.1);
+      floor2.add(cord);
+    }
+  }
+  // 조명은 6개만 (책상 2열 사이마다) — 점광원이 많으면 무거워진다
+  for (const z of [-1.5, 0.7]) {
+    for (const x of [-1.05, 1.45]) {
+      const l = new THREE.PointLight('#ffe6bf', 0, 7.5, 1.6);
+      l.position.set(x, 2.5, z);
+      floor2.add(l);
+      ceilingLights.push(l);
+    }
+  }
+  for (const [x, z] of [
+    [-5.2, 1.2],
+    [5.6, 2.4],
+  ] as Array<[number, number]>) {
+    const l = new THREE.PointLight('#ffd8a8', 0, 6.5, 1.6);
+    l.position.set(x, 2.4, z);
+    floor2.add(l);
+    ceilingLights.push(l);
+  }
+
   // 커피 머신 (절차적)
   const coffee = new THREE.Group();
   const machine = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.5, 0.35), new THREE.MeshStandardMaterial({ color: '#2b2f38', roughness: 0.4, metalness: 0.4 }));
@@ -697,6 +738,13 @@ export function buildOfficeScene(): OfficeScene {
     root,
     desks,
     pickables: () => desks.map((d) => d.hit),
+    setNight: (k) => {
+      const on = THREE.MathUtils.clamp(k, 0, 1);
+      for (const l of ceilingLights) l.intensity = on * 5.5;
+      for (const m of pendantMats) m.emissiveIntensity = 0.15 + on * 2.2;
+      groundGlow[0]!.emissiveIntensity = on * 0.9;
+      groundGlow[1]!.emissiveIntensity = on * 0.7;
+    },
     syncRuns,
     update: (elapsed, dt) => {
       for (const d of desks) {

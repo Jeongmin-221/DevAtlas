@@ -1,6 +1,6 @@
 import type { SolarSystemOverview } from '@devatlas/shared';
 import { buildSolarSystemRenderModels } from '../solar-system/solar-model';
-import { buildWorldMapLayout } from '../world-map/map-layout';
+import { buildWorldMapLayout, mapAspectBucket } from '../world-map/map-layout';
 import { createTerrainClusterLimiter, SQUARE_NEIGHBORS } from '../terrain-clusters';
 import { buildContinentHorizon } from './continent-horizon';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
@@ -867,7 +867,8 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
   useEffect(() => {
     const refs = sceneRefs.current;
     if (!refs || !solarOverview || !continentSlug) return;
-    const map = buildWorldMapLayout(buildSolarSystemRenderModels(solarOverview), 1.8);
+    // 세계지도와 같은 화면 비율 단계로 배치해야 이웃 대륙 방향이 지도와 일치한다
+    const map = buildWorldMapLayout(buildSolarSystemRenderModels(solarOverview), mapAspectBucket(window.innerWidth, window.innerHeight));
     const horizon = buildContinentHorizon(map, continentSlug, terrainPlan.bounds, SEA_LEVEL);
     if (!horizon) return;
     refs.scene.add(horizon);

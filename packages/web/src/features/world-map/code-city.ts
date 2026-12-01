@@ -1,0 +1,374 @@
+import * as THREE from 'three';
+import type { PersistedBuilding, PersistedCodeWorld } from '@devatlas/shared';
+import { LAND_TILE_HEIGHT, type ContinentModel, type PlacedTile } from './map-layout';
+import type { MapAssetPack, PropName } from './map-assets';
+
+/**
+ * 분석 모드: 세계지도 대륙의 도시를 그대로 키워 코드베이스 도시로 쓴다.
+ * - 바탕: 전체 지도 도시와 같은 구역 칸 · 도로망. 칸이 모자라면 가장자리 평지로 넓히고 도로를 잇는다
+ *   (그래서 전체 지도의 도시는 이 도시를 작게 줄인 모습과 비슷하다).
+ * - 최상위 폴더 = 구역(수도를 중심으로 부채꼴), 파일 = 건물(한 칸에 세 채),
+ *   건물 모양: 큰 파일은 오피스 타워, 중간은 상가, 작은 파일은 주택, 보조 파일은 공장.
+ * - 구역마다 도서관 한 채 (누르면 그 프로젝트 도서관).
+ */
+
+const DIRS: ReadonlyArray<readonly [number, number]> = [
+  [1, 0],
+  [1, -1],
+  [0, -1],
+  [-1, 0],
+  [-1, 1],
+  [0, 1],
+];
+const key = (q: number, r: number) => `${q},${r}`;
+
+/** 구역 색 (바닥 색판 · 이름표) */
+const DISTRICT_COLORS = ['#6c8cff', '#f59e0b', '#10b981', '#ef6f9a', '#8b5cf6', '#06b6d4', '#f97316', '#84cc16', '#e879f9', '#14b8a6'];
+
+/** 높은 지형 (건물이 파묻히는 칸) */
+const TALL = new Set(['stone-mountain', 'stone-hill', 'grass-hill', 'stone-rocks', 'grass-forest', 'sand-rocks', 'dirt-lumber', 'sand-desert', 'building-port', 'building-dock']);
+
+/** 칸 하나의 건물 자리 (도로 쪽을 앞(+)으로 둔 칸 좌표) — 도로 양옆 두 채 + 뒤 한 채 */
+const SLOTS: ReadonlyArray<readonly [number, number]> = [
+  [-0.24, 0.08],
+  [0.24, 0.08],
+  [0, -0.27],
+];
+
+export const LIBRARY_MODEL: PropName = 'commercial/building-m';
+
+type StreetEnd = { x: number; z: number; elevation: number };
+
+export interface CodeDistrict {
+  key: string;
+  name: string;
+  color: string;
+  fileCount: number;
+  /** 칸이 모자라 세우지 못한 파일 수 */
+  hidden: number;
+  cells: Array<{ x: number; z: number; top: number }>;
+  labelPos: THREE.Vector3;
+}
+
+export interface CodeBuildingSpot {
+  kind: 'file';
+  building: PersistedBuilding;
+  districtKey: string;
+  model: PropName;
+  x: number;
+  z: number;
+  base: number;
+  rotY: number;
+  /** 바닥 폭 (월드) */
+  width: number;
+  /** 모델 원래 높이 대비 추가 배율 (줄 수가 많을수록 높게) */
+  heightMul: number;
+}
+
+export interface CodeLibrarySpot {
+  kind: 'library';
+  districtKey: string;
+  districtName: string;
+  x: number;
+  z: number;
+  base: number;
+  rotY: number;
+}
+
+export type CodePick = CodeBuildingSpot | CodeLibrarySpot;
+
+export interface CodeCityLayout {
+  districts: CodeDistrict[];
+  buildings: CodeBuildingSpot[];
+  libraries: CodeLibrarySpot[];
+  /** 도시를 넓히며 새로 이은 도로 */
+  extraStreets: Array<{ from: StreetEnd; to: StreetEnd }>;
+  /** 카메라 맞춤용 도시 범위 */
+  center: { x: number; z: number; top: number };
+  radius: number;
+}
+
+function modelFor(file: PersistedBuilding, i: number): PropName {
+  if (file.isAuxiliary) return 'industrial/building-c';
+  if (file.level === 3) return 'commercial/building-skyscraper-a';
+  if (file.level === 2) return i % 2 === 0 ? 'commercial/building-c' : 'commercial/building-k';
+  return i % 2 === 0 ? 'suburban/building-type-a' : 'suburban/building-type-f';
+}
+
+export function buildCodeCityLayout(continent: ContinentModel, world: PersistedCodeWorld): CodeCityLayout | null {
+  const tiles = new Map(continent.land.map((t) => [key(t.q, t.r), t]));
+  const top = (t: PlacedTile) => (t.elevation ?? 0) + LAND_TILE_HEIGHT;
+
+  // 국가(최상위 폴더)별 파일 (보조 파일은 뒤로, 큰 파일부터)
+  const countries = Object.values(world.countries)
+    .map((country) => {
+      const files = Object.values(country.cities).flatMap((city) => Object.values(city.buildings));
+      files.sort((a, b) => Number(a.isAuxiliary) - Number(b.isAuxiliary) || b.lineCount - a.lineCount);
+      return { key: country.key, name: country.name, files };
+    })
+    .filter((c) => c.files.length > 0)
+    .sort((a, b) => b.files.length - a.files.length);
+  if (countries.length === 0) return null;
+  const totalFiles = countries.reduce((s, c) => s + c.files.length, 0);
+
+  // 1) 바탕: 전체 지도 도시의 구역 칸 (수도에서 가까운 순) + 그 칸으로 들어오는 도로 방향
+  const cap = continent.capital;
+  const dist = (t: { x: number; z: number }) => Math.hypot(t.x - cap.x, t.z - cap.z);
+  const facing = new Map<string, number>();
+  for (const { from, to } of continent.streets) facing.set(key(to.q, to.r), Math.atan2(from.x - to.x, from.z - to.z));
+  const lots: PlacedTile[] = continent.land.filter((t) => t.district).sort((a, b) => dist(a) - dist(b));
+  const lotSet = new Set(lots.map((t) => key(t.q, t.r)));
+
+  // 2) 모자라면 넓힌다: 도시 가장자리의 평지 칸을 수도에 가까운 것부터 붙이고 도로를 잇는다
+  const needLots = Math.ceil((totalFiles + countries.length) / SLOTS.length);
+  const extraStreets: CodeCityLayout['extraStreets'] = [];
+  while (lots.length < needLots) {
+    let best: { tile: PlacedTile; from: PlacedTile } | null = null;
+    let bestD = Infinity;
+    for (const lot of lots) {
+      for (const [dq, dr] of DIRS) {
+        const n = tiles.get(key(lot.q + dq, lot.r + dr));
+        if (!n || lotSet.has(key(n.q, n.r)) || TALL.has(n.asset)) continue;
+        if (Math.abs((n.elevation ?? 0) - (lot.elevation ?? 0)) > 0.33) continue;
+        const d = dist(n);
+        if (d < bestD) {
+          bestD = d;
+          best = { tile: n, from: lot };
+        }
+      }
+    }
+    if (!best) break;
+    lots.push(best.tile);
+    lotSet.add(key(best.tile.q, best.tile.r));
+    facing.set(key(best.tile.q, best.tile.r), Math.atan2(best.from.x - best.tile.x, best.from.z - best.tile.z));
+    extraStreets.push({
+      from: { x: best.from.x, z: best.from.z, elevation: best.from.elevation ?? 0 },
+      to: { x: best.tile.x, z: best.tile.z, elevation: best.tile.elevation ?? 0 },
+    });
+  }
+  if (lots.length === 0) return null;
+
+  // 3) 구역 나누기: 수도를 중심으로 각도 순으로 돌며 (파일 + 도서관) 비율만큼 부채꼴로 자른다
+  const byAngle = [...lots].sort((a, b) => Math.atan2(a.z - cap.z, a.x - cap.x) - Math.atan2(b.z - cap.z, b.x - cap.x));
+  const weightTotal = totalFiles + countries.length;
+  const regions: PlacedTile[][] = [];
+  let cursor = 0;
+  countries.forEach((country, i) => {
+    const left = countries.length - i - 1;
+    const share =
+      i === countries.length - 1
+        ? byAngle.length - cursor
+        : Math.max(1, Math.min(byAngle.length - cursor - left, Math.round(((country.files.length + 1) / weightTotal) * byAngle.length)));
+    regions.push(byAngle.slice(cursor, cursor + share));
+    cursor += share;
+  });
+
+  // 4) 구역마다: 가운데 칸에 도서관, 나머지 자리에 파일 건물
+  const districts: CodeDistrict[] = [];
+  const buildings: CodeBuildingSpot[] = [];
+  const libraries: CodeLibrarySpot[] = [];
+  countries.forEach((country, i) => {
+    const region = regions[i] ?? [];
+    if (!region.length) return;
+    const color = DISTRICT_COLORS[i % DISTRICT_COLORS.length]!;
+    const cx = region.reduce((s, c) => s + c.x, 0) / region.length;
+    const cz = region.reduce((s, c) => s + c.z, 0) / region.length;
+    const ordered = [...region].sort((a, b) => Math.hypot(a.x - cx, a.z - cz) - Math.hypot(b.x - cx, b.z - cz));
+    const place = (tile: PlacedTile, slot: readonly [number, number]) => {
+      const rot = facing.get(key(tile.q, tile.r)) ?? 0;
+      const cos = Math.cos(rot);
+      const sin = Math.sin(rot);
+      // 칸 좌표 (slot[0]: 도로 옆, slot[1]: 도로 쪽 +) → 월드
+      return { x: tile.x + slot[0] * cos + slot[1] * sin, z: tile.z - slot[0] * sin + slot[1] * cos, base: top(tile), rotY: rot };
+    };
+    // 도서관: 구역 가운데 칸 하나를 통째로 쓴다
+    const libTile = ordered[0]!;
+    libraries.push({ kind: 'library', districtKey: country.key, districtName: country.name, ...place(libTile, [0, 0]) });
+    const spots = ordered.slice(1).flatMap((tile) => SLOTS.map((slot) => ({ tile, slot })));
+    const shown = country.files.slice(0, spots.length);
+    shown.forEach((file, k) => {
+      const { tile, slot } = spots[k]!;
+      buildings.push({
+        kind: 'file',
+        building: file,
+        districtKey: country.key,
+        model: modelFor(file, k),
+        ...place(tile, slot),
+        width: file.level === 3 ? 0.3 : 0.34,
+        heightMul: THREE.MathUtils.clamp(0.75 + Math.log2(file.lineCount + 1) * 0.06, 0.8, 1.5),
+      });
+    });
+    const labelTop = Math.max(...region.map(top));
+    districts.push({
+      key: country.key,
+      name: country.name,
+      color,
+      fileCount: country.files.length,
+      hidden: country.files.length - shown.length,
+      cells: region.map((c) => ({ x: c.x, z: c.z, top: top(c) })),
+      labelPos: new THREE.Vector3(cx, labelTop + 1.7, cz),
+    });
+  });
+
+  const ccx = lots.reduce((s, t) => s + t.x, 0) / lots.length;
+  const ccz = lots.reduce((s, t) => s + t.z, 0) / lots.length;
+  const radius = Math.max(2, ...lots.map((t) => Math.hypot(t.x - ccx, t.z - ccz))) + 0.8;
+  return {
+    districts,
+    buildings,
+    libraries,
+    extraStreets,
+    center: { x: ccx, z: ccz, top: Math.max(...lots.map(top)) },
+    radius,
+  };
+}
+
+export interface CodeCityScene {
+  root: THREE.Group;
+  pick: (hit: THREE.Intersection) => CodePick | null;
+  pickables: THREE.Object3D[];
+  /** 선택 · 구역 강조 (고른 건물은 노란 테두리, 다른 구역은 흐리게) */
+  highlight: (pick: CodePick | null, districtKey: string | null) => void;
+}
+
+/** 육각 칸 윗면 (구역 색 바닥) */
+function hexTopGeometry(): THREE.BufferGeometry {
+  const shape = new THREE.Shape();
+  const r = 0.55;
+  for (let i = 0; i < 6; i += 1) {
+    const a = Math.PI / 6 + (i * Math.PI) / 3;
+    if (i === 0) shape.moveTo(Math.cos(a) * r, Math.sin(a) * r);
+    else shape.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+  }
+  shape.closePath();
+  const g = new THREE.ShapeGeometry(shape);
+  g.rotateX(-Math.PI / 2);
+  return g;
+}
+
+interface Placement {
+  matrix: THREE.Matrix4;
+  pick: CodePick;
+  districtKey: string;
+  /** 선택 테두리용 크기 · 위치 */
+  size: THREE.Vector3;
+  pos: THREE.Vector3;
+}
+
+export function buildCodeCityScene(
+  layout: CodeCityLayout,
+  pack: MapAssetPack,
+  buildStreets: (segments: CodeCityLayout['extraStreets']) => THREE.Mesh | null,
+): CodeCityScene {
+  const root = new THREE.Group();
+  root.name = 'code-city';
+  const tmp = new THREE.Object3D();
+  const color = new THREE.Color();
+
+  // 구역 바닥: 옅은 색 육각판
+  const floorCells = layout.districts.flatMap((d) => d.cells.map((c) => ({ ...c, color: d.color })));
+  if (floorCells.length) {
+    const floors = new THREE.InstancedMesh(hexTopGeometry(), new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.3, depthWrite: false }), floorCells.length);
+    floorCells.forEach((c, i) => {
+      tmp.position.set(c.x, c.top + 0.012, c.z);
+      tmp.updateMatrix();
+      floors.setMatrixAt(i, tmp.matrix);
+      floors.setColorAt(i, color.set(c.color));
+    });
+    floors.renderOrder = 2;
+    root.add(floors);
+  }
+  const streets = buildStreets(layout.extraStreets);
+  if (streets) root.add(streets);
+
+  // 모델별 배치 모으기
+  const byModel = new Map<PropName, Placement[]>();
+  const boxCache = new Map<PropName, THREE.Box3>();
+  const addPlacement = (model: PropName, pick: CodePick, x: number, z: number, base: number, rotY: number, width: number, heightMul: number) => {
+    const asset = pack.props.get(model);
+    if (!asset) return;
+    let box = boxCache.get(model);
+    if (!box) {
+      box = new THREE.Box3().setFromObject(asset);
+      boxCache.set(model, box);
+    }
+    const size = box.getSize(new THREE.Vector3());
+    const center = box.getCenter(new THREE.Vector3());
+    const s = width / Math.max(size.x, size.z, 0.001);
+    const scale = new THREE.Vector3(s, s * heightMul, s);
+    const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), rotY);
+    const offset = new THREE.Vector3(center.x * s, 0, center.z * s).applyQuaternion(q);
+    const pos = new THREE.Vector3(x - offset.x, base - box.min.y * scale.y, z - offset.z);
+    const list = byModel.get(model) ?? [];
+    list.push({
+      matrix: new THREE.Matrix4().compose(pos, q, scale),
+      pick,
+      districtKey: pick.districtKey,
+      size: new THREE.Vector3(size.x * s, size.y * scale.y, size.z * s),
+      pos: new THREE.Vector3(x, base, z),
+    });
+    byModel.set(model, list);
+  };
+  for (const b of layout.buildings) addPlacement(b.model, b, b.x, b.z, b.base, b.rotY, b.width, b.heightMul);
+  for (const l of layout.libraries) addPlacement(LIBRARY_MODEL, l, l.x, l.z, l.base, l.rotY, 0.52, 0.7);
+
+  // 모델 부품마다 InstancedMesh (인스턴스 번호 → 배치)
+  const meshes: Array<{ mesh: THREE.InstancedMesh; placements: Placement[] }> = [];
+  const tmpM = new THREE.Matrix4();
+  for (const [model, placements] of byModel) {
+    const asset = pack.props.get(model)!;
+    asset.updateMatrixWorld(true);
+    asset.traverse((child) => {
+      const part = child as THREE.Mesh;
+      if (!part.isMesh) return;
+      const inst = new THREE.InstancedMesh(part.geometry, part.material, placements.length);
+      placements.forEach((p, i) => {
+        tmpM.multiplyMatrices(p.matrix, part.matrixWorld);
+        inst.setMatrixAt(i, tmpM);
+        inst.setColorAt(i, color.set('#ffffff'));
+      });
+      inst.instanceMatrix.needsUpdate = true;
+      inst.castShadow = true;
+      inst.receiveShadow = true;
+      inst.userData.sharedAsset = true;
+      inst.computeBoundingSphere();
+      inst.computeBoundingBox();
+      root.add(inst);
+      meshes.push({ mesh: inst, placements });
+    });
+  }
+
+  // 선택 테두리
+  const marker = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0), new THREE.MeshBasicMaterial({ color: '#fde047', wireframe: true }));
+  marker.visible = false;
+  root.add(marker);
+
+  const meshIndex = new Map(meshes.map((m) => [m.mesh, m.placements]));
+  return {
+    root,
+    pickables: meshes.map((m) => m.mesh),
+    pick: (hit) => {
+      const placements = meshIndex.get(hit.object as THREE.InstancedMesh);
+      return placements && hit.instanceId !== undefined ? placements[hit.instanceId]?.pick ?? null : null;
+    },
+    highlight: (pick, districtKey) => {
+      let target: Placement | null = null;
+      for (const { mesh, placements } of meshes) {
+        placements.forEach((p, i) => {
+          mesh.setColorAt(i, color.set(districtKey && p.districtKey !== districtKey ? '#9aa3af' : '#ffffff'));
+          if (pick && p.pick === pick) target = p;
+        });
+        if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+      }
+      const t = target as Placement | null;
+      if (!t) {
+        marker.visible = false;
+        return;
+      }
+      marker.visible = true;
+      marker.position.copy(t.pos).setY(t.pos.y - 0.01);
+      const w = Math.max(t.size.x, t.size.z) + 0.08;
+      marker.scale.set(w, t.size.y + 0.08, w);
+    },
+  };
+}

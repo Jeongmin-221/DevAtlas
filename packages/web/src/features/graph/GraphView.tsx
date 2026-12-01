@@ -12,7 +12,7 @@ import {
 import { RELATION_COLORS, useIsMobile } from '../../components/space/primitives';
 import { useWorkspaceStore } from '../../stores/workspace';
 import { CodeWorldCanvas, setCardPosition, type GovernmentInfo } from '../code-world/CodeWorldCanvas';
-import { readTimeOfDayPreference, type TimeOfDayMode } from '../code-world/world-environment';
+import { readStoredTimeOfDayMode, TIME_OF_DAY_STORAGE_KEY, type TimeOfDayMode } from '../code-world/world-environment';
 import { PLANET_BIOMES } from '../solar-system/solar-model';
 import { buildCodeWorldModel, defaultShowAuxiliary, hydratePersistedCodeWorld, isAuxiliaryNode } from '../code-world/world-model';
 
@@ -60,11 +60,11 @@ export const GraphView: React.FC<GraphViewProps> = ({ projectSlug, groupAnchor }
   const [auxiliaryPreference, setAuxiliaryPreference] = useState<boolean | null>(null);
   const [animateTraffic, setAnimateTraffic] = useState<boolean>(true);
   const [popover, setPopover] = useState<'relations' | 'more' | 'time' | null>(null);
-  const [timeOfDay, setTimeOfDay] = useState<TimeOfDayMode>(readTimeOfDayPreference);
+  const [timeOfDay, setTimeOfDay] = useState<TimeOfDayMode>(readStoredTimeOfDayMode);
   const changeTimeOfDay = (mode: TimeOfDayMode) => {
     setTimeOfDay(mode);
     try {
-      window.localStorage.setItem('devatlas.timeOfDay', mode);
+      window.localStorage.setItem(TIME_OF_DAY_STORAGE_KEY, mode);
     } catch {
       /* 저장 실패는 무시 */
     }
