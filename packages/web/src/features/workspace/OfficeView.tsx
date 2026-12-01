@@ -41,7 +41,7 @@ interface DeskLabel {
   picked: boolean;
 }
 
-export function OfficeView() {
+export function OfficeView({ onOpenWork, showWorkStatus }: { onOpenWork: () => void; showWorkStatus: boolean }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const isMobile = useIsMobile();
   const [labels, setLabels] = useState<DeskLabel[]>([]);
@@ -56,6 +56,9 @@ export function OfficeView() {
   const officeRef = useRef<OfficeScene | null>(null);
   const mobileRef = useRef(isMobile);
   mobileRef.current = isMobile;
+  const hasWorkPanel = useRef(showWorkStatus);
+  hasWorkPanel.current = showWorkStatus;
+  const fitCameraRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -136,8 +139,8 @@ export function OfficeView() {
         [-halfX, FLOOR1_H + wallH, halfZ],
         [halfX, FLOOR1_H + wallH, halfZ],
       ].map(([x, y, z]) => new THREE.Vector3(x, y, z));
-      const xMax = mobile ? 0.95 : 0.3; // 데스크톱은 오른쪽 약 1/3이 패널
-      const yMin = mobile ? 0.05 : -0.9; // 모바일은 아래 절반이 패널
+      const xMax = hasWorkPanel.current && !mobile ? 0.3 : 0.95;
+      const yMin = hasWorkPanel.current && mobile ? 0.05 : -0.72;
       const probe = camera.clone();
       const ndc = new THREE.Vector3();
       const box = { minX: 0, maxX: 0, minY: 0, maxY: 0 };
@@ -185,6 +188,7 @@ export function OfficeView() {
       controls.maxDistance = hi * 1.6;
       controls.update();
     };
+    fitCameraRef.current = fitCamera;
     fitCamera();
 
     const raycaster = new THREE.Raycaster();
@@ -210,7 +214,10 @@ export function OfficeView() {
     const onClick = (e: MouseEvent) => {
       if (Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y) > 6) return;
       const d = pickDesk(e.clientX, e.clientY);
-      if (d?.run) pick(d.run.projectId, d.run.sessionId);
+      if (d?.run) {
+        pick(d.run.projectId, d.run.sessionId);
+        onOpenWork();
+      }
     };
     renderer.domElement.addEventListener('pointerdown', onDown);
     renderer.domElement.addEventListener('pointermove', onMove);
@@ -282,6 +289,7 @@ export function OfficeView() {
 
     return () => {
       disposed = true;
+      fitCameraRef.current = null;
       if (raf) cancelAnimationFrame(raf);
       document.removeEventListener('visibilitychange', onVisible);
       resize.disconnect();
@@ -304,7 +312,11 @@ export function OfficeView() {
       renderer.domElement.remove();
       officeRef.current = null;
     };
-  }, [pick]);
+  }, [onOpenWork, pick]);
+
+  useEffect(() => {
+    fitCameraRef.current?.();
+  }, [showWorkStatus]);
 
   const activeCount = Object.values(runs).filter((r) => isActiveRunStatus(r.status)).length;
 
@@ -332,12 +344,12 @@ export function OfficeView() {
           </div>
         ))}
       </div>
-      <div
+      {showWorkStatus && <div
         className="pointer-events-none absolute left-4 rounded-lg bg-[rgba(30,41,59,0.78)] px-3 py-1.5 text-[12px] text-[#e2e8f0]"
         style={{ top: isMobile ? 64 : 56 }}
       >
         {activeCount > 0 ? `작업자 ${activeCount}명 일하는 중 · 책상을 눌러 작업 보기` : '지금 일하는 작업자가 없습니다 · 작업을 실행하면 책상에 앉아요'}
-      </div>
+      </div>}
     </div>
   );
 }

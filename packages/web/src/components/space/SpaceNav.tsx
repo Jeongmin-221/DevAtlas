@@ -1,7 +1,7 @@
 import React from 'react';
-import { ClipboardList, Map as MapIcon, Search, Settings } from 'lucide-react';
+import { Building2, Map as MapIcon, Search, Settings } from 'lucide-react';
 import { spaceOf, useWorkspaceStore, type SpaceId } from '../../stores/workspace';
-import { LibraryIcon, Logo, useIsMobile } from './primitives';
+import { Logo, useIsMobile } from './primitives';
 
 interface SpaceNavProps {
   accountName: string | null;
@@ -21,8 +21,7 @@ export const SpaceNav: React.FC<SpaceNavProps> = ({ accountName }) => {
 
   const tabs: Array<{ id: SpaceId; label: string; icon: React.ReactNode }> = [
     { id: 'solar', label: '세계지도', icon: <MapIcon size={mobile ? 15 : 14} /> },
-    { id: 'library', label: '도서관', icon: <LibraryIcon size={mobile ? 15 : 14} /> },
-    { id: 'workspace', label: '작업공간', icon: <ClipboardList size={mobile ? 15 : 14} /> },
+    { id: 'headquarters', label: '중앙본부', icon: <Building2 size={mobile ? 15 : 14} /> },
   ];
 
   if (mobile) {

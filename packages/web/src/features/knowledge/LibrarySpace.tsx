@@ -362,7 +362,7 @@ export const LibrarySpace: React.FC = () => {
   );
 
   return (
-    <div className="relative h-full overflow-hidden" style={{ background: 'linear-gradient(#bcdcea 0%, #d8ecf2 62%, #9ac78d 62%, #86b878 100%)' }}>
+    <div className="relative h-full overflow-hidden" style={{ background: 'linear-gradient(#b4dbe9, #66a8c2 62%, #327e9c)' }}>
       {mode === '3d' ? (
         <KnowledgeLibrary3D
           items={filtered.map((x) => x.item)}

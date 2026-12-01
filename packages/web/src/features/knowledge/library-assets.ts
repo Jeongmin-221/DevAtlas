@@ -57,7 +57,6 @@ export const LIBRARY_FURNITURE = [
 ] as const;
 
 export const LIBRARY_BUILDING = [
-  'wall-window-wide-round-detailed',
   'wall-window-wide-square-detailed',
 ] as const;
 
@@ -67,11 +66,11 @@ export const LIBRARY_NATURE = ['tree_oak', 'tree_detailed', 'tree_pineRoundA', '
 const FURNITURE_PALETTE: Record<string, { color: string; roughness?: number; metalness?: number; emissive?: string; emissiveIntensity?: number }> = {
   wood: { color: '#b98256', roughness: 0.72 },
   woodDark: { color: '#7b5234', roughness: 0.75 },
-  metal: { color: '#b9a77f', roughness: 0.45, metalness: 0.35 }, // 황동 느낌
-  metalMedium: { color: '#5f5a52', roughness: 0.55, metalness: 0.2 },
-  metalDark: { color: '#45403a', roughness: 0.6, metalness: 0.2 },
-  carpet: { color: '#b4584c', roughness: 0.95 },
-  carpetDarker: { color: '#7f3d36', roughness: 0.95 },
+  metal: { color: '#9cadb4', roughness: 0.45, metalness: 0.35 },
+  metalMedium: { color: '#63788a', roughness: 0.55, metalness: 0.2 },
+  metalDark: { color: '#354957', roughness: 0.6, metalness: 0.2 },
+  carpet: { color: '#7e99aa', roughness: 0.95 },
+  carpetDarker: { color: '#4f6b7d', roughness: 0.95 },
   carpetWhite: { color: '#f1e7d4', roughness: 0.9 },
   plant: { color: '#5f9d55', roughness: 0.85 },
   lamp: { color: '#fff1cf', roughness: 0.4, emissive: '#ffcf86', emissiveIntensity: 1.25 },
@@ -141,7 +140,7 @@ async function buildPack(): Promise<LibraryAssetPack> {
       });
     } else {
       mat = new THREE.MeshStandardMaterial({
-        color: stoneTexture ? '#ffffff' : '#e8d9bd',
+        color: stoneTexture ? '#ffffff' : '#d5e5e8',
         map: stoneTexture,
         roughness: 0.88,
       });
@@ -266,9 +265,9 @@ async function loadRemappedPalette(url: string): Promise<THREE.Texture> {
   ctx.drawImage(img, 0, 0);
   const data = ctx.getImageData(0, 0, canvas.width, canvas.height);
   const px = data.data;
-  const dark = [104, 74, 52]; // 짙은 목재(몰딩)
-  const mid = [214, 190, 152]; // 사암
-  const light = [250, 242, 226]; // 크림 석회
+  const dark = [57, 82, 99];
+  const mid = [177, 199, 207];
+  const light = [235, 244, 246];
   for (let i = 0; i < px.length; i += 4) {
     const r = px[i]!, g = px[i + 1]!, b = px[i + 2]!;
     const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;

@@ -6,7 +6,7 @@ import type { PopulatedLibraryFloor, PopulatedLibraryWing } from './knowledge-li
 
 /**
  * 3D 지식 도서관 장면 구성 (렌더링 전용, 데이터·API 무변경).
- * - 외관(셸): 사암 창문 벽 · 층 코니스 · 기둥 · 테라코타 지붕 · 정원 → 데이터와 무관, 한 번만 생성
+ * - 외관(셸): 중앙본부와 같은 밝은 외벽 · 유리 지붕 · 해안 정원 → 데이터와 무관, 한 번만 생성
  * - 내부: 층별 테마 가구 + 분류(구획)별 책장. 실제 지식 1건 = 책 1권(선반 높이에 맞춰 꽂힘)
  * - 반복 오브젝트는 에셋·재질별 InstancedMesh로 묶어 드로우콜을 최소화
  */
@@ -88,8 +88,7 @@ const FALLBACK_SIZE: Record<string, [number, number, number, string]> = {
   bookcaseClosedWide: [0.8, 0.79, 0.25, '#8a5c3b'],
   bookcaseOpen: [0.4, 0.88, 0.25, '#8a5c3b'],
   stairs: [1.82, 1.34, 0.79, '#9a6b47'],
-  'wall-window-wide-round-detailed': [0.2, 2.4, 4, '#e8d9bd'],
-  'wall-window-wide-square-detailed': [0.2, 2.4, 4, '#e8d9bd'],
+  'wall-window-wide-square-detailed': [0.2, 2.4, 4, '#d5e5e8'],
   tree_oak: [0.64, 1.23, 0.74, '#6fae58'],
   tree_detailed: [0.85, 1.33, 0.76, '#6fae58'],
   tree_pineRoundA: [0.62, 1.37, 0.71, '#4f8f4a'],
@@ -253,20 +252,20 @@ export function buildLibraryShell(pack: LibraryAssetPack | null, quality: Graphi
   const placer = new Placer(pack);
   const r = rng(42);
 
-  const stone = stdMat('#d8c4a0', 0.9);
-  const stoneLight = stdMat('#efe4cc', 0.85);
-  const stoneDark = stdMat('#b39b78', 0.9);
-  const trim = stdMat('#8f6a48', 0.8);
-  const roofMat = stdMat('#b9654b', 0.8, { flatShading: true });
-  const roofDark = stdMat('#9a4f3b', 0.8, { flatShading: true });
-  const gold = stdMat('#e3b65c', 0.35, { metalness: 0.6 });
+  const stone = stdMat('#b9c8cd', 0.9);
+  const stoneLight = stdMat('#e3ebed', 0.85);
+  const stoneDark = stdMat('#758f9b', 0.9);
+  const trim = stdMat('#315568', 0.75);
+  const roofMat = stdMat('#294858', 0.62);
 
-  // 지면: 낮은 언덕형 잔디 원판 + 테두리 흙
-  const groundGeo = new THREE.CylinderGeometry(46, 48, 1.2, 40, 1);
-  const ground = new THREE.Mesh(groundGeo, stdMat('#8fbe74', 0.95, { flatShading: true }));
-  ground.position.y = -0.6;
+  const groundGeo = new THREE.CylinderGeometry(26, 27, 0.8, 32, 1);
+  const ground = new THREE.Mesh(groundGeo, stdMat('#88aa75', 0.95, { flatShading: true }));
+  ground.position.y = -0.4;
   ground.receiveShadow = true;
   group.add(ground);
+  const shoreline = new THREE.Mesh(new THREE.CylinderGeometry(27.8, 28.3, 0.2, 32), stdMat('#9dbeb5', 0.95));
+  shoreline.position.y = -0.22;
+  group.add(shoreline);
 
   // 기단 + 정면 계단 + 광장 + 진입로
   // 기단 윗면은 1층 마루(BASE_Y)보다 살짝 낮게 — 마루 텍스처와 z-fighting 방지
@@ -280,10 +279,10 @@ export function buildLibraryShell(pack: LibraryAssetPack | null, quality: Graphi
     st.receiveShadow = true;
     group.add(st);
   }
-  const plaza = boxAt(24, 0.1, 10, stdMat('#e7dabf', 0.92), 0, 0.05, BLDG_D / 2 + 6.4);
+  const plaza = boxAt(24, 0.1, 10, stdMat('#d5e0de', 0.92), 0, 0.05, BLDG_D / 2 + 6.4);
   plaza.receiveShadow = true;
   group.add(plaza);
-  const path = boxAt(4.2, 0.08, 22, stdMat('#dccaa6', 0.92), 0, 0.04, BLDG_D / 2 + 22);
+  const path = boxAt(4.2, 0.08, 10, stdMat('#b4c8c9', 0.92), 0, 0.04, BLDG_D / 2 + 16);
   path.receiveShadow = true;
   group.add(path);
   // 광장 테두리 화단 (회양목 생울타리)
@@ -306,7 +305,7 @@ export function buildLibraryShell(pack: LibraryAssetPack | null, quality: Graphi
     group.add(fg);
     const fp = new Placer(pack);
     for (const wx of [-BLDG_W / 3, 0, BLDG_W / 3]) {
-      fp.place('wall-window-wide-round-detailed', wx, y0, -BLDG_D / 2, Math.PI / 2, WALL_S);
+      fp.place('wall-window-wide-square-detailed', wx, y0, -BLDG_D / 2, Math.PI / 2, WALL_S);
     }
     for (const sx of [-1, 1]) {
       for (const wz of [-BLDG_D / 4, BLDG_D / 4]) {
@@ -333,7 +332,7 @@ export function buildLibraryShell(pack: LibraryAssetPack | null, quality: Graphi
     mergeStaticMeshes(fg);
   }
 
-  // 지붕: 처마 코니스 + 테라코타 모임지붕 + 팔각 큐폴라 + 금빛 첨탑
+  // Archive roof and blue skylight share the office's white and slate finish.
   const roofY = floorY(floorCount);
   const roof = new THREE.Group();
   roof.userData.cutFloor = floorCount + 1;
@@ -343,45 +342,31 @@ export function buildLibraryShell(pack: LibraryAssetPack | null, quality: Graphi
   eave.receiveShadow = true;
   roof.add(eave);
   roof.add(boxAt(BLDG_W + 1.4, 0.08, BLDG_D + 1.4, trim, 0, roofY - 0.18, 0));
-  const hip = new THREE.Mesh(new THREE.ConeGeometry(Math.SQRT1_2, 1, 4, 1).rotateY(Math.PI / 4), roofMat);
-  hip.scale.set(BLDG_W + 1.1, 3.4, BLDG_D + 1.1);
-  hip.position.set(0, roofY + 0.26 + 1.7, 0);
-  hip.castShadow = true;
-  roof.add(hip);
-  const cupolaBase = new THREE.Mesh(new THREE.CylinderGeometry(1.05, 1.15, 1.3, 8), stoneLight);
-  cupolaBase.position.set(0, roofY + 3.2, 0);
-  cupolaBase.castShadow = true;
-  roof.add(cupolaBase);
-  const cupolaWin = new THREE.Mesh(
-    new THREE.CylinderGeometry(1.08, 1.08, 0.55, 8, 1, true),
-    stdMat('#ffe2a8', 0.5, { emissive: new THREE.Color('#ffc46e'), emissiveIntensity: 0.55, side: THREE.DoubleSide }),
-  );
-  cupolaWin.position.set(0, roofY + 3.25, 0);
-  roof.add(cupolaWin);
-  const cupolaRoof = new THREE.Mesh(new THREE.ConeGeometry(1.45, 1.5, 8), roofDark);
-  cupolaRoof.position.set(0, roofY + 4.6, 0);
-  cupolaRoof.castShadow = true;
-  roof.add(cupolaRoof);
-  const finial = new THREE.Mesh(new THREE.SphereGeometry(0.2, 10, 8), gold);
-  finial.position.set(0, roofY + 5.5, 0);
-  roof.add(finial);
+  roof.add(boxAt(BLDG_W - 0.45, 0.45, BLDG_D - 0.45, roofMat, 0, roofY + 0.38, 0));
+  const glass = stdMat('#73b5cc', 0.28, { metalness: 0.18, emissive: '#375b78', emissiveIntensity: 0.22 });
+  for (const x of [-3.2, 0, 3.2]) {
+    roof.add(boxAt(2.9, 0.35, 4.4, glass, x, roofY + 0.75, 0));
+  }
+  for (const x of [-5.0, -1.6, 1.6, 5.0]) {
+    roof.add(boxAt(0.13, 0.13, 4.7, stoneDark, x, roofY + 0.94, 0));
+  }
 
   // 정원: 나무(Kenney Nature) · 벤치 · 가로등 · 꽃
   const treeKeys = ['tree_oak', 'tree_detailed', 'tree_pineRoundA'];
-  const treeCount = quality === 'mobile' ? 14 : 26;
+  const treeCount = quality === 'mobile' ? 8 : 14;
   let placed = 0;
   let guard = 0;
   while (placed < treeCount && guard < 400) {
     guard += 1;
     const a = r() * Math.PI * 2;
-    const d = 15 + r() * 24;
+    const d = 16 + r() * 8.5;
     const x = Math.cos(a) * d;
     const z = Math.sin(a) * d;
     if (Math.abs(x) < 13.5 && z > -9 && z < BLDG_D / 2 + 12.5) continue; // 건물·광장
     if (Math.abs(x) < 3.4 && z > 0) continue; // 진입로
     const key = treeKeys[Math.floor(r() * treeKeys.length)]!;
     const sz = placer.size(key);
-    const targetH = 5.2 + r() * 2.6;
+    const targetH = 3.2 + r() * 2;
     placer.place(key, x, 0, z, r() * Math.PI * 2, targetH / Math.max(0.1, sz.y));
     placed += 1;
   }
@@ -389,14 +374,14 @@ export function buildLibraryShell(pack: LibraryAssetPack | null, quality: Graphi
     for (const bz of [BLDG_D / 2 + 4.2, BLDG_D / 2 + 8.2]) {
       placer.place('benchCushion', sx * 9.6, 0.1, bz, sx > 0 ? -Math.PI / 2 : Math.PI / 2, FURN_S * 1.1);
     }
-    for (const fz of [0, 1, 2, 3, 4, 5]) {
+    for (const fz of [0, 1, 2]) {
       placer.place(fz % 2 ? 'flower_purpleA' : 'flower_yellowA', sx * (3.6 + r() * 0.6), 0.08, BLDG_D / 2 + 13 + fz * 2.4, r() * 6, 3.2);
     }
   }
   if (quality === 'high') {
     for (let i = 0; i < 5; i += 1) {
       const a = r() * Math.PI * 2;
-      const d = 18 + r() * 18;
+      const d = 19 + r() * 4.4;
       const x = Math.cos(a) * d;
       const z = Math.sin(a) * d;
       if (Math.abs(x) < 14 && z > -10) continue;
@@ -407,7 +392,7 @@ export function buildLibraryShell(pack: LibraryAssetPack | null, quality: Graphi
   const poleMat = stdMat('#3d3833', 0.6, { metalness: 0.3 });
   const glowMat = stdMat('#fff1cf', 0.4, { emissive: new THREE.Color('#ffc979'), emissiveIntensity: 1.4 });
   // 층 단면을 바라보는 카메라 시선(정면 중앙)을 가리지 않도록 광장 양끝과 먼 진입로에만
-  for (const [lx, lz] of [[11.2, BLDG_D / 2 + 2.4], [11.2, BLDG_D / 2 + 10.2], [2.7, BLDG_D / 2 + 26], [2.7, BLDG_D / 2 + 34]] as const) {
+  for (const [lx, lz] of [[11.2, BLDG_D / 2 + 2.4], [11.2, BLDG_D / 2 + 10.2], [2.7, BLDG_D / 2 + 17], [2.7, BLDG_D / 2 + 19]] as const) {
     for (const sx of [-1, 1]) {
       const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.11, 3.4, 6), poleMat);
       pole.position.set(sx * lx, 1.7, lz);
@@ -810,152 +795,3 @@ function buildWing(
 }
 
 // ─────────────────────────────── 하늘 · 원경 (정적 + 구름만 움직임) ───────────────────────────────
-export interface LibrarySkyHandle {
-  group: THREE.Group;
-  update: (dt: number) => void;
-}
-
-/** 도서관 장면의 태양 방향 (KnowledgeLibrary3D의 DirectionalLight와 동일) */
-export const LIBRARY_SUN_DIR = new THREE.Vector3(-20, 34, 26).normalize();
-
-/**
- * 따뜻한 오후 하늘: 맑은 하늘색 천정 → 복숭앗빛 지평선 그라데이션, 고층 권운, 태양 광륜.
- * 원경에는 안개에 녹아드는 로우폴리 언덕 띠와 천천히 흐르는 뭉게구름.
- */
-export function buildLibrarySky(quality: GraphicsQuality): LibrarySkyHandle {
-  const group = new THREE.Group();
-  const uniforms = { uTime: { value: 0 }, uSunDir: { value: LIBRARY_SUN_DIR.clone() } };
-  const skyMat = new THREE.ShaderMaterial({
-    uniforms,
-    vertexShader: /* glsl */ `
-      varying vec3 vDir;
-      void main() {
-        vDir = normalize(position);
-        gl_Position = projectionMatrix * viewMatrix * modelMatrix * vec4(position, 1.0);
-      }
-    `,
-    fragmentShader: /* glsl */ `
-      uniform float uTime;
-      uniform vec3 uSunDir;
-      varying vec3 vDir;
-      float hash2(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
-      float vnoise(vec2 p) {
-        vec2 i = floor(p);
-        vec2 f = fract(p);
-        vec2 u = f * f * (3.0 - 2.0 * f);
-        return mix(mix(hash2(i), hash2(i + vec2(1.0, 0.0)), u.x), mix(hash2(i + vec2(0.0, 1.0)), hash2(i + vec2(1.0, 1.0)), u.x), u.y);
-      }
-      float fbm(vec2 p) {
-        float v = 0.0;
-        float a = 0.5;
-        for (int i = 0; i < 4; i++) { v += a * vnoise(p); p = p * 2.05 + vec2(1.3, -0.7); a *= 0.5; }
-        return v;
-      }
-      void main() {
-        vec3 d = normalize(vDir);
-        float h = clamp(d.y, 0.0, 1.0);
-        // 톤매핑 후에도 맑은 하늘색이 남도록 채도를 넉넉히: 복숭앗빛 지평선 띠 → 하늘색 → 깊은 파랑
-        // (선형 색공간 값) 지평선 #ffd9b8 · 중간 #6eb2ea · 천정 #3474c8
-        vec3 horizon = vec3(1.0, 0.69, 0.48);
-        vec3 mid = vec3(0.155, 0.445, 0.82);
-        vec3 zenith = vec3(0.034, 0.178, 0.578);
-        vec3 col = mix(horizon, mid, smoothstep(0.0, 0.09, h));
-        col = mix(col, zenith, smoothstep(0.07, 0.55, h));
-        // 태양 쪽 지평선은 더 따뜻하게
-        vec3 sunD = normalize(uSunDir);
-        float sunDot = max(dot(d, sunD), 0.0);
-        col += vec3(1.0, 0.72, 0.42) * pow(sunDot, 5.0) * 0.32;
-        col += vec3(1.0, 0.9, 0.7) * pow(sunDot, 60.0) * 0.55;
-        col = mix(col, vec3(1.0, 0.98, 0.9), smoothstep(0.9978, 0.9992, sunDot));
-        // 고층 권운
-        vec2 cp = d.xz / max(d.y + 0.15, 0.06) * 1.2 + vec2(uTime * 0.006, uTime * 0.002);
-        float cl = fbm(cp * 1.3) * 0.7 + fbm(cp * 3.4 + 2.0) * 0.3;
-        float cloud = smoothstep(0.52, 0.8, cl) * smoothstep(0.05, 0.35, d.y);
-        col = mix(col, vec3(1.0, 0.98, 0.95), cloud * 0.5);
-        // 지평선 아래는 안개색
-        col = mix(col, vec3(0.86, 0.9, 0.86), smoothstep(0.03, -0.06, d.y));
-        gl_FragColor = vec4(col, 1.0);
-        #include <tonemapping_fragment>
-        #include <colorspace_fragment>
-      }
-    `,
-    side: THREE.BackSide,
-    depthWrite: false,
-    fog: false,
-  });
-  const dome = new THREE.Mesh(new THREE.SphereGeometry(420, 40, 20), skyMat);
-  dome.renderOrder = -10;
-  group.add(dome);
-
-  // 바깥 초원 (정원 원판 너머 지평선까지)
-  const meadow = new THREE.Mesh(new THREE.CircleGeometry(300, 48).rotateX(-Math.PI / 2), stdMat('#88b86f', 0.95));
-  meadow.position.y = -0.62;
-  meadow.receiveShadow = false;
-  group.add(meadow);
-
-  // 원경 언덕 띠: 안개에 녹아드는 로우폴리 봉우리
-  const r = rng(77);
-  const hillCount = quality === 'mobile' ? 26 : 42;
-  const hillGeos: THREE.BufferGeometry[] = [];
-  for (let i = 0; i < hillCount; i += 1) {
-    const ang = (i / hillCount) * Math.PI * 2 + r() * 0.12;
-    const dist = 185 + r() * 60;
-    const height = 9 + r() * 16;
-    const rad = 34 + r() * 22;
-    const g = new THREE.ConeGeometry(rad, height, 6 + Math.floor(r() * 3), 1).toNonIndexed();
-    g.rotateY(r() * Math.PI);
-    g.translate(Math.cos(ang) * dist, height / 2 - 1.5, Math.sin(ang) * dist);
-    hillGeos.push(g);
-  }
-  const hillsGeo = mergeGeometries(hillGeos.map((g) => { g.deleteAttribute('uv'); return g; }), false);
-  hillGeos.forEach((g) => g.dispose());
-  if (hillsGeo) {
-    hillsGeo.computeVertexNormals();
-    const hills = new THREE.Mesh(hillsGeo, stdMat('#93b58c', 0.95, { flatShading: true }));
-    group.add(hills);
-  }
-
-  // 뭉게구름: 납작한 로우폴리 퍼프 묶음, 천천히 원을 그리며 이동
-  const cloudMat = new THREE.MeshLambertMaterial({
-    color: '#ffffff',
-    emissive: new THREE.Color('#fbe6d0'),
-    emissiveIntensity: 0.45,
-    flatShading: true,
-    fog: false,
-  });
-  const puffGeo = new THREE.IcosahedronGeometry(1, 1);
-  const clouds: Array<{ g: THREE.Group; ang: number; dist: number; y: number; speed: number }> = [];
-  const cloudCount = quality === 'mobile' ? 6 : 10;
-  for (let i = 0; i < cloudCount; i += 1) {
-    const g = new THREE.Group();
-    const puffs = 3 + Math.floor(r() * 3);
-    for (let p = 0; p < puffs; p += 1) {
-      const m = new THREE.Mesh(puffGeo, cloudMat);
-      const sz = 3.6 + r() * 2.6;
-      m.scale.set(sz * 1.3, sz * 0.62, sz);
-      m.position.set((p - (puffs - 1) / 2) * 4.4, r() * 1.6, (r() - 0.5) * 3);
-      g.add(m);
-    }
-    const ang = (i / cloudCount) * Math.PI * 2 + r() * 0.5;
-    const dist = 70 + r() * 55;
-    const y = 34 + r() * 22;
-    g.position.set(Math.cos(ang) * dist, y, Math.sin(ang) * dist);
-    g.rotation.y = -ang;
-    group.add(g);
-    clouds.push({ g, ang, dist, y, speed: 0.006 + r() * 0.006 });
-  }
-
-  let t = 0;
-  return {
-    group,
-    update: (dt: number) => {
-      t += dt;
-      uniforms.uTime.value = t;
-      for (const c of clouds) {
-        c.ang += dt * c.speed;
-        c.g.position.set(Math.cos(c.ang) * c.dist, c.y, Math.sin(c.ang) * c.dist);
-        c.g.rotation.y = -c.ang;
-      }
-    },
-  };
-}

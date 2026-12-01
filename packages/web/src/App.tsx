@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo } from 'react';
+import React, { useCallback, useEffect, useMemo } from 'react';
+import { ClipboardList } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import { api } from './api/client';
 import { LoginView } from './components/LoginView';
@@ -6,7 +7,8 @@ import { CommandPalette } from './components/space/CommandPalette';
 import { NewProjectDialog } from './components/space/NewProjectDialog';
 import { SettingsDrawer } from './components/space/SettingsDrawer';
 import { SpaceNav } from './components/space/SpaceNav';
-import { Logo } from './components/space/primitives';
+import { LibraryIcon, Logo } from './components/space/primitives';
+import { isEditableEventTarget, isPlainEscapeEvent } from './components/space/escape-navigation';
 import { GraphView } from './features/graph/GraphView';
 import { ProjectGroupView } from './features/code-world/ProjectGroupView';
 import { LibrarySpace } from './features/knowledge/LibrarySpace';
@@ -21,7 +23,7 @@ import { applyTheme, spaceOf, useWorkspaceStore } from './stores/workspace';
 /**
  * v3 공간형 앱 셸.
  * 상시 UI는 상단 바(SpaceNav)뿐이고, 그 아래는 항상 전체 화면 공간이다.
- * 세계지도(대륙 → Code World → 중앙정부 위키 시트) · 도서관 · 작업공간으로 이동한다.
+ * 세계지도에서 프로젝트를, 중앙본부에서 도서관과 작업공간을 연다.
  */
 export const App: React.FC = () => {
   const selectedProjectSlug = useWorkspaceStore((s) => s.selectedProjectSlug);
@@ -34,6 +36,7 @@ export const App: React.FC = () => {
   const openProjectLibrary = useWorkspaceStore((s) => s.openProjectLibrary);
   const theme = useWorkspaceStore((s) => s.theme);
   const goSpace = useWorkspaceStore((s) => s.goSpace);
+  const openWork = useCallback(() => setActiveView('work'), [setActiveView]);
   const pickStation = useStationStore((s) => s.pick);
 
   useEffect(() => applyTheme(theme), [theme]);
@@ -56,7 +59,18 @@ export const App: React.FC = () => {
     const onEscape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented) return;
       const workspace = useWorkspaceStore.getState();
-      if (!workspace.newProjectOpen && !workspace.searchModalOpen && !workspace.settingsOpen) return;
+      if (!workspace.newProjectOpen && !workspace.searchModalOpen && !workspace.settingsOpen) {
+        if (isPlainEscapeEvent(event) && !isEditableEventTarget(event.target)) {
+          if (workspace.activeView === 'work') {
+            event.preventDefault();
+            workspace.goSpace('headquarters');
+          } else if (workspace.activeView === 'headquarters') {
+            event.preventDefault();
+            workspace.goSpace('solar');
+          }
+        }
+        return;
+      }
 
       // 상단 모달만 닫고 아래 공간의 Esc 핸들러에는 전달하지 않는다.
       event.preventDefault();
@@ -93,19 +107,30 @@ export const App: React.FC = () => {
 
   return (
     <div className="relative h-full overflow-hidden bg-[var(--bg)] text-[var(--fg)]">
-      {/* 세계지도 · 작업 본부(사무실 내부) · 도서관 · Code World */}
       <div
-        key={inWorld ? `world:${selectedProjectSlug}` : inGroup ? `group:${inGroup.anchor.project.slug}` : space === 'library' ? 'library' : space === 'workspace' ? 'office' : 'map'}
+        key={inWorld ? `world:${selectedProjectSlug}` : inGroup ? `group:${inGroup.anchor.project.slug}` : activeView === 'knowledge' ? 'library' : space === 'headquarters' ? 'office' : 'map'}
         className="anim-fade absolute inset-0"
       >
-        {space === 'library' ? (
+        {activeView === 'knowledge' ? (
           <LibrarySpace />
         ) : inGroup ? (
           <ProjectGroupView group={inGroup} solarOverview={solarData} onOpenProject={enterProjectCodeWorld} onBack={() => setActiveView('solar')} />
-        ) : space === 'workspace' ? (
+        ) : space === 'headquarters' ? (
           <>
-            <OfficeView />
-            <WorkspaceHome />
+            <OfficeView onOpenWork={openWork} showWorkStatus={activeView === 'work'} />
+            {activeView === 'work' ? <WorkspaceHome /> : (
+              <nav
+                aria-label="중앙본부 시설"
+                className="absolute inset-x-3 bottom-[max(1.25rem,env(safe-area-inset-bottom))] z-30 mx-auto grid max-w-md grid-cols-2 gap-2"
+              >
+                <button type="button" className="panel flex min-h-14 cursor-pointer items-center justify-center gap-2.5 px-3 text-sm font-semibold hover:bg-[var(--bg-2)]" onClick={() => setActiveView('knowledge')}>
+                  <LibraryIcon size={19} /> 도서관
+                </button>
+                <button type="button" className="panel flex min-h-14 cursor-pointer items-center justify-center gap-2.5 px-3 text-sm font-semibold hover:bg-[var(--bg-2)]" onClick={openWork}>
+                  <ClipboardList size={19} /> 작업공간
+                </button>
+              </nav>
+            )}
           </>
         ) : inWorld ? (
           <>
@@ -120,11 +145,11 @@ export const App: React.FC = () => {
               onEnterCodeWorld={(slug) => groups.has(slug) ? openProjectGroup(slug) : enterProjectCodeWorld(slug)}
               onJumpToProjectNode={jumpToProjectCodeNode}
               onOpenProjectLibrary={openProjectLibrary}
-              onOpenStation={() => goSpace('workspace')}
+              onOpenStation={() => goSpace('headquarters')}
               onPickProject={(projectId) => pickStation(projectId)}
               onPickRun={(sessionId, projectId) => {
                 pickStation(projectId, sessionId);
-                goSpace('workspace');
+                openWork();
               }}
             />
           </>

@@ -6,7 +6,7 @@ import {
   resolveGraphViewEscapeAction,
   resolveLibrary3DEscapeAction,
 } from '../src/components/space/escape-navigation.js';
-import { useWorkspaceStore } from '../src/stores/workspace.js';
+import { spaceOf, useWorkspaceStore } from '../src/stores/workspace.js';
 
 describe('Esc 뒤로가기 판별', () => {
   it('단독 Escape 입력만 허용하고 반복·IME·수정키·이미 처리된 이벤트는 무시한다', () => {
@@ -93,6 +93,17 @@ describe('도서관 진입 전 뷰 복귀', () => {
       libraryProjectSlug: null,
       libraryReturnView: 'solar',
     });
+  });
+
+  it('도서관과 작업공간은 중앙본부에 속하고 도서관에서 본부로 복귀한다', () => {
+    const store = useWorkspaceStore.getState();
+    store.goSpace('headquarters');
+    store.setActiveView('knowledge');
+    expect(spaceOf(useWorkspaceStore.getState().activeView)).toBe('headquarters');
+    store.returnFromLibrary();
+    expect(useWorkspaceStore.getState().activeView).toBe('headquarters');
+    store.setActiveView('work');
+    expect(spaceOf(useWorkspaceStore.getState().activeView)).toBe('headquarters');
   });
 
   it('Code World에서 지식으로 이동한 뒤 도서관에서 Esc 복귀하면 원래 Code World로 돌아간다', () => {

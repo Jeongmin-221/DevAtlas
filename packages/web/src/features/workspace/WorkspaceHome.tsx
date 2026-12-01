@@ -26,7 +26,7 @@ export function WorkspaceHome() {
 
   return (
     <aside
-      aria-label="작업 본부"
+      aria-label="작업공간"
       className="anim-sheet absolute z-30 overflow-y-auto border border-[var(--line)] bg-[var(--bg-1)]"
       style={
         mobile
@@ -37,7 +37,7 @@ export function WorkspaceHome() {
       <div className="grid gap-4 p-4">
         <div>
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h1 className="text-lg font-semibold">작업 본부</h1>
+            <h1 className="text-lg font-semibold">작업공간</h1>
             <div className="flex flex-wrap gap-1">
               <a className="btn ghost text-sm" href="/mobile/">모바일 대화</a>
               <a className="btn ghost text-sm" href="https://claude.ai/code" target="_blank" rel="noreferrer">Claude 구독으로 열기</a>

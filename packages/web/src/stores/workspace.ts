@@ -2,11 +2,10 @@ import { create } from 'zustand';
 
 /**
  * v3 공간형 정보 구조.
- * 최상위 공간은 태양계, 도서관, 작업공간이다.
- * graph(Code World)와 wiki(중앙정부 문서 시트)는 태양계 공간의 하위 상태다.
+ * 세계지도에는 Code World와 위키가, 중앙본부에는 도서관과 작업공간이 속한다.
  */
-export type WorkspaceView = 'solar' | 'group' | 'graph' | 'wiki' | 'knowledge' | 'work';
-export type SpaceId = 'solar' | 'library' | 'workspace';
+export type WorkspaceView = 'solar' | 'group' | 'graph' | 'wiki' | 'headquarters' | 'knowledge' | 'work';
+export type SpaceId = 'solar' | 'headquarters';
 export type SettingsSection = 'general' | 'display' | 'tokens' | 'server';
 export type ThemeMode = 'dark' | 'light';
 
@@ -26,8 +25,7 @@ export function applyTheme(theme: ThemeMode): void {
 }
 
 export function spaceOf(view: WorkspaceView): SpaceId {
-  if (view === 'knowledge') return 'library';
-  return view === 'work' ? 'workspace' : 'solar';
+  return view === 'headquarters' || view === 'knowledge' || view === 'work' ? 'headquarters' : 'solar';
 }
 
 interface WorkspaceState {
@@ -127,15 +125,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
       ...(view === 'knowledge' && state.activeView !== 'knowledge' ? { libraryReturnView: state.activeView } : {}),
     })),
 
-  goSpace: (space) =>
-    set((state) =>
-      space === 'library'
-        ? {
-            activeView: 'knowledge',
-            ...(state.activeView !== 'knowledge' ? { libraryReturnView: state.activeView } : {}),
-          }
-        : { activeView: space === 'workspace' ? 'work' : 'solar' },
-    ),
+  goSpace: (space) => set({ activeView: space }),
 
   selectNode: (key) => set({ selectedNodeKey: key }),
   setFocusedNode: (key) => set({ focusedNodeKey: key }),
@@ -268,7 +258,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
     set((state) => {
       const target = state.libraryReturnView;
       const canReturn =
-        target === 'solar' ||
+        target === 'solar' || target === 'headquarters' || target === 'work' ||
         ((target === 'group' || target === 'graph' || target === 'wiki') && Boolean(state.selectedProjectSlug));
       return {
         activeView: canReturn ? target : 'solar',

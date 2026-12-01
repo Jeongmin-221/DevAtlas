@@ -8,13 +8,14 @@ import {
   isPlainEscapeEvent,
   resolveLibrary3DEscapeAction,
 } from '../../components/space/escape-navigation';
+import { buildOceanScene, HORIZON_COLOR } from '../world-map/ocean-scene';
+import { createSceneLighting } from '../world-map/scene-lighting';
 import { typeMeta } from './knowledge-meta';
 import type { KnowledgeItem } from '@devatlas/shared';
 import { loadLibraryAssetPack, type LibraryAssetPack } from './library-assets';
 import {
   buildLibraryInterior,
   buildLibraryShell,
-  buildLibrarySky,
   disposeLibraryGroup,
   floorY,
   type GraphicsQuality,
@@ -181,12 +182,11 @@ export const KnowledgeLibrary3D: React.FC<KnowledgeLibrary3DProps> = ({
     const container = containerRef.current;
     if (!container) return;
 
-    // 하늘 돔이 배경을 그리고, 안개는 원경 언덕을 지평선의 따뜻한 대기색으로 녹인다
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color('#e9e5d6');
-    scene.fog = new THREE.Fog('#dfe6e0', 90, 300);
-    const skyHandle = buildLibrarySky(quality);
-    scene.add(skyHandle.group);
+    scene.background = HORIZON_COLOR.clone();
+    const shore = buildOceanScene(26, quality);
+    shore.root.position.y = -0.13;
+    scene.add(shore.root);
 
     const w = container.clientWidth || 640;
     const h = container.clientHeight || 480;
@@ -217,8 +217,9 @@ export const KnowledgeLibrary3D: React.FC<KnowledgeLibrary3DProps> = ({
     controls.minDistance = 5;
     controls.maxDistance = 90;
 
-    scene.add(new THREE.HemisphereLight('#fff4de', '#7d9a6a', 1.15));
-    scene.add(new THREE.AmbientLight('#ffe9cf', 0.25));
+    const hemi = new THREE.HemisphereLight('#eef8ff', '#91a5a7', 1.15);
+    const ambient = new THREE.AmbientLight('#eff6ff', 0.28);
+    scene.add(hemi, ambient);
     const sun = new THREE.DirectionalLight('#ffe4bd', 2.1);
     sun.position.set(-20, 34, 26);
     sun.castShadow = true;
@@ -233,6 +234,7 @@ export const KnowledgeLibrary3D: React.FC<KnowledgeLibrary3DProps> = ({
     const fill = new THREE.DirectionalLight('#fff0dc', 0.55);
     fill.position.set(6, 10, 30);
     scene.add(fill);
+    const updateLighting = createSceneLighting(scene, hemi, ambient, sun);
 
     const glow = new THREE.LineSegments(
       new THREE.EdgesGeometry(new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0)),
@@ -359,6 +361,8 @@ export const KnowledgeLibrary3D: React.FC<KnowledgeLibrary3DProps> = ({
     let frame = 0;
     let disposed = false;
     let prevTime = performance.now();
+    let elapsed = 0;
+    let lastShadowUpdate = -Infinity;
     const tmp = new THREE.Vector3();
     const animate = () => {
       if (disposed || document.hidden) {
@@ -367,7 +371,7 @@ export const KnowledgeLibrary3D: React.FC<KnowledgeLibrary3DProps> = ({
       }
       rafId = requestAnimationFrame(animate);
       const now = performance.now();
-      skyHandle.update(Math.min(0.05, (now - prevTime) / 1000));
+      elapsed += Math.min(0.05, (now - prevTime) / 1000);
       prevTime = now;
       const refs = sceneRefs.current;
       if (!refs) return;
@@ -380,6 +384,11 @@ export const KnowledgeLibrary3D: React.FC<KnowledgeLibrary3DProps> = ({
         if (camera.position.distanceTo(refs.camPosGoal) < 0.1) refs.camPosGoal = null;
       }
       controls.update();
+      shore.update(elapsed, camera, updateLighting(now));
+      if (quality === 'high' && now - lastShadowUpdate > 2600) {
+        renderer.shadowMap.needsUpdate = true;
+        lastShadowUpdate = now;
+      }
       renderer.render(scene, camera);
 
       // 층을 고른 상태에서만 구획 명패를 화면에 투영 (4프레임마다)
@@ -426,7 +435,8 @@ export const KnowledgeLibrary3D: React.FC<KnowledgeLibrary3DProps> = ({
       const refs = sceneRefs.current;
       if (refs?.shell) disposeLibraryGroup(refs.shell);
       if (refs?.interior) disposeLibraryGroup(refs.interior.group);
-      disposeLibraryGroup(skyHandle.group);
+      disposeLibraryGroup(shore.root);
+      sun.shadow.dispose();
       glow.geometry.dispose();
       (glow.material as THREE.Material).dispose();
       controls.dispose();

@@ -501,7 +501,7 @@ export function createHqLayer(hqDock: { x: number; z: number }): HqLayer {
         {
           id: 'station',
           kind: 'station',
-          text: '작업 본부',
+          text: '중앙본부',
           sub: activeCount > 0 ? `배 ${activeCount}척 출항 중` : '정박 중',
           status: null,
           position: hqHolder.position.clone(),
