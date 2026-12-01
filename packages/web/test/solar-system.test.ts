@@ -59,6 +59,30 @@ function makePlanet(services: ExternalService[]): SolarPlanetSummary {
 }
 
 describe('Solar System & External Service Satellites model', () => {
+  it('keeps four sea cells between neighboring project islands on a portrait map', () => {
+    const base = makePlanet([]);
+    const planets = Array.from({ length: 12 }, (_, index) => {
+      const id = `island-${index}`;
+      return { ...base, projectId: id, orbitIndex: index + 1, fileCount: 0, project: { ...base.project, id, slug: id } };
+    });
+    const layout = buildWorldMapLayout(buildSolarSystemRenderModels({ satelliteGroupThreshold: 4, planets }), 0.6);
+    const occupied = new Map<string, string>();
+    expect(layout.continents).toHaveLength(planets.length);
+    for (const continent of layout.continents) {
+      for (const tile of continent.land) {
+        for (let dq = -4; dq <= 4; dq += 1) {
+          for (let dr = -4; dr <= 4; dr += 1) {
+            if (Math.abs(dq + dr) > 4) continue;
+            const owner = occupied.get(`${tile.q + dq},${tile.r + dr}`);
+            if (owner) expect(owner).toBe(continent.projectId);
+          }
+        }
+        occupied.set(`${tile.q},${tile.r}`, continent.projectId);
+      }
+      expect(continent.hqRoute.length).toBeGreaterThan(2);
+    }
+  });
+
   it('rejects a fourth connected feature, including when placement joins two clusters', () => {
     const reserve = createTerrainClusterLimiter(SQUARE_NEIGHBORS);
     expect(reserve(0, 0, 'trees')).toBe(true);

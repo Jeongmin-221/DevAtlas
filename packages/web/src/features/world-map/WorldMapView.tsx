@@ -849,8 +849,6 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
     cam.near = 1;
     cam.far = 160;
     cam.updateProjectionMatrix();
-    // 너무 멀리 빠지면 테두리 너머가 보이므로 지도 크기에 맞춰 제한 (전체 보기 맞춤이 필요하면 아래에서 늘린다)
-    refs.controls.maxDistance = Math.max(30, layout.extent * 2.6);
     refs.panBounds = layout.bounds;
   }, [planets, layout, mapPack, canRender3d, effectiveQuality]);
 
@@ -979,17 +977,11 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
     const topLimit = 0.92;
     const dir = new THREE.Vector3(0, Math.sin(elev), Math.cos(elev));
     const target = new THREE.Vector3((b.minX + b.maxX) / 2, 0, (b.minZ + b.maxZ) / 2);
-    // 사각형 모서리(빈 바다일 수 있음) 대신 각 대륙의 실제 가장자리 점들로 맞춘다
-    const corners: THREE.Vector3[] = [];
+    // 실제 육지에 맞춘 후 전체 보기에서 조금만 더 축소할 수 있게 한다.
+    const corners: THREE.Vector3[] = layout.hqLand.map((tile) => new THREE.Vector3(tile.x, 2, tile.z));
     for (const c of layout.continents) {
-      const r = c.radius * 0.85;
-      for (const [dx, dz] of [
-        [r, 0],
-        [-r, 0],
-        [0, r],
-        [0, -r],
-      ] as Array<[number, number]>) {
-        corners.push(new THREE.Vector3(c.centerX + dx, 0.6, c.centerZ + dz));
+      for (const tile of c.land) {
+        corners.push(new THREE.Vector3(tile.x, (tile.elevation ?? 0) + 1.2, tile.z));
       }
       corners.push(new THREE.Vector3(c.capital.x, c.capital.elevation + 1.6, c.capital.z));
     }
@@ -1001,7 +993,7 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
       probe.updateMatrixWorld();
       return corners.every((c) => {
         ndc.copy(c).project(probe);
-        return ndc.z < 1 && Math.abs(ndc.x) <= 0.97 && ndc.y >= -0.9 && ndc.y <= topLimit;
+        return ndc.z < 1 && Math.abs(ndc.x) <= 0.94 && ndc.y >= -0.9 && ndc.y <= topLimit;
       });
     };
     let lo = 8;
@@ -1011,10 +1003,10 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
       if (fits(mid)) hi = mid;
       else lo = mid;
     }
-    refs.controls.maxDistance = Math.max(refs.controls.maxDistance, hi * 1.3);
+    refs.controls.maxDistance = hi * 1.08;
     refs.camTargetGoal = target;
     refs.camPosGoal = target.clone().addScaledVector(dir, hi);
-  }, [selectedPlanet, layout, canRender3d, effectiveQuality, isMobile, stationMode, mapPack, analysisId, codeLayout]);
+  }, [selectedPlanet, layout, canRender3d, effectiveQuality, isMobile, stationMode, mapPack, analysisId, codeLayout, stageSize.w, stageSize.h]);
 
   if (isLoading) {
     return <div className="flex h-full items-center justify-center bg-[#06080e] text-[#7f8799]">세계지도를 펼치는 중…</div>;

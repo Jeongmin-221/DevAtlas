@@ -458,17 +458,20 @@ export function mapAspectBucket(width: number, height: number): number {
 /** 기본 지도 가로:세로 (넓은 화면) — 실제로는 화면 비율에 맞춰 받는다 */
 const DEFAULT_MAP_ASPECT = 1.75;
 /** 지도 사각형 안에서 땅이 차지하는 비율 (나머지는 해협 · 바다) */
-const LAND_FRACTION = 0.6;
-/** 다른 대륙과 띄우는 최소 해협 폭 (칸) — 1이면 사이에 바다 1칸 */
-const STRAIT = 2;
+const LAND_FRACTION = 0.48;
+/** 서로 다른 대륙 사이에 비워 둘 칸 수 */
+const STRAIT = 4;
 /** 본부 섬 주변 비워 둘 반경 (칸) */
-const HQ_CLEAR = 5;
+const HQ_CLEAR = 7;
 
 const hexDist = (aq: number, ar: number, bq: number, br: number) => {
   const dq = aq - bq;
   const dr = ar - br;
   return (Math.abs(dq) + Math.abs(dr) + Math.abs(dq + dr)) / 2;
 };
+
+const STRAIT_OFFSETS = Array.from({ length: STRAIT * 2 + 1 }, (_, i) => i - STRAIT)
+  .flatMap((dq, _, values) => values.filter((dr) => hexDist(dq, dr, 0, 0) <= STRAIT).map((dr) => [dq, dr] as const));
 
 /**
  * 전체 지도 배치: 화면 비율의 사각형 바다 위에 모든 대륙을 동시에 키워 꽉 채운다.
@@ -500,8 +503,8 @@ export function buildWorldMapLayout(planets: SolarPlanetRenderModel[], screenAsp
   const totalLand = targets.reduce((s, n) => s + n, 0) + hqCells.length;
   const cellArea = SQRT3_2; // 육각 한 칸 넓이 (가로 1 × 행 간격 0.866)
   const area = (totalLand / LAND_FRACTION) * cellArea;
-  const halfW = Math.max(8, Math.sqrt(area * MAP_ASPECT) / 2);
-  const halfH = Math.max(5, halfW / MAP_ASPECT);
+  let halfW = Math.max(8, Math.sqrt(area * MAP_ASPECT) / 2);
+  let halfH = Math.max(5, halfW / MAP_ASPECT);
   const inRect = (q: number, r: number, pad = 0) => {
     const w = hexToWorld(q, r);
     return Math.abs(w.x) <= halfW - pad && Math.abs(w.z) <= halfH - pad;
@@ -552,22 +555,32 @@ export function buildWorldMapLayout(planets: SolarPlanetRenderModel[], screenAsp
     const o = owner.get(key(q, r));
     if (o !== undefined) return true;
     // 다른 대륙과 해협 유지
-    for (let dq = -STRAIT; dq <= STRAIT; dq += 1) {
-      for (let dr = -STRAIT; dr <= STRAIT; dr += 1) {
-        if (Math.abs(dq + dr) > STRAIT) continue;
-        const n = owner.get(key(q + dq, r + dr));
-        if (n !== undefined && n !== self) return true;
-      }
+    for (const [dq, dr] of STRAIT_OFFSETS) {
+      const n = owner.get(key(q + dq, r + dr));
+      if (n !== undefined && n !== self) return true;
     }
     return false;
   };
   const stretch = ranked.map(() => ({ angle: layoutRand() * Math.PI, k: 0.15 + layoutRand() * 0.45 }));
   seeds.forEach((s, i) => {
-    // 씨앗 자리가 막혔으면 가까운 빈칸으로
+    // 검색 과정에서도 해협 폭을 지킨다. 자리가 모자라면 지도 가장자리를 넓힌다.
     let c = s;
-    for (let ring = 0; ring < 12 && blocked(c.q, c.r, i); ring += 1) {
-      const a = layoutRand() * Math.PI * 2;
-      c = worldToHex(hexToWorld(s.q, s.r).x + Math.cos(a) * ring, hexToWorld(s.q, s.r).z + Math.sin(a) * ring);
+    if (blocked(c.q, c.r, i)) {
+      let found: { q: number; r: number } | undefined;
+      for (let ring = 1; !found; ring += 1) {
+        if (ring > halfW + halfH) {
+          halfW += STRAIT + 1;
+          halfH += STRAIT + 1;
+        }
+        for (let q = -ring; q <= ring && !found; q += 1) {
+          for (let r = -ring; r <= ring; r += 1) {
+            if (hexDist(q, r, 0, 0) !== ring || blocked(s.q + q, s.r + r, i)) continue;
+            found = { q: s.q + q, r: s.r + r };
+            break;
+          }
+        }
+      }
+      c = found;
     }
     seeds[i] = c;
     owner.set(key(c.q, c.r), i);
@@ -594,10 +607,14 @@ export function buildWorldMapLayout(planets: SolarPlanetRenderModel[], screenAsp
     const st = stretch[pick]!;
     let best: { q: number; r: number } | null = null;
     let bestScore = Infinity;
+    const visited = new Set<string>();
     for (const c of cellsOf[pick]!) {
       for (const [dq, dr] of DIRS) {
         const q = c.q + dq;
         const r = c.r + dr;
+        const k = key(q, r);
+        if (visited.has(k)) continue;
+        visited.add(k);
         if (blocked(q, r, pick)) continue;
         const w = hexToWorld(q, r);
         const dx = w.x - seed.x;
