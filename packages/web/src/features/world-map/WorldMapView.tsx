@@ -135,12 +135,21 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
   const [stationLabels, setStationLabels] = useState<ProjectedStationLabel[]>([]);
   const [showFinder, setShowFinder] = useState(false);
   const [finderQuery, setFinderQuery] = useState('');
+  const [overviewRequest, setOverviewRequest] = useState(0);
+  const projectHoverTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [showHint, setShowHint] = useState(true);
   // 분석 모드: 대륙 하나에 시점을 고정하고 그 위에 코드베이스 도시를 세운다
   const [analysisId, setAnalysisId] = useState<string | null>(null);
   const [codePick, setCodePick] = useState<CodePick | null>(null);
   const [focusDistrict, setFocusDistrict] = useState<string | null>(null);
   const [districtLabels, setDistrictLabels] = useState<Array<{ key: string; name: string; color: string; x: number; y: number }>>([]);
+
+  useEffect(() => () => {
+    if (projectHoverTimer.current !== null) {
+      clearTimeout(projectHoverTimer.current);
+      projectHoverTimer.current = null;
+    }
+  }, [viewMode, isMobile, stationMode, analysisId]);
 
   useEffect(() => {
     function onEscape(event: KeyboardEvent) {
@@ -1006,7 +1015,7 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
     refs.controls.maxDistance = hi * 1.08;
     refs.camTargetGoal = target;
     refs.camPosGoal = target.clone().addScaledVector(dir, hi);
-  }, [selectedPlanet, layout, canRender3d, effectiveQuality, isMobile, stationMode, mapPack, analysisId, codeLayout, stageSize.w, stageSize.h]);
+  }, [selectedPlanet, layout, canRender3d, effectiveQuality, isMobile, stationMode, mapPack, analysisId, codeLayout, stageSize.w, stageSize.h, overviewRequest]);
 
   if (isLoading) {
     return <div className="flex h-full items-center justify-center bg-[#06080e] text-[#7f8799]">세계지도를 펼치는 중…</div>;
@@ -1047,20 +1056,40 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
   const stage = stageSize;
   const cardPos = selectedLabel
     ? {
-        left: Math.max(14, Math.min(stage.w - cardWidth - 14, selectedLabel.x + Math.max(90, stage.h * 0.23))),
+        left: Math.max(isMobile ? 14 : 248, Math.min(stage.w - cardWidth - 14, selectedLabel.x + Math.max(90, stage.h * 0.23))),
         top: Math.max(60, Math.min(stage.h - 330, selectedLabel.y - 40)),
       }
     : { left: Math.max(14, stage.w - cardWidth - 14), top: 70 };
 
   const clearSelection = () => {
+    queueProjectPreview(null);
     setSelectedPlanetId(null);
     setSelectedSatelliteId(null);
     setShowAddService(false);
+    setOverviewRequest((request) => request + 1);
   };
 
   const setHoveredFromUi = (projectId: string | null) => {
     const refs = sceneRefs.current;
     if (refs) refs.hoveredPlanetId = projectId;
+  };
+
+  const queueProjectPreview = (projectId: string | null) => {
+    if (projectHoverTimer.current !== null) {
+      clearTimeout(projectHoverTimer.current);
+      projectHoverTimer.current = null;
+    }
+    setHoveredFromUi(projectId);
+    if (isMobile || !projectId) return;
+    projectHoverTimer.current = setTimeout(() => {
+      projectHoverTimer.current = null;
+      const refs = sceneRefs.current;
+      const continent = refs?.map?.continents.find((item) => item.projectId === projectId);
+      if (!refs || !continent) return;
+      const orbitOffset = refs.camera.position.clone().sub(refs.controls.target);
+      refs.camTargetGoal = continent.center.clone();
+      refs.camPosGoal = continent.center.clone().add(orbitOffset);
+    }, 140);
   };
 
   /** 라벨 · 대륙 목록에서 선택: 이미 선택된 대륙을 다시 누르면 대륙 클릭과 같이 분석 시작 */
@@ -1079,6 +1108,64 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
   const finderRows = [...planets]
     .sort((a, b) => a.summary.project.name.localeCompare(b.summary.project.name))
     .filter((p) => !finderTerm || p.summary.project.name.toLowerCase().includes(finderTerm) || p.summary.project.slug.includes(finderTerm));
+
+  const projectFinder = (
+    <>
+      <div className="flex items-center gap-2 border-b border-[var(--line)] px-3 py-2">
+        <Search className="h-4 w-4 shrink-0 opacity-60" aria-hidden="true" />
+        <input
+          className="min-w-0 flex-1 border-0 bg-transparent text-[13px] text-[var(--fg)] outline-none"
+          placeholder={`프로젝트 ${planets.length}개 중 찾기`}
+          aria-label="대륙 이름 검색"
+          value={finderQuery}
+          onChange={(e) => setFinderQuery(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && finderRows[0]) {
+              queueProjectPreview(null);
+              selectPlanetFromUi(finderRows[0].summary.projectId);
+              if (isMobile) setShowFinder(false);
+            } else if (e.key === 'Escape' && (isMobile || finderQuery)) {
+              e.preventDefault();
+              setFinderQuery('');
+              if (isMobile) setShowFinder(false);
+            }
+          }}
+        />
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-1 py-1">
+        {finderRows.length === 0 && <p className="dim m-0 px-3 py-3 text-[13px]">일치하는 프로젝트가 없습니다.</p>}
+        {finderRows.map((p) => {
+          const id = p.summary.projectId;
+          const on = selectedPlanetId === id;
+          return (
+            <button
+              key={id}
+              type="button"
+              aria-current={on ? 'location' : undefined}
+              title={p.summary.project.name}
+              className={`ni ${on ? 'on' : ''}`}
+              style={{ height: isMobile ? 44 : 34, width: '100%', paddingInline: 9 }}
+              onPointerEnter={(event) => {
+                if (event.pointerType === 'mouse') queueProjectPreview(id);
+              }}
+              onPointerLeave={() => queueProjectPreview(null)}
+              onClick={() => {
+                queueProjectPreview(null);
+                setShowHint(false);
+                setSelectedPlanetId(id);
+                setSelectedSatelliteId(null);
+                setShowAddService(false);
+                if (isMobile) setShowFinder(false);
+              }}
+            >
+              <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: p.biome.land }} />
+              <span className="min-w-0 flex-1 truncate text-left text-[13px]">{p.summary.project.name}</span>
+            </button>
+          );
+        })}
+      </div>
+    </>
+  );
 
   const planetCardBody = selectedPlanet ? (
     <PlanetSummary
@@ -1263,6 +1350,15 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
         <>
           <div aria-hidden="true" className="pointer-events-none absolute inset-0" style={{ background: 'radial-gradient(ellipse at 50% 45%, #141d3a, #06080e 72%)' }} />
           <div ref={containerRef} className="absolute inset-0 touch-none" />
+          {!isMobile && !stationMode && !analysisId && (
+            <nav
+              aria-label="프로젝트 목록"
+              className="panel absolute left-3 top-[58px] z-30 flex w-56 flex-col overflow-hidden"
+              style={{ maxHeight: 'calc(100% - 115px)', boxShadow: 'var(--shadow)' }}
+            >
+              {projectFinder}
+            </nav>
+          )}
 
           {/* 행성 이름 라벨: 행성 아래 알약형, 겹침 제거, 클릭·호버로 바로 선택 (선택 시 나머지는 흐리게) */}
           <div className="pointer-events-none absolute inset-0 overflow-hidden">
@@ -1401,64 +1497,21 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
       {/* 우하단: 보기 옵션 · 전체 보기 */}
       {!(isMobile && selectedPlanet) && !stationMode && !analysisId && (
         <div className="absolute bottom-3.5 right-3.5 z-30 flex gap-1.5" style={{ marginBottom: 'env(safe-area-inset-bottom)' }}>
-          {showFinder && viewMode === '3d' && (
+          {isMobile && showFinder && viewMode === '3d' && (
             <div
               className="panel anim-card absolute bottom-12 right-0 flex flex-col overflow-hidden"
               style={{ boxShadow: 'var(--shadow)', width: isMobile ? 'min(320px, calc(100vw - 28px))' : 288, maxHeight: isMobile ? '56vh' : 'min(440px, calc(100vh - 140px))' }}
               role="dialog"
               aria-label="대륙 찾기"
             >
-              <div className="flex items-center gap-2 border-b border-[var(--line)] px-3 py-2">
-                <Search className="h-4 w-4 shrink-0 opacity-60" />
-                <input
-                  autoFocus={!isMobile}
-                  className="min-w-0 flex-1 border-0 bg-transparent text-[14px] text-[var(--fg)] outline-none"
-                  placeholder={`프로젝트 ${planets.length}개 중 찾기`}
-                  aria-label="대륙 이름 검색"
-                  value={finderQuery}
-                  onChange={(e) => setFinderQuery(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && finderRows[0]) {
-                      selectPlanetFromUi(finderRows[0].summary.projectId);
-                      setShowFinder(false);
-                    } else if (e.key === 'Escape') setShowFinder(false);
-                  }}
-                />
-              </div>
-              <div className="min-h-0 flex-1 overflow-y-auto py-1">
-                {finderRows.length === 0 && <p className="dim m-0 px-3 py-3 text-[13px]">일치하는 프로젝트가 없습니다.</p>}
-                {finderRows.map((p) => {
-                  const on = selectedPlanetId === p.summary.projectId;
-                  return (
-                    <button
-                      key={p.summary.projectId}
-                      type="button"
-                      className={`ni ${on ? 'on' : ''}`}
-                      style={{ height: isMobile ? 44 : 34, width: '100%', paddingInline: 12 }}
-                      onMouseEnter={() => setHoveredFromUi(p.summary.projectId)}
-                      onMouseLeave={() => setHoveredFromUi(null)}
-                      onClick={() => {
-                        setSelectedPlanetId(p.summary.projectId);
-                        setSelectedSatelliteId(null);
-                        setShowAddService(false);
-                        setHoveredFromUi(null);
-                        if (isMobile) setShowFinder(false);
-                      }}
-                    >
-                      <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: p.biome.land, boxShadow: `0 0 6px ${p.biome.atmosphere}` }} />
-                      <span className="min-w-0 flex-1 truncate text-left text-[13.5px]">{p.summary.project.name}</span>
-                      <span className="dim text-[12px] tabular-nums">{p.summary.fileCount > 0 ? `파일 ${p.summary.fileCount}` : '분석 전'}</span>
-                    </button>
-                  );
-                })}
-              </div>
+              {projectFinder}
             </div>
           )}
-          {viewMode === '3d' && (
+          {isMobile && viewMode === '3d' && (
             <button
               type="button"
-              className={`btn ${isMobile ? 'ic' : ''}`}
-              style={isMobile ? { width: 44, height: 44 } : { height: 34, paddingInline: 12, fontSize: 13 }}
+              className="btn ic"
+              style={{ width: 44, height: 44 }}
               aria-label="대륙 찾기"
               aria-expanded={showFinder}
               title="대륙 찾기"
@@ -1468,11 +1521,6 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
               }}
             >
               <Search className="h-4 w-4" strokeWidth={1.7} />
-              {!isMobile && (
-                <>
-                  대륙 찾기 <span className="dim tabular-nums">{planets.length}</span>
-                </>
-              )}
             </button>
           )}
           {showViewOptions && (
