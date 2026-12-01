@@ -17,12 +17,13 @@ export type DocSheetState =
 interface KnowledgeDocSheetProps {
   state: DocSheetState;
   projects: ProjectMeta[];
+  fixedProject?: boolean;
   onClose: () => void;
   onCreated: (item: KnowledgeItem) => void;
 }
 
 /** 도서관 지식 문서 시트 — 읽기 좋은 문서 모드. Code World · 중앙정부 위키로 연결된다. */
-export const KnowledgeDocSheet: React.FC<KnowledgeDocSheetProps> = ({ state, projects, onClose, onCreated }) => {
+export const KnowledgeDocSheet: React.FC<KnowledgeDocSheetProps> = ({ state, projects, fixedProject = false, onClose, onCreated }) => {
   const queryClient = useQueryClient();
   const mobile = useIsMobile();
   const jumpToProjectCodeNode = useWorkspaceStore((s) => s.jumpToProjectCodeNode);
@@ -49,7 +50,7 @@ export const KnowledgeDocSheet: React.FC<KnowledgeDocSheetProps> = ({ state, pro
     if (state.mode === 'create') {
       setEditing(true);
       setTitle('');
-      setType('decision');
+      setType(state.project?.isPersonal ? 'note' : 'decision');
       setDocCategory(null);
       setSummary('');
       setTagsInput('');
@@ -73,7 +74,7 @@ export const KnowledgeDocSheet: React.FC<KnowledgeDocSheetProps> = ({ state, pro
   const { data: graphData } = useQuery({
     queryKey: ['graph', projectSlug],
     queryFn: () => api.analysis.getGraph(projectSlug),
-    enabled: Boolean(projectSlug),
+    enabled: Boolean(projectSlug) && !projects.find((p) => p.slug === projectSlug)?.isPersonal,
   });
   const categoryLookup = useMemo(() => {
     const map = new Map<string, string>();
@@ -221,8 +222,8 @@ export const KnowledgeDocSheet: React.FC<KnowledgeDocSheetProps> = ({ state, pro
         </label>
         {state.mode === 'create' && (
           <label className="flex flex-col gap-1.5">
-            <span className="dim text-xs">프로젝트</span>
-            <select className="field" value={projectSlug} onChange={(e) => setProjectSlug(e.target.value)} required>
+            <span className="dim text-xs">저장 위치</span>
+            <select className="field" value={projectSlug} onChange={(e) => { setProjectSlug(e.target.value); setLinkedCodeKey(''); }} disabled={fixedProject} required>
               {projects.map((p) => (
                 <option key={p.slug} value={p.slug}>
                   {p.name}
@@ -239,7 +240,7 @@ export const KnowledgeDocSheet: React.FC<KnowledgeDocSheetProps> = ({ state, pro
           <span className="dim text-xs">태그 (쉼표 구분)</span>
           <input className="field" value={tagsInput} onChange={(e) => setTagsInput(e.target.value)} placeholder="architecture, sqlite" />
         </label>
-        {state.mode === 'create' && (
+        {state.mode === 'create' && !project?.isPersonal && (
           <label className="flex flex-col gap-1.5">
             <span className="dim text-xs">연결 코드 키 (선택)</span>
             <input className="field mono" value={linkedCodeKey} onChange={(e) => setLinkedCodeKey(e.target.value)} placeholder="file:src/…" />

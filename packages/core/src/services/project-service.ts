@@ -3,6 +3,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import {
   normalizePosixPath,
+  PERSONAL_LIBRARY_PROJECT_ID,
   isSensitiveFile,
   slugify,
   type CreateProjectInput,
@@ -87,6 +88,29 @@ export class ProjectService {
     return this.getById(id)!;
   }
 
+  public getPersonalLibrary(): Project | null {
+    return this.getById(PERSONAL_LIBRARY_PROJECT_ID);
+  }
+
+  public ensurePersonalLibrary(): Project {
+    return this.database.transaction(() => {
+      const existing = this.getPersonalLibrary();
+      if (existing) return existing;
+
+      const now = nowIso();
+      const slug = this.ensureUniqueSlug('personal-library');
+      this.database.db.prepare(
+        `INSERT INTO projects (id, slug, name, root_path, source_type, config_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, 'local', ?, ?, ?)`,
+      ).run(
+        PERSONAL_LIBRARY_PROJECT_ID, slug, '개인 지식',
+        path.join(this.config.dataDir, 'personal-library'),
+        JSON.stringify({ hideFromSolarSystem: true }), now, now,
+      );
+      return this.getPersonalLibrary()!;
+    });
+  }
+
   public list(): Project[] {
     const rows = this.database.db
       .prepare('SELECT * FROM projects ORDER BY updated_at DESC, name ASC')
@@ -113,6 +137,7 @@ export class ProjectService {
   }
 
   public update(id: string, input: UpdateProjectInput): Project | null {
+    if (id === PERSONAL_LIBRARY_PROJECT_ID) throw new Error('Personal library settings are managed by DevAtlas');
     const existing = this.getById(id);
     if (!existing) return null;
 
@@ -149,6 +174,7 @@ export class ProjectService {
   }
 
   public delete(id: string): boolean {
+    if (id === PERSONAL_LIBRARY_PROJECT_ID) throw new Error('Personal library cannot be deleted as a project');
     const res = this.database.db.prepare('DELETE FROM projects WHERE id = ?').run(id);
     this.database.db.prepare('DELETE FROM fts_search WHERE project_id = ?').run(id);
     return Number(res.changes ?? 0) > 0;
@@ -158,6 +184,7 @@ export class ProjectService {
    * 프로젝트 루트 내부의 파일만 안전하게 읽어 소스 코드 미리보기를 반환한다.
    */
   public readProjectFile(project: Project, relativePath: string): ProjectFilePreview {
+    if (project.id === PERSONAL_LIBRARY_PROJECT_ID) throw new Error('Personal library has no source files');
     const posixPath = normalizePosixPath(relativePath);
     if (!posixPath || posixPath.split('/').includes('..')) {
       throw new Error('Invalid file path');

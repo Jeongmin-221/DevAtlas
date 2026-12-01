@@ -1,7 +1,10 @@
+import { PERSONAL_LIBRARY_PROJECT_ID, type Project } from '@devatlas/shared';
 import { useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../../api/client';
 import { PLANET_BIOMES, type PlanetBiomePalette } from '../../features/solar-system/solar-model';
+
+export const PERSONAL_LIBRARY_QUERY = ['personal-library'] as const;
 
 export interface ProjectMeta {
   id: string;
@@ -14,6 +17,19 @@ export interface ProjectMeta {
   countryCount: number;
   cityCount: number;
   hasWorld: boolean;
+  isPersonal: boolean;
+}
+
+export function toProjectMeta(
+  project: Pick<Project, 'id' | 'slug' | 'name'>,
+  counts: { fileCount: number; countryCount: number; cityCount: number } = { fileCount: 0, countryCount: 0, cityCount: 0 },
+  biomeIndex = 0,
+): ProjectMeta {
+  const biome = PLANET_BIOMES[biomeIndex % PLANET_BIOMES.length]!;
+  return {
+    id: project.id, slug: project.slug, name: project.name, color: biome.land, biome,
+    ...counts, hasWorld: counts.fileCount > 0, isPersonal: project.id === PERSONAL_LIBRARY_PROJECT_ID,
+  };
 }
 
 /**
@@ -31,26 +47,22 @@ export function useProjectMetas(enabled = true): {
     queryFn: () => api.solarSystem.get(),
     enabled,
   });
+  const { data: personal, isLoading: personalLoading } = useQuery({
+    queryKey: PERSONAL_LIBRARY_QUERY,
+    queryFn: api.library.getPersonal,
+    enabled,
+    staleTime: 60_000,
+  });
   return useMemo(() => {
-    const list: ProjectMeta[] = (data?.planets ?? []).map((p) => {
-      const biome = PLANET_BIOMES[p.biomeIndex % PLANET_BIOMES.length]!;
-      return {
-        id: p.project.id,
-        slug: p.project.slug,
-        name: p.project.name,
-        color: biome.land,
-        biome,
-        fileCount: p.fileCount,
-        countryCount: p.countryCount,
-        cityCount: p.cityCount,
-        hasWorld: p.fileCount > 0,
-      };
-    });
+    const list = (data?.planets ?? []).map(({ project, biomeIndex, fileCount, countryCount, cityCount }) =>
+      toProjectMeta(project, { fileCount, countryCount, cityCount }, biomeIndex),
+    );
+    if (personal?.project) list.push(toProjectMeta(personal.project));
     return {
       list,
       bySlug: new Map(list.map((m) => [m.slug, m])),
       byId: new Map(list.map((m) => [m.id, m])),
-      isLoading,
+      isLoading: isLoading || personalLoading,
     };
-  }, [data, isLoading]);
+  }, [data, isLoading, personal, personalLoading]);
 }

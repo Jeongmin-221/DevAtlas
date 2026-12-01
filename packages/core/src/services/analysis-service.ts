@@ -1,6 +1,6 @@
 import type { DevAtlasDatabase } from '../storage/db.js';
 import { analyzeCodebase } from '@devatlas/analyzer';
-import type { AnalysisSnapshot, Job, WorldGrowthEvent } from '@devatlas/shared';
+import { PERSONAL_LIBRARY_PROJECT_ID, type AnalysisSnapshot, type Job, type WorldGrowthEvent } from '@devatlas/shared';
 import type { CodeGraphService } from './code-graph-service.js';
 import type { CodeWorldService } from './code-world-service.js';
 import type { JobRunner } from './job-runner.js';
@@ -48,6 +48,7 @@ export class AnalysisService {
     if (!project) {
       throw new Error(`Project not found: ${projectId}`);
     }
+    if (project.id === PERSONAL_LIBRARY_PROJECT_ID) throw new Error('Personal library has no source files to analyze');
     return this.jobs.enqueue({
       projectId: project.id,
       type: AnalysisService.JOB_TYPE,
@@ -62,6 +63,7 @@ export class AnalysisService {
     if (!project) {
       throw new Error(`Project not found: ${projectId}`);
     }
+    if (project.id === PERSONAL_LIBRARY_PROJECT_ID) throw new Error('Personal library has no source files to analyze');
     const job = await this.jobs.executeNow({
       projectId: project.id,
       type: AnalysisService.JOB_TYPE,

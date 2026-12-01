@@ -1806,16 +1806,21 @@ const PlanetSummary: React.FC<PlanetSummaryProps> = ({
               <Code2 className="h-4 w-4" /> 분석 시작
             </button>
             <button type="button" className={`btn ${large ? 'tl' : ''}`} onClick={onLibrary} title="도서관에서 이 프로젝트 지식 보기">
-              <LibraryIcon size={15} /> 지식
+              <LibraryIcon size={15} /> 도서관
             </button>
           </div>
           {!large && <div className="dim text-[11px]">대륙을 한 번 더 클릭해도 분석을 시작합니다</div>}
         </>
       ) : (
-        <button type="button" className={`btn pri justify-center ${large ? 'tl' : ''}`} onClick={onAnalyze} disabled={analyzing}>
-          <RefreshCw className={`h-3.5 w-3.5 ${analyzing ? 'animate-spin' : ''}`} />
-          {analyzing ? '정적 코드 분석 중…' : '정적 코드 분석 시작'}
-        </button>
+        <div className="flex gap-1.5">
+          <button type="button" className={`btn pri flex-1 justify-center ${large ? 'tl' : ''}`} onClick={onAnalyze} disabled={analyzing}>
+            <RefreshCw className={`h-3.5 w-3.5 ${analyzing ? 'animate-spin' : ''}`} />
+            {analyzing ? '정적 코드 분석 중…' : '정적 코드 분석 시작'}
+          </button>
+          <button type="button" className={`btn ${large ? 'tl' : ''}`} onClick={onLibrary} title="도서관에서 이 프로젝트 지식 보기">
+            <LibraryIcon size={15} /> 도서관
+          </button>
+        </div>
       )}
       {addServiceForm}
     </div>
@@ -1949,7 +1954,7 @@ const AnalysisPanel: React.FC<{
               )}
             </div>
           ) : (
-            <p className="dim m-0 text-[12px]">건물을 누르면 그 파일을 볼 수 있어요. 오피스 타워는 큰 파일, 상가는 중간, 주택은 작은 파일, 공장은 보조 파일(테스트 · 설정)이에요. 구역마다 가운데 큰 건물이 도서관이에요.</p>
+            <p className="dim m-0 text-[12px]">건물을 누르면 그 파일을 볼 수 있어요. 오피스 타워는 큰 파일, 상가는 중간, 주택은 작은 파일, 작업동은 보조 파일(테스트 · 설정)이에요. 구역마다 도서관이 있어요.</p>
           )}
 
           <div className="flex flex-col gap-1">

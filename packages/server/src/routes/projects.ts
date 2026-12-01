@@ -1,15 +1,23 @@
 import { WORKSPACE_JOB_TYPE } from '../workspace-runner.js';
 import type { FastifyInstance } from 'fastify';
-import { CreateProjectInputSchema, UpdateProjectInputSchema } from '@devatlas/shared';
+import { CreateProjectInputSchema, UpdateProjectInputSchema, PERSONAL_LIBRARY_PROJECT_ID } from '@devatlas/shared';
 import type { CoreContext } from '@devatlas/core';
 import { requireScope } from '../auth-middleware.js';
 
 export function registerProjectRoutes(app: FastifyInstance, core: CoreContext): void {
+  app.get('/api/v1/library/personal', { preHandler: requireScope(core, 'read') }, async () => ({
+    project: core.projects.getPersonalLibrary(),
+  }));
+
+  app.put('/api/v1/library/personal', { preHandler: requireScope(core, 'write') }, async () => ({
+    project: core.projects.ensurePersonalLibrary(),
+  }));
+
   app.get(
     '/api/v1/projects',
     { preHandler: requireScope(core, 'read') },
     async () => {
-      const projects = core.projects.list().map((p) => ({
+      const projects = core.projects.list().filter((p) => p.id !== PERSONAL_LIBRARY_PROJECT_ID).map((p) => ({
         ...p,
         latestSnapshot: core.codeGraph.getLatestCompletedSnapshot(p.id),
       }));
@@ -73,6 +81,7 @@ export function registerProjectRoutes(app: FastifyInstance, core: CoreContext): 
     async (req, reply) => {
       const project = core.projects.resolveProject(req.params.projectId);
       if (!project) return reply.code(404).send({ error: 'Project not found' });
+      if (project.id === PERSONAL_LIBRARY_PROJECT_ID) return reply.code(409).send({ error: 'Personal library cannot be deleted as a project' });
       core.projects.delete(project.id);
       return { deleted: true, id: project.id };
     },

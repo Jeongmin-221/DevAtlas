@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 // --- Project ---
+export const PERSONAL_LIBRARY_PROJECT_ID = 'prj_personal_library';
 export const ProjectSourceTypeSchema = z.enum(['local', 'github']);
 export type ProjectSourceType = z.infer<typeof ProjectSourceTypeSchema>;
 

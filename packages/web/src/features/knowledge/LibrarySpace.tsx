@@ -1,27 +1,26 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { useQueries } from '@tanstack/react-query';
+import { useMutation, useQueries, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, Box, ChevronDown, Layers, List, Plus, Search } from 'lucide-react';
-import type { KnowledgeItem, KnowledgeType } from '@devatlas/shared';
+import { PERSONAL_LIBRARY_PROJECT_ID, type KnowledgeItem, type KnowledgeType } from '@devatlas/shared';
 import { api } from '../../api/client';
 import { relativeTime, useIsMobile } from '../../components/space/primitives';
 import { isEditableEventTarget, isPlainEscapeEvent } from '../../components/space/escape-navigation';
-import { useProjectMetas, type ProjectMeta } from '../../components/space/project-meta';
+import { PERSONAL_LIBRARY_QUERY, toProjectMeta, useProjectMetas, type ProjectMeta } from '../../components/space/project-meta';
 import { useWorkspaceStore } from '../../stores/workspace';
 import { KnowledgeDocSheet, type DocSheetState } from './KnowledgeDocSheet';
 import { KnowledgeLibrary3D } from './KnowledgeLibrary3D';
 import { LIBRARY_FLOOR_CONFIG, populateKnowledgeLibrary } from './knowledge-library-model';
 import { KNOWLEDGE_STATUSES, KNOWLEDGE_TYPES, locateInLibrary, typeMeta } from './knowledge-meta';
 
-/**
- * 도서관 공간 (전역) — 모든 프로젝트의 지식.
- * 지식 API는 프로젝트 범위이므로 프로젝트별 요청을 클라이언트에서 합친다(서버 변경 없음).
- * 3D 단면 5층 도서관이 기본 보기, 목록 보기는 토글.
- */
+const DEVELOPMENT_FILTER = '_development';
+
 export const LibrarySpace: React.FC = () => {
   const metas = useProjectMetas();
+  const queryClient = useQueryClient();
   const mobile = useIsMobile();
-  const projectFilter = useWorkspaceStore((s) => s.libraryProjectSlug);
-  const setProjectFilter = useWorkspaceStore((s) => s.setLibraryProject);
+  const librarySlug = useWorkspaceStore((s) => s.libraryProjectSlug);
+  const libraryProject = librarySlug ? metas.bySlug.get(librarySlug) : null;
+  const [projectFilter, setProjectFilter] = useState<string | null>(null);
   const selectedKnowledgeId = useWorkspaceStore((s) => s.selectedKnowledgeId);
   const selectKnowledge = useWorkspaceStore((s) => s.selectKnowledge);
   const pendingNewKnowledgeRef = useWorkspaceStore((s) => s.pendingNewKnowledgeRef);
@@ -39,10 +38,19 @@ export const LibrarySpace: React.FC = () => {
   const [projectMenuOpen, setProjectMenuOpen] = useState(false);
   const [projectQuery, setProjectQuery] = useState('');
 
+  const scopedProjects = librarySlug ? (libraryProject ? [libraryProject] : []) : metas.list;
   const results = useQueries({
-    queries: metas.list.map((m) => ({
+    queries: scopedProjects.map((m) => ({
       queryKey: ['knowledge', m.slug, 'all'],
-      queryFn: () => api.knowledge.list(m.slug, { limit: 500 }),
+      queryFn: async () => {
+        const items: KnowledgeItem[] = [];
+        const limit = 500;
+        for (;;) {
+          const page = await api.knowledge.list(m.slug, { limit, offset: items.length });
+          items.push(...page.items);
+          if (page.items.length < limit) return { items };
+        }
+      },
     })),
   });
   const loading = metas.isLoading || results.some((r) => r.isLoading);
@@ -50,12 +58,12 @@ export const LibrarySpace: React.FC = () => {
   const all = useMemo(() => {
     const out: Array<{ item: KnowledgeItem; project: ProjectMeta }> = [];
     results.forEach((r, i) => {
-      const m = metas.list[i];
+      const m = scopedProjects[i];
       if (!m || !r.data) return;
       for (const item of r.data.items) out.push({ item, project: m });
     });
     return out.sort((a, b) => b.item.updatedAt.localeCompare(a.item.updatedAt));
-  }, [results, metas.list]);
+  }, [results, scopedProjects]);
 
   const projectById = useMemo(() => new Map(all.map((x) => [x.item.id, x.project])), [all]);
   const counts = useMemo(() => {
@@ -68,7 +76,9 @@ export const LibrarySpace: React.FC = () => {
   const filtered = useMemo(
     () =>
       all.filter(({ item, project }) => {
-        if (projectFilter && project.slug !== projectFilter) return false;
+        if (projectFilter === PERSONAL_LIBRARY_PROJECT_ID && !project.isPersonal) return false;
+        if (projectFilter === DEVELOPMENT_FILTER && project.isPersonal) return false;
+        if (projectFilter && projectFilter !== PERSONAL_LIBRARY_PROJECT_ID && projectFilter !== DEVELOPMENT_FILTER && project.slug !== projectFilter) return false;
         if (!q) return true;
         return (
           item.title.toLowerCase().includes(q) ||
@@ -104,10 +114,10 @@ export const LibrarySpace: React.FC = () => {
   // 코드 건물의 "+ 지식 기록" → 노드 참조를 채운 새 지식
   useEffect(() => {
     if (!pendingNewKnowledgeRef) return;
-    const proj = metas.bySlug.get(projectFilter ?? selectedProjectSlug ?? '') ?? null;
+    const proj = metas.bySlug.get(librarySlug ?? selectedProjectSlug ?? '') ?? null;
     setCreating({ project: proj, linkedCodeKey: pendingNewKnowledgeRef });
     clearPendingRefs();
-  }, [pendingNewKnowledgeRef, clearPendingRefs, metas.bySlug, projectFilter, selectedProjectSlug]);
+  }, [pendingNewKnowledgeRef, clearPendingRefs, metas.bySlug, librarySlug, selectedProjectSlug]);
 
   const openEntry = selectedKnowledgeId ? all.find((x) => x.item.id === selectedKnowledgeId) ?? null : null;
   const sheet: DocSheetState | null = creating
@@ -116,7 +126,34 @@ export const LibrarySpace: React.FC = () => {
       ? { mode: 'view', item: openEntry.item, project: openEntry.project }
       : null;
 
-  const startNew = () => setCreating({ project: metas.bySlug.get(projectFilter ?? '') ?? null });
+  const ensurePersonal = useMutation({
+    mutationFn: api.library.ensurePersonal,
+    onSuccess: (result) => {
+      queryClient.setQueryData(PERSONAL_LIBRARY_QUERY, result);
+      setCreating({ project: toProjectMeta(result.project) });
+    },
+  });
+  const personalProject = metas.byId.get(PERSONAL_LIBRARY_PROJECT_ID);
+  const developmentProjects = metas.list.filter((project) => !project.isPersonal);
+  const fixedStorage = Boolean(librarySlug || (projectFilter && projectFilter !== DEVELOPMENT_FILTER));
+  const editableProjects = !creating ? scopedProjects
+    : fixedStorage && creating.project ? [creating.project]
+      : projectFilter === DEVELOPMENT_FILTER ? developmentProjects : metas.list;
+  const startNew = () => {
+    if (librarySlug) {
+      if (libraryProject) setCreating({ project: libraryProject });
+      return;
+    }
+    if (!projectFilter || projectFilter === PERSONAL_LIBRARY_PROJECT_ID) {
+      if (personalProject) setCreating({ project: personalProject });
+      else ensurePersonal.mutate();
+      return;
+    }
+    const target = projectFilter === DEVELOPMENT_FILTER ? developmentProjects[0] : metas.bySlug.get(projectFilter);
+    if (target) setCreating({ project: target });
+  };
+  const createDisabled = ensurePersonal.isPending || Boolean(librarySlug && !libraryProject)
+    || (projectFilter === DEVELOPMENT_FILTER && developmentProjects.length === 0);
 
   // Esc = 프로젝트 드롭다운 닫기 → (목록 모드: 이전 공간으로 복귀; 3D 모드는 KnowledgeLibrary3D에서 층 닫기 → 이전 공간)
   useEffect(() => {
@@ -139,8 +176,10 @@ export const LibrarySpace: React.FC = () => {
   }, [mode, projectMenuOpen, returnFromLibrary, sheet]);
 
   const projectRows = [
-    { slug: null as string | null, name: '모든 프로젝트', color: 'transparent', n: all.length },
-    ...metas.list
+    { slug: null as string | null, name: '전체 자료', color: 'transparent', n: all.length },
+    { slug: DEVELOPMENT_FILTER, name: '개발 자료', color: '#7caabc', n: all.filter(({ project }) => !project.isPersonal).length },
+    { slug: PERSONAL_LIBRARY_PROJECT_ID, name: '개인 지식', color: personalProject?.color ?? '#b58cd1', n: counts.get(personalProject?.slug ?? '') ?? 0 },
+    ...developmentProjects
       .map((m) => ({ slug: m.slug as string | null, name: m.name, color: m.color, n: counts.get(m.slug) ?? 0 }))
       .sort((a, b) => b.n - a.n || a.name.localeCompare(b.name)),
   ];
@@ -149,7 +188,7 @@ export const LibrarySpace: React.FC = () => {
   const visibleProjectRows = projectRows.filter((r) => !pq || r.slug === null || r.name.toLowerCase().includes(pq));
 
   // 프로젝트 필터: 프로젝트가 많아도 한 줄을 넘지 않는 드롭다운 + 검색
-  const chips = (
+  const chips = !librarySlug && (
     <div
       className="absolute z-30"
       style={mobile ? { left: 12, top: 'calc(62px + env(safe-area-inset-top))' } : { left: 14, top: 56 }}
@@ -182,7 +221,7 @@ export const LibrarySpace: React.FC = () => {
               />
             </label>
           )}
-          <div role="listbox" aria-label="프로젝트 필터" className="min-h-0 flex-1 overflow-y-auto pb-1">
+          <div role="listbox" aria-label="자료 범위" className="min-h-0 flex-1 overflow-y-auto pb-1">
             {visibleProjectRows.map((c) => (
               <button
                 key={c.slug ?? 'all'}
@@ -250,7 +289,7 @@ export const LibrarySpace: React.FC = () => {
   );
 
   const listView = (
-    <div className="absolute inset-0 overflow-hidden bg-[var(--bg)]" style={{ paddingTop: mobile ? 104 : 92, paddingBottom: mobile ? 90 : 70 }}>
+    <div className="absolute inset-0 overflow-hidden bg-[var(--bg)]" style={{ paddingTop: librarySlug ? 65 : mobile ? 112 : 96, paddingBottom: mobile ? 90 : 70 }}>
       <div className="mx-auto flex h-full max-w-[1180px] gap-4 px-3.5">
         {!mobile && (
           <aside className="w-[230px] shrink-0 overflow-y-auto" aria-label="필터">
@@ -314,7 +353,7 @@ export const LibrarySpace: React.FC = () => {
               </select>
             )}
             <div className="flex-1" />
-            <button type="button" className="btn pri" onClick={startNew} disabled={metas.list.length === 0}>
+            <button type="button" className="btn pri" onClick={startNew} disabled={createDisabled}>
               <Plus className="h-3.5 w-3.5" /> 새 지식
             </button>
           </div>
@@ -377,37 +416,49 @@ export const LibrarySpace: React.FC = () => {
               <button type="button" className={`btn flex-1 justify-center ${mobile ? 'tl' : ''}`} onClick={() => setMode('list')}>
                 <List className="h-3.5 w-3.5" /> 목록으로 보기
               </button>
-              <button type="button" className={`btn pri flex-1 justify-center ${mobile ? 'tl' : ''}`} onClick={startNew} disabled={metas.list.length === 0}>
+              <button type="button" className={`btn pri flex-1 justify-center ${mobile ? 'tl' : ''}`} onClick={startNew} disabled={createDisabled}>
                 <Plus className="h-3.5 w-3.5" /> 새 지식
               </button>
             </>
           }
         />
       ) : (
-        <>
-          {listView}
-          <button type="button" className="btn absolute left-3 top-[max(0.75rem,env(safe-area-inset-top))] z-30" onClick={returnFromLibrary}>
-            <ArrowLeft size={16} /> 도서관 나가기
-          </button>
-        </>
+        listView
       )}
 
+      <div className="absolute left-3 top-[max(0.75rem,env(safe-area-inset-top))] z-30 flex max-w-[calc(100%-5rem)] items-center gap-2">
+        <button type="button" className="btn ic shrink-0" title="도서관 나가기" aria-label="도서관 나가기" onClick={returnFromLibrary}>
+          <ArrowLeft size={16} />
+        </button>
+        <h1 className="panel m-0 truncate px-2.5 py-1.5 text-[15px] font-semibold">
+          {libraryProject ? `${libraryProject.name} 도서관` : librarySlug ? '프로젝트 도서관' : '메인 도서관'}
+        </h1>
+        {mode === '3d' && (
+          <button type="button" className="btn pri ic shrink-0" aria-label="새 지식" title="새 지식" onClick={startNew} disabled={createDisabled}>
+            <Plus size={16} />
+          </button>
+        )}
+      </div>
+      {ensurePersonal.isError && (
+        <p role="alert" className="panel absolute right-3 top-3 z-30 m-0 max-w-56 p-2 text-sm text-[var(--err)]">개인 지식을 열 수 없습니다. 저장 권한과 서버 연결을 확인해 주세요.</p>
+      )}
       {chips}
       {searchDock}
 
-      {!loading && all.length === 0 && mode === '3d' && (
+      {!loading && filtered.length === 0 && mode === '3d' && (
         <div
           className="lib-empty-note absolute left-1/2 z-10 -translate-x-1/2"
           style={{ bottom: mobile ? 'calc(84px + env(safe-area-inset-bottom))' : 64 }}
         >
-          아직 꽂힌 지식이 없습니다 · 분석이 개발 문서를 자동 수집하거나 새 지식으로 기록할 수 있어요
+          {q ? '검색 결과가 없습니다.' : '이 범위에 저장된 자료가 없습니다.'}
         </div>
       )}
 
       {sheet && (
         <KnowledgeDocSheet
           state={sheet}
-          projects={metas.list}
+          projects={editableProjects}
+          fixedProject={fixedStorage || Boolean(creating?.linkedCodeKey)}
           onClose={() => {
             setCreating(null);
             selectKnowledge(null);

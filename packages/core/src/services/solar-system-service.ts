@@ -1,3 +1,4 @@
+import { PERSONAL_LIBRARY_PROJECT_ID } from '@devatlas/shared';
 import type {
   CreateExternalServiceInput,
   ExternalService,
@@ -113,7 +114,7 @@ export class SolarSystemService {
   }
 
   public getSolarSystem(): SolarSystemOverview {
-    const projects = this.projects.list();
+    const projects = this.projects.list().filter((p) => p.id !== PERSONAL_LIBRARY_PROJECT_ID);
     const planets: SolarPlanetSummary[] = projects.map((project) => {
       const placement = this.ensurePlanetPlacement(project.id);
       const latest = this.codeGraph.getLatestCompletedSnapshot(project.id);

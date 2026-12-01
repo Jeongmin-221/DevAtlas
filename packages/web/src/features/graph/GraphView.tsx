@@ -9,7 +9,7 @@ import {
   isPlainEscapeEvent,
   resolveGraphViewEscapeAction,
 } from '../../components/space/escape-navigation';
-import { RELATION_COLORS, useIsMobile } from '../../components/space/primitives';
+import { LibraryIcon, RELATION_COLORS, useIsMobile } from '../../components/space/primitives';
 import { useWorkspaceStore } from '../../stores/workspace';
 import { CodeWorldCanvas, setCardPosition, type GovernmentInfo } from '../code-world/CodeWorldCanvas';
 import { readStoredTimeOfDayMode, TIME_OF_DAY_STORAGE_KEY, type TimeOfDayMode } from '../code-world/world-environment';
@@ -49,6 +49,7 @@ export const GraphView: React.FC<GraphViewProps> = ({ projectSlug, groupAnchor }
   const setActiveView = useWorkspaceStore((s) => s.setActiveView);
   const setSearchOpen = useWorkspaceStore((s) => s.setSearchModalOpen);
   const activeView = useWorkspaceStore((s) => s.activeView);
+  const openProjectLibrary = useWorkspaceStore((s) => s.openProjectLibrary);
   const openProjectGroup = useWorkspaceStore((s) => s.openProjectGroup);
   const mobile = useIsMobile();
   const goBack = useCallback(
@@ -191,6 +192,9 @@ export const GraphView: React.FC<GraphViewProps> = ({ projectSlug, groupAnchor }
             <RefreshCw className={`h-4 w-4 ${analyzeMutation.isPending ? 'animate-spin' : ''}`} />
             {analyzeMutation.isPending ? '정적 코드 분석 중…' : '정적 코드 분석 시작'}
           </button>
+          <button type="button" className="btn" onClick={() => openProjectLibrary(projectSlug)}>
+            <LibraryIcon size={16} /> 프로젝트 도서관
+          </button>
           <button type="button" className="btn ghost" onClick={goBack}>
             {groupAnchor ? '통합 대륙으로 돌아가기' : '세계지도로 돌아가기'}
           </button>
@@ -218,6 +222,9 @@ export const GraphView: React.FC<GraphViewProps> = ({ projectSlug, groupAnchor }
       aria-label="Code World 도구"
       onClick={(e) => e.stopPropagation()}
     >
+      <button type="button" className="btn ghost ic" aria-label="프로젝트 도서관" title="프로젝트 도서관" onClick={() => openProjectLibrary(projectSlug)}>
+        <LibraryIcon size={16} />
+      </button>
       <div className="seg" style={{ border: 0 }}>
         <button type="button" className={displayMode === 'world' ? 'on' : ''} onClick={() => setDisplayMode('world')}>
           <Box className="h-3.5 w-3.5" /> 3D

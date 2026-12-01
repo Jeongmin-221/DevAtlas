@@ -164,6 +164,11 @@ export const api = {
       ),
   },
 
+  library: {
+    getPersonal: () => request<{ project: Project | null }>('/api/v1/library/personal'),
+    ensurePersonal: () => request<{ project: Project }>('/api/v1/library/personal', { method: 'PUT' }),
+  },
+
   projects: {
     list: () => request<{ projects: ProjectWithSnapshot[] }>('/api/v1/projects'),
     create: (input: CreateProjectInput) =>

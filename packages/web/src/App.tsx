@@ -31,6 +31,8 @@ export const App: React.FC = () => {
   const enterProjectCodeWorld = useWorkspaceStore((s) => s.enterProjectCodeWorld);
   const openProjectGroup = useWorkspaceStore((s) => s.openProjectGroup);
   const jumpToProjectCodeNode = useWorkspaceStore((s) => s.jumpToProjectCodeNode);
+  const openMainLibrary = useWorkspaceStore((s) => s.openMainLibrary);
+  const libraryProjectSlug = useWorkspaceStore((s) => s.libraryProjectSlug);
   const openProjectLibrary = useWorkspaceStore((s) => s.openProjectLibrary);
   const theme = useWorkspaceStore((s) => s.theme);
   const goSpace = useWorkspaceStore((s) => s.goSpace);
@@ -112,7 +114,7 @@ export const App: React.FC = () => {
         className="anim-fade absolute inset-0"
       >
         {activeView === 'knowledge' ? (
-          <LibrarySpace />
+          <LibrarySpace key={libraryProjectSlug ? `project:${libraryProjectSlug}` : 'main'} />
         ) : inGroup ? (
           <ProjectGroupView group={inGroup} solarOverview={solarData} onOpenProject={enterProjectCodeWorld} onBack={() => setActiveView('solar')} />
         ) : space === 'headquarters' ? (
@@ -126,8 +128,8 @@ export const App: React.FC = () => {
                 aria-label="중앙본부 시설"
                 className="absolute inset-x-3 bottom-[max(1.25rem,env(safe-area-inset-bottom))] z-30 mx-auto grid max-w-md grid-cols-2 gap-2"
               >
-                <button type="button" className="panel flex min-h-14 cursor-pointer items-center justify-center gap-2.5 px-3 text-sm font-semibold hover:bg-[var(--bg-2)]" onClick={() => setActiveView('knowledge')}>
-                  <LibraryIcon size={19} /> 도서관
+                <button type="button" className="panel flex min-h-14 cursor-pointer items-center justify-center gap-2.5 px-3 text-sm font-semibold hover:bg-[var(--bg-2)]" onClick={openMainLibrary}>
+                  <LibraryIcon size={19} /> 메인 도서관
                 </button>
                 <button type="button" className="panel flex min-h-14 cursor-pointer items-center justify-center gap-2.5 px-3 text-sm font-semibold hover:bg-[var(--bg-2)]" onClick={openWork}>
                   <ClipboardList size={19} /> 작업공간

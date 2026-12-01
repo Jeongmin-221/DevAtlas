@@ -46,7 +46,7 @@ interface WorkspaceState {
   settingsSection: SettingsSection;
   newProjectOpen: boolean;
   theme: ThemeMode;
-  /** 도서관 프로젝트 필터 (null = 모든 프로젝트) */
+  /** 고정된 프로젝트 도서관. null은 중앙본부의 메인 도서관. */
   libraryProjectSlug: string | null;
   /** 도서관 진입 직전 뷰 (Esc 뒤로가기용) */
   libraryReturnView: Exclude<WorkspaceView, 'knowledge'>;
@@ -67,7 +67,6 @@ interface WorkspaceState {
   closeSettings: () => void;
   setNewProjectOpen: (open: boolean) => void;
   setTheme: (theme: ThemeMode) => void;
-  setLibraryProject: (slug: string | null) => void;
 
   // 공간 간 양방향 이동 액션
   openProjectGroup: (anchorSlug: string) => void;
@@ -77,7 +76,8 @@ interface WorkspaceState {
   jumpToWikiPage: (pageRef: string) => void;
   jumpToProjectWiki: (slug: string, pageRef: string) => void;
   closeWiki: () => void;
-  jumpToKnowledge: (id: string) => void;
+  jumpToKnowledge: (id: string, librarySlug?: string | null) => void;
+  openMainLibrary: () => void;
   openProjectLibrary: (slug: string) => void;
   returnFromLibrary: () => void;
   startKnowledgeForNode: (canonicalKey: string) => void;
@@ -166,8 +166,6 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
     applyTheme(theme);
     set({ theme });
   },
-  setLibraryProject: (slug) => set({ libraryProjectSlug: slug }),
-
   openProjectGroup: (anchorSlug) =>
     set({ selectedProjectSlug: anchorSlug, activeView: 'group', ...freshProjectState, searchModalOpen: false }),
 
@@ -236,12 +234,24 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
       searchModalOpen: false,
     })),
 
-  jumpToKnowledge: (id) =>
+  jumpToKnowledge: (id, librarySlug) =>
     set((state) => ({
       activeView: 'knowledge',
       ...(state.activeView !== 'knowledge' ? { libraryReturnView: state.activeView } : {}),
+      libraryProjectSlug: librarySlug !== undefined ? librarySlug
+        : state.activeView === 'knowledge' ? state.libraryProjectSlug
+          : state.activeView === 'wiki' || state.activeView === 'graph' ? state.selectedProjectSlug : null,
       selectedKnowledgeId: id,
       selectedSessionId: null,
+      searchModalOpen: false,
+    })),
+
+  openMainLibrary: () =>
+    set((state) => ({
+      activeView: 'knowledge',
+      ...(state.activeView !== 'knowledge' ? { libraryReturnView: state.activeView } : {}),
+      libraryProjectSlug: null,
+      selectedKnowledgeId: null,
       searchModalOpen: false,
     })),
 

@@ -105,7 +105,7 @@ export const CommandPalette: React.FC = () => {
     const out: PaletteItem[] = [];
     const t = term.toLowerCase();
     if (!prefix || prefix === 'project') {
-      const projects = metas.list.filter((m) => !t || m.name.toLowerCase().includes(t) || m.slug.includes(t));
+      const projects = metas.list.filter((m) => !m.isPersonal && (!t || m.name.toLowerCase().includes(t) || m.slug.includes(t)));
       for (const m of projects.slice(0, 6)) {
         out.push({
           key: `p:${m.id}`,
@@ -146,8 +146,8 @@ export const CommandPalette: React.FC = () => {
           run: () => {
             if (group === 'code') jumpToProjectCodeNode(m.slug, r.entityId);
             else if (group === 'wiki') jumpToProjectWiki(m.slug, r.entityId);
-            else if (r.entityType === 'work_session') openProjectLibrary(m.slug);
-            else jumpToKnowledge(r.entityId);
+            else if (r.entityType === 'work_session' && !m.isPersonal) openProjectLibrary(m.slug);
+            else jumpToKnowledge(r.entityId, m.isPersonal ? null : m.slug);
           },
         });
       }
