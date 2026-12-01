@@ -3,7 +3,7 @@ import type { HexAssetName, HexBuildingName, HexTileName } from './map-assets';
 
 /**
  * 3D 테이블 세계지도 배치 모델 (순수 계산 — Three.js 없음).
- * 모든 대륙은 하나의 전역 육각 격자(뾰족한 위쪽, 가로 1) 위에 놓인다.
+ * 모든 대륙은 하나의 전역 육각 격자(뾰족한 위쪽, 가로 1) 위에서 동시에 자라 화면 비율의 사각형을 꽉 채운다.
  *   프로젝트 = 대륙, 파일 수 = 땅 넓이, 문명 단계 = 도시 수, 외부 서비스 = 해안 항구.
  * 지도 중앙의 작은 섬은 작업 본부(작업공간)다.
  */
@@ -46,6 +46,8 @@ export interface HarborModel {
   seaZ: number;
   /** 항구가 바라보는 바다 방향(라디안, x→z) */
   facing: number;
+  /** 항구 앞바다 → 지도 밖 먼바다까지 육지를 피해 가는 뱃길 (외부 API 교신 = 배 드나듦) */
+  route: Array<{ x: number; z: number }>;
 }
 
 export interface ContinentModel {
@@ -61,10 +63,14 @@ export interface ContinentModel {
   harbors: HarborModel[];
   /** 본부 배가 들어오는 기본 정박 지점 (본부 쪽 해안 바깥) */
   dock: { x: number; z: number };
+  /** 본부 부두 → 이 대륙 정박 지점까지 육지를 피해 가는 뱃길 (작업 배 항로) */
+  hqRoute: Array<{ x: number; z: number }>;
 }
 
 export interface WorldMapLayout {
   continents: ContinentModel[];
+  /** 대륙 둘레 얕은 바다 (해협에서 서로 이어진다) */
+  sharedShallows: PlacedTile[];
   /** 본부 섬 타일 */
   hqLand: PlacedTile[];
   hqShallows: PlacedTile[];
@@ -118,57 +124,6 @@ function hashString(input: string): number {
     h = Math.imul(h, 16777619);
   }
   return h >>> 0;
-}
-
-/** 파일 수 → 대륙 칸 수 (로그 증가, 빈 프로젝트도 작은 섬) */
-export function continentCellCount(fileCount: number): number {
-  const n = Math.round(10 + 8 * Math.log2(Math.max(0, fileCount) + 1));
-  return Math.max(10, Math.min(110, n));
-}
-
-/** 시드 기반 유기적 대륙 모양: 중심에 가까울수록 잘 붙고 약간의 잡음으로 해안선이 들쭉날쭉 */
-function growShape(count: number, rand: () => number): Array<{ q: number; r: number }> {
-  const cells = new Map<string, { q: number; r: number }>();
-  cells.set(key(0, 0), { q: 0, r: 0 });
-  // 방향별 길쭉함 (대륙마다 다른 실루엣)
-  const stretchAngle = rand() * Math.PI * 2;
-  const stretch = 0.25 + rand() * 0.45;
-  const noise = new Map<string, number>();
-  const noiseOf = (q: number, r: number) => {
-    const k = key(q, r);
-    let v = noise.get(k);
-    if (v === undefined) {
-      v = rand();
-      noise.set(k, v);
-    }
-    return v;
-  };
-  while (cells.size < count) {
-    let best: { q: number; r: number } | null = null;
-    let bestScore = Infinity;
-    for (const c of cells.values()) {
-      for (const [dq, dr] of DIRS) {
-        const q = c.q + dq;
-        const r = c.r + dr;
-        if (cells.has(key(q, r))) continue;
-        const { x, z } = hexToWorld(q, r);
-        const along = x * Math.cos(stretchAngle) + z * Math.sin(stretchAngle);
-        const across = -x * Math.sin(stretchAngle) + z * Math.cos(stretchAngle);
-        const d = Math.hypot(along * (1 - stretch * 0.5), across * (1 + stretch));
-        let neighbors = 0;
-        for (const [eq, er] of DIRS) if (cells.has(key(q + eq, r + er))) neighbors += 1;
-        // 이웃이 많은 칸(만입부)을 먼저 메워 구멍 없는 덩어리를 만들고, 잡음으로 반도를 만든다
-        const score = d - neighbors * 0.55 + noiseOf(q, r) * 1.6;
-        if (score < bestScore) {
-          bestScore = score;
-          best = { q, r };
-        }
-      }
-    }
-    if (!best) break;
-    cells.set(key(best.q, best.r), best);
-  }
-  return [...cells.values()];
 }
 
 /** 해안에서의 거리 (해안 칸 = 0) */
@@ -253,20 +208,19 @@ const TOWN_BUILDINGS: Array<[HexBuildingName, number]> = [
   ['building-wizard-tower', 1],
 ];
 
-/** 프로젝트 하나 = 대륙 하나 (원점 기준 로컬 배치; 이후 전역 격자로 옮긴다) */
-function buildContinentLocal(model: SolarPlanetRenderModel) {
+/** 프로젝트 하나 = 대륙 하나: 이미 정해진 칸(씨앗 기준 로컬 좌표)에 지형 · 도시 · 항구를 입힌다 */
+function buildContinentLocal(model: SolarPlanetRenderModel, cells: Array<{ q: number; r: number }>) {
   const seed = (model.summary.planetSeed ^ hashString(model.summary.projectId)) >>> 0;
   const rand = mulberry32(seed);
-  const count = continentCellCount(model.summary.fileCount);
-  const cells = growShape(count, rand);
+  const count = cells.length;
   const depth = depthMap(cells);
   const tiles = BIOME_TILES[model.biome.archetype];
 
   // 도시 수: 문명 단계 + 도시(코드 폴더) 수, 대륙 크기에 비례해 상한
   const tier = model.civilizationTier;
   const towns = Math.min(
-    Math.floor(count * 0.32),
-    tier === 0 ? 1 : 1 + tier * 2 + Math.round(Math.log2(model.summary.cityCount + 1) * 1.4),
+    Math.floor(count * 0.22),
+    tier === 0 ? 1 : 2 + tier * 3 + Math.round(Math.log2(model.summary.cityCount + 1) * 2) + Math.floor(count / 40),
   );
 
   const land = new Map<string, { q: number; r: number; asset: HexAssetName; rot: number }>();
@@ -368,10 +322,40 @@ function buildContinentLocal(model: SolarPlanetRenderModel) {
 }
 
 /**
- * 전체 지도 배치: 본부 섬을 중앙에 두고, 궤도 순서대로 황금각 나선을 따라
- * 대륙끼리 바다 너비(gap)만큼 띄워 놓는다.
+ * 프로젝트 크기 → 땅 칸 수. 작은 프로젝트는 섬, 큰 프로젝트는 대륙이 되도록
+ * 파일 수에 거의 비례해 커지다가(80개까지) 그 뒤로는 제곱근으로 완만하게.
  */
-export function buildWorldMapLayout(planets: SolarPlanetRenderModel[]): WorldMapLayout {
+export function continentTargetCells(fileCount: number): number {
+  const f = Math.max(0, fileCount);
+  const n = 18 + Math.min(f, 80) * 2.6 + Math.sqrt(Math.max(0, f - 80)) * 9;
+  return Math.round(Math.min(900, n));
+}
+
+/** 기본 지도 가로:세로 (넓은 화면) — 실제로는 화면 비율에 맞춰 받는다 */
+const DEFAULT_MAP_ASPECT = 1.75;
+/** 지도 사각형 안에서 땅이 차지하는 비율 (나머지는 해협 · 바다) */
+const LAND_FRACTION = 0.6;
+/** 다른 대륙과 띄우는 최소 해협 폭 (칸) — 1이면 사이에 바다 1칸 */
+const STRAIT = 2;
+/** 본부 섬 주변 비워 둘 반경 (칸) */
+const HQ_CLEAR = 5;
+
+const hexDist = (aq: number, ar: number, bq: number, br: number) => {
+  const dq = aq - bq;
+  const dr = ar - br;
+  return (Math.abs(dq) + Math.abs(dr) + Math.abs(dq + dr)) / 2;
+};
+
+/**
+ * 전체 지도 배치: 화면 비율의 사각형 바다 위에 모든 대륙을 동시에 키워 꽉 채운다.
+ * - 씨앗: 큰 대륙부터, 이미 놓인 씨앗과 (크기 고려) 가장 멀리 떨어진 자리
+ * - 성장: 목표 대비 가장 덜 자란 대륙이 한 칸씩 (씨앗 쪽으로 뭉치되 잡음으로 해안선이 들쭉날쭉)
+ * - 다른 대륙 칸과 STRAIT 칸 이상 떨어져야 하므로 사이에 좁은 해협이 생긴다
+ * 본부 섬은 가운데 작은 섬으로 고정.
+ */
+export function buildWorldMapLayout(planets: SolarPlanetRenderModel[], screenAspect = DEFAULT_MAP_ASPECT): WorldMapLayout {
+  // 비스듬히 내려다보면 세로가 줄어 보이므로 화면보다 살짝 세로로 긴 지도를 만든다
+  const MAP_ASPECT = Math.min(2.1, Math.max(0.5, screenAspect * 0.92));
   const ranked = [...planets].sort(
     (a, b) => a.summary.orbitIndex - b.summary.orbitIndex || a.summary.projectId.localeCompare(b.summary.projectId),
   );
@@ -386,6 +370,306 @@ export function buildWorldMapLayout(planets: SolarPlanetRenderModel[]): WorldMap
     asset: i === 6 ? 'sand' : 'grass',
     rot: i % 6,
   }));
+
+  // 지도 사각형 (월드 좌표, 원점 중심)
+  const targets = ranked.map((m) => continentTargetCells(m.summary.fileCount));
+  const totalLand = targets.reduce((s, n) => s + n, 0) + hqCells.length;
+  const cellArea = SQRT3_2; // 육각 한 칸 넓이 (가로 1 × 행 간격 0.866)
+  const area = (totalLand / LAND_FRACTION) * cellArea;
+  const halfW = Math.max(8, Math.sqrt(area * MAP_ASPECT) / 2);
+  const halfH = Math.max(5, halfW / MAP_ASPECT);
+  const inRect = (q: number, r: number, pad = 0) => {
+    const w = hexToWorld(q, r);
+    return Math.abs(w.x) <= halfW - pad && Math.abs(w.z) <= halfH - pad;
+  };
+
+  // 씨앗 배치 (결정적 난수: 프로젝트 구성으로 시드)
+  const layoutRand = mulberry32(hashString(ranked.map((m) => m.summary.projectId).join('|')) ^ 0x9e3779b9);
+  const order = ranked.map((_, i) => i).sort((a, b) => targets[b]! - targets[a]!);
+  const seeds: Array<{ q: number; r: number }> = new Array(ranked.length);
+  const placedSeeds: Array<{ x: number; z: number; rad: number }> = [{ x: 0, z: 0, rad: HQ_CLEAR + 1 }];
+  for (const i of order) {
+    const rad = Math.sqrt((targets[i]! * cellArea) / Math.PI);
+    let best = { x: 0, z: 0 };
+    let bestScore = -Infinity;
+    for (let k = 0; k < 80; k += 1) {
+      const pad = Math.min(rad * 0.7, Math.min(halfW, halfH) * 0.6);
+      const x = (layoutRand() * 2 - 1) * (halfW - pad);
+      const z = (layoutRand() * 2 - 1) * (halfH - pad);
+      // 다른 씨앗과의 여유 (반경 합 대비 거리) 중 가장 빠듯한 값을 최대화
+      let score = Infinity;
+      for (const p of placedSeeds) score = Math.min(score, Math.hypot(p.x - x, p.z - z) / (p.rad + rad));
+      if (score > bestScore) {
+        bestScore = score;
+        best = { x, z };
+      }
+    }
+    placedSeeds.push({ x: best.x, z: best.z, rad });
+    seeds[i] = worldToHex(best.x, best.z);
+  }
+
+  // 동시 성장
+  const owner = new Map<string, number>(); // 칸 → 대륙 인덱스
+  const cellsOf: Array<Array<{ q: number; r: number }>> = ranked.map(() => []);
+  const noise = new Map<string, number>();
+  const noiseOf = (q: number, r: number) => {
+    const k = key(q, r);
+    let v = noise.get(k);
+    if (v === undefined) {
+      v = layoutRand();
+      noise.set(k, v);
+    }
+    return v;
+  };
+  const blocked = (q: number, r: number, self: number) => {
+    // 사각형 경계는 바깥 2칸까지 허용 (곧은 해안선 방지), 대신 점수에서 감점
+    if (!inRect(q, r, -2)) return true;
+    if (hexDist(q, r, 0, 0) <= HQ_CLEAR) return true;
+    const o = owner.get(key(q, r));
+    if (o !== undefined) return true;
+    // 다른 대륙과 해협 유지
+    for (let dq = -STRAIT; dq <= STRAIT; dq += 1) {
+      for (let dr = -STRAIT; dr <= STRAIT; dr += 1) {
+        if (Math.abs(dq + dr) > STRAIT) continue;
+        const n = owner.get(key(q + dq, r + dr));
+        if (n !== undefined && n !== self) return true;
+      }
+    }
+    return false;
+  };
+  const stretch = ranked.map(() => ({ angle: layoutRand() * Math.PI, k: 0.15 + layoutRand() * 0.45 }));
+  seeds.forEach((s, i) => {
+    // 씨앗 자리가 막혔으면 가까운 빈칸으로
+    let c = s;
+    for (let ring = 0; ring < 12 && blocked(c.q, c.r, i); ring += 1) {
+      const a = layoutRand() * Math.PI * 2;
+      c = worldToHex(hexToWorld(s.q, s.r).x + Math.cos(a) * ring, hexToWorld(s.q, s.r).z + Math.sin(a) * ring);
+    }
+    seeds[i] = c;
+    owner.set(key(c.q, c.r), i);
+    cellsOf[i]!.push(c);
+  });
+  const done = ranked.map(() => false);
+  for (let guard = 0; guard < totalLand * 4; guard += 1) {
+    let pick = -1;
+    let pickRatio = Infinity;
+    for (let i = 0; i < ranked.length; i += 1) {
+      if (done[i]) continue;
+      const ratio = cellsOf[i]!.length / targets[i]!;
+      if (ratio >= 1) {
+        done[i] = true;
+        continue;
+      }
+      if (ratio < pickRatio) {
+        pickRatio = ratio;
+        pick = i;
+      }
+    }
+    if (pick < 0) break;
+    const seed = hexToWorld(seeds[pick]!.q, seeds[pick]!.r);
+    const st = stretch[pick]!;
+    let best: { q: number; r: number } | null = null;
+    let bestScore = Infinity;
+    for (const c of cellsOf[pick]!) {
+      for (const [dq, dr] of DIRS) {
+        const q = c.q + dq;
+        const r = c.r + dr;
+        if (blocked(q, r, pick)) continue;
+        const w = hexToWorld(q, r);
+        const dx = w.x - seed.x;
+        const dz = w.z - seed.z;
+        const along = dx * Math.cos(st.angle) + dz * Math.sin(st.angle);
+        const across = -dx * Math.sin(st.angle) + dz * Math.cos(st.angle);
+        const d = Math.hypot(along * (1 - st.k * 0.5), across * (1 + st.k));
+        let neighbors = 0;
+        for (const [eq, er] of DIRS) if (owner.get(key(q + eq, r + er)) === pick) neighbors += 1;
+        // 사각형 밖으로 나간 만큼 감점 → 지도 가장자리는 부드럽게 둥글어진다
+        const outX = Math.max(0, Math.abs(w.x) - (halfW - 1.5));
+        const outZ = Math.max(0, Math.abs(w.z) - (halfH - 1.5));
+        const score = d - neighbors * 0.6 + noiseOf(q, r) * 3.4 + (outX + outZ) * 2.2;
+        if (score < bestScore) {
+          bestScore = score;
+          best = { q, r };
+        }
+      }
+    }
+    if (!best) {
+      done[pick] = true;
+      continue;
+    }
+    owner.set(key(best.q, best.r), pick);
+    cellsOf[pick]!.push(best);
+  }
+
+  // 대륙 꾸미기 (지형 · 도시 · 항구) — 씨앗 기준 로컬 좌표로 넘겼다가 되돌린다
+  const continents: ContinentModel[] = [];
+  const allLand = new Set<string>([...hqSet, ...owner.keys()]);
+  const shallowAll = new Map<string, { q: number; r: number }>();
+  ranked.forEach((model, i) => {
+    const seed = seeds[i]!;
+    const local = buildContinentLocal(
+      model,
+      cellsOf[i]!.map((c) => ({ q: c.q - seed.q, r: c.r - seed.r })),
+    );
+    const toWorld = (q: number, r: number) => ({ q: q + seed.q, r: r + seed.r, ...hexToWorld(q + seed.q, r + seed.r) });
+    const land: PlacedTile[] = local.land.map((t) => ({ ...toWorld(t.q, t.r), asset: t.asset, rot: t.rot }));
+    for (const t of local.shallow) {
+      const w = toWorld(t.q, t.r);
+      if (!allLand.has(key(w.q, w.r))) shallowAll.set(key(w.q, w.r), { q: w.q, r: w.r });
+    }
+    // 대륙 중심 = 칸 무게중심, 반경 = 가장 먼 칸
+    let cx = 0;
+    let cz = 0;
+    for (const t of land) {
+      cx += t.x;
+      cz += t.z;
+    }
+    cx /= Math.max(1, land.length);
+    cz /= Math.max(1, land.length);
+    let radius = 0;
+    for (const t of land) radius = Math.max(radius, Math.hypot(t.x - cx, t.z - cz));
+    radius += 0.6;
+    const cap = toWorld(local.capitalCell.q, local.capitalCell.r);
+    const harbors: HarborModel[] = local.harbors.map((h) => {
+      const p = toWorld(h.q, h.r);
+      const s = toWorld(h.seaQ, h.seaR);
+      return { satId: h.satId, x: p.x, z: p.z, seaX: s.x, seaZ: s.z, facing: h.facing, route: [] as Array<{ x: number; z: number }> };
+    });
+    // 본부 방향 해안 바깥 정박 지점
+    const toHq = Math.atan2(-cz, -cx);
+    const dock = { x: cx + Math.cos(toHq) * (radius + 0.4), z: cz + Math.sin(toHq) * (radius + 0.4) };
+    continents.push({
+      projectId: model.summary.projectId,
+      model,
+      centerX: cx,
+      centerZ: cz,
+      radius,
+      land,
+      shallows: [],
+      capital: { x: cap.x, z: cap.z },
+      harbors,
+      dock,
+      hqRoute: [],
+    });
+  });
+  // 작업 배 항로: 본부 부두 앞바다에서 한 번의 너비 우선 탐색으로 모든 대륙 해안까지
+  {
+    const start = { q: 0, r: 2 };
+    const dist = new Map<string, number>([[key(start.q, start.r), 0]]);
+    const prev = new Map<string, string | null>([[key(start.q, start.r), null]]);
+    const queue: Array<{ q: number; r: number }> = [start];
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      const d = dist.get(key(cur.q, cur.r))!;
+      for (const [dq, dr] of DIRS) {
+        const q = cur.q + dq;
+        const r = cur.r + dr;
+        const k = key(q, r);
+        if (dist.has(k) || allLand.has(k)) continue;
+        const w = hexToWorld(q, r);
+        if (Math.abs(w.x) > halfW + 3 || Math.abs(w.z) > halfH + 3) continue;
+        dist.set(k, d + 1);
+        prev.set(k, key(cur.q, cur.r));
+        queue.push({ q, r });
+      }
+    }
+    // 정박 지점: 이 대륙 해안에 맞닿은 바다 칸 중 대륙 한가운데 쪽 해안을 우선 (본부 바로 앞에 몰리지 않게),
+    // 다른 대륙 정박지와는 최소 4칸 떨어뜨린다
+    const docks: Array<{ q: number; r: number }> = [];
+    continents.forEach((c, i) => {
+      let best: string | null = null;
+      let bestScore = Infinity;
+      for (const cell of cellsOf[i]!) {
+        for (const [dq, dr] of DIRS) {
+          const q = cell.q + dq;
+          const r = cell.r + dr;
+          const k = key(q, r);
+          const d = dist.get(k);
+          if (d === undefined) continue;
+          const w = hexToWorld(q, r);
+          const toCenter = Math.hypot(w.x - c.centerX, w.z - c.centerZ);
+          const crowd = docks.some((o) => hexDist(o.q, o.r, q, r) < 4) ? 1000 : 0;
+          const nearHq = Math.max(0, HQ_CLEAR + 3 - hexDist(q, r, 0, 0)) * 3;
+          const score = toCenter * 1.2 + d * 0.25 + crowd + nearHq;
+          if (score < bestScore) {
+            bestScore = score;
+            best = k;
+          }
+        }
+      }
+      if (best) {
+        const [bq, br] = best.split(',').map(Number) as [number, number];
+        docks.push({ q: bq, r: br });
+      }
+      if (!best) return;
+      const path: Array<{ x: number; z: number }> = [];
+      let k: string | null = best;
+      while (k) {
+        const [q, r] = k.split(',').map(Number) as [number, number];
+        path.push(hexToWorld(q, r));
+        k = prev.get(k) ?? null;
+      }
+      path.reverse();
+      // 칸마다 하나씩 (건너뛰면 두 점 사이 직선이 해안 모서리를 스칠 수 있다)
+      c.hqRoute = path;
+      c.dock = path[path.length - 1]!;
+    });
+  }
+
+  // 항구 뱃길: 항구 앞바다 칸에서 육지를 피해 지도 밖까지 너비 우선 탐색
+  const outside = (q: number, r: number) => {
+    const w = hexToWorld(q, r);
+    return Math.abs(w.x) > halfW + 2.5 || Math.abs(w.z) > halfH + 2.5;
+  };
+  const tooFar = (q: number, r: number) => {
+    const w = hexToWorld(q, r);
+    return Math.abs(w.x) > halfW + 4 || Math.abs(w.z) > halfH + 4;
+  };
+  for (const c of continents) {
+    for (const h of c.harbors) {
+      const start = worldToHex(h.seaX, h.seaZ);
+      const prev = new Map<string, string | null>([[key(start.q, start.r), null]]);
+      const queue: Array<{ q: number; r: number }> = [start];
+      let goal: { q: number; r: number } | null = null;
+      // 항구가 바라보는 쪽 이웃을 먼저 살펴 뱃길이 바다 쪽으로 곧게 나가게
+      const dirs = [...DIRS].sort((a, b) => {
+        const wa = hexToWorld(a[0], a[1]);
+        const wb = hexToWorld(b[0], b[1]);
+        const fa = Math.cos(h.facing) * wa.x + Math.sin(h.facing) * wa.z;
+        const fb = Math.cos(h.facing) * wb.x + Math.sin(h.facing) * wb.z;
+        return fb - fa;
+      });
+      while (queue.length > 0 && !goal) {
+        const cur = queue.shift()!;
+        for (const [dq, dr] of dirs) {
+          const q = cur.q + dq;
+          const r = cur.r + dr;
+          const k = key(q, r);
+          if (prev.has(k) || allLand.has(k) || tooFar(q, r)) continue;
+          prev.set(k, key(cur.q, cur.r));
+          if (outside(q, r)) {
+            goal = { q, r };
+            break;
+          }
+          queue.push({ q, r });
+        }
+      }
+      if (!goal) continue;
+      const path: Array<{ x: number; z: number }> = [];
+      let k: string | null = key(goal.q, goal.r);
+      while (k) {
+        const [q, r] = k.split(',').map(Number) as [number, number];
+        path.push(hexToWorld(q, r));
+        k = prev.get(k) ?? null;
+      }
+      path.reverse();
+      // 항구 타일 → 앞바다 → … → 먼바다, 계단 모양을 줄이려 두 칸마다 하나씩
+      h.route = [{ x: h.x, z: h.z }, ...path];
+    }
+  }
+
+  // 얕은 바다는 대륙끼리 공유 (해협이 얕은 물길로 이어진다) — 첫 대륙에 몰아 담는다
+  const sharedShallows: PlacedTile[] = [...shallowAll.values()].map((c) => ({ ...c, ...hexToWorld(c.q, c.r), asset: 'water', rot: 0 }));
   const hqShallowMap = new Map<string, { q: number; r: number }>();
   for (const c of hqCells) {
     for (const [dq, dr] of DIRS) {
@@ -393,111 +677,32 @@ export function buildWorldMapLayout(planets: SolarPlanetRenderModel[]): WorldMap
       if (!hqSet.has(k)) hqShallowMap.set(k, { q: c.q + dq, r: c.r + dr });
     }
   }
-  const hqRadius = 2.2;
 
-  const placed: Array<{ x: number; z: number; r: number }> = [{ x: 0, z: 0, r: hqRadius }];
-  const occupied = new Set<string>([...hqSet, ...hqShallowMap.keys()]);
-  const continents: ContinentModel[] = [];
-  const GAP = 1.6;
-  const golden = Math.PI * (3 - Math.sqrt(5));
-
-  ranked.forEach((model, i) => {
-    const local = buildContinentLocal(model);
-    const baseAngle = i * golden + 0.4;
-    let chosen: { q: number; r: number } | null = null;
-    // 바깥으로 조금씩 밀어내며 겹치지 않는 첫 자리
-    for (let dist = hqRadius + local.radius + GAP; dist < 400 && !chosen; dist += 0.8) {
-      for (let k = 0; k < 6 && !chosen; k += 1) {
-        const a = baseAngle + (k % 2 === 0 ? 1 : -1) * Math.ceil(k / 2) * 0.35;
-        const cx = Math.cos(a) * dist;
-        const cz = Math.sin(a) * dist;
-        const h = worldToHex(cx, cz);
-        const w = hexToWorld(h.q, h.r);
-        if (placed.some((p) => Math.hypot(p.x - w.x, p.z - w.z) < p.r + local.radius + GAP)) continue;
-        // 격자 단위로도 얕은 바다까지 겹치지 않는지 확인
-        const clash = [...local.land, ...local.shallow].some((c) => occupied.has(key(c.q + h.q, c.r + h.r)));
-        if (clash) continue;
-        chosen = h;
-      }
-    }
-    const off = chosen ?? { q: 0, r: 0 };
-    const center = hexToWorld(off.q, off.r);
-    placed.push({ x: center.x, z: center.z, r: local.radius });
-
-    const toWorld = (q: number, r: number) => ({ q: q + off.q, r: r + off.r, ...hexToWorld(q + off.q, r + off.r) });
-    const land: PlacedTile[] = local.land.map((t) => ({ ...toWorld(t.q, t.r), asset: t.asset, rot: t.rot }));
-    const shallows: PlacedTile[] = local.shallow.map((t) => ({ ...toWorld(t.q, t.r), asset: 'water', rot: 0 }));
-    for (const t of [...land, ...shallows]) occupied.add(key(t.q, t.r));
-
-    const cap = toWorld(local.capitalCell.q, local.capitalCell.r);
-    const harbors: HarborModel[] = local.harbors.map((h) => {
-      const p = toWorld(h.q, h.r);
-      const s = toWorld(h.seaQ, h.seaR);
-      return { satId: h.satId, x: p.x, z: p.z, seaX: s.x, seaZ: s.z, facing: h.facing };
-    });
-
-    // 본부 방향 해안 바깥 정박 지점
-    const toHq = Math.atan2(-center.z, -center.x);
-    const dock = {
-      x: center.x + Math.cos(toHq) * (local.radius + 0.4),
-      z: center.z + Math.sin(toHq) * (local.radius + 0.4),
-    };
-
-    continents.push({
-      projectId: model.summary.projectId,
-      model,
-      centerX: center.x,
-      centerZ: center.z,
-      radius: local.radius,
-      land,
-      shallows,
-      capital: { x: cap.x, z: cap.z },
-      harbors,
-      dock,
-    });
-  });
-
-  let extent = hqRadius + 2;
-  for (const p of placed) extent = Math.max(extent, Math.hypot(p.x, p.z) + p.r);
-
-  // 열린 바다 장식: 빈 칸에 드문드문 작은 섬·암초
-  const rand = mulberry32(0x5eed + planets.length);
+  // 남은 바다에 드문드문 작은 섬 · 암초
+  const occupied = new Set<string>([...allLand, ...shallowAll.keys(), ...hqShallowMap.keys()]);
   const seaDecor: PlacedTile[] = [];
-  const span = Math.ceil(extent + 3);
-  for (let i = 0; i < Math.round(extent * 0.9); i += 1) {
-    const x = (rand() * 2 - 1) * span;
-    const z = (rand() * 2 - 1) * span;
-    if (Math.hypot(x, z) > extent + 1.5) continue;
+  for (let i = 0; i < Math.round(Math.sqrt(totalLand) * 1.2); i += 1) {
+    const x = (layoutRand() * 2 - 1) * (halfW - 1);
+    const z = (layoutRand() * 2 - 1) * (halfH - 1);
     const h = worldToHex(x, z);
     let clear = true;
     for (const [dq, dr] of [[0, 0] as const, ...DIRS]) if (occupied.has(key(h.q + dq, h.r + dr))) clear = false;
     if (!clear) continue;
     occupied.add(key(h.q, h.r));
-    seaDecor.push({ q: h.q, r: h.r, ...hexToWorld(h.q, h.r), asset: rand() < 0.45 ? 'water-island' : 'water-rocks', rot: Math.floor(rand() * 6) });
+    seaDecor.push({ q: h.q, r: h.r, ...hexToWorld(h.q, h.r), asset: layoutRand() < 0.45 ? 'water-island' : 'water-rocks', rot: Math.floor(layoutRand() * 6) });
   }
 
-  const bounds = { minX: -3, maxX: 3, minZ: -3, maxZ: 3 };
-  for (const c of continents) {
-    bounds.minX = Math.min(bounds.minX, c.centerX - c.radius - 1);
-    bounds.maxX = Math.max(bounds.maxX, c.centerX + c.radius + 1);
-    bounds.minZ = Math.min(bounds.minZ, c.centerZ - c.radius - 1);
-    bounds.maxZ = Math.max(bounds.maxZ, c.centerZ + c.radius + 1);
-  }
-  for (const t of seaDecor) {
-    bounds.minX = Math.min(bounds.minX, t.x - 1);
-    bounds.maxX = Math.max(bounds.maxX, t.x + 1);
-    bounds.minZ = Math.min(bounds.minZ, t.z - 1);
-    bounds.maxZ = Math.max(bounds.maxZ, t.z + 1);
-  }
-
+  const bounds = { minX: -halfW - 0.6, maxX: halfW + 0.6, minZ: -halfH - 0.6, maxZ: halfH + 0.6 };
+  const extent = Math.hypot(halfW, halfH);
   const hqDockCell = hexToWorld(0, 2);
   return {
-    bounds,
     continents,
+    sharedShallows,
     hqLand,
     hqShallows: [...hqShallowMap.values()].map((c) => ({ ...c, ...hexToWorld(c.q, c.r), asset: 'water', rot: 0 })),
     hqDock: { x: hqDockCell.x, z: hqDockCell.z + 0.3 },
     seaDecor,
     extent,
+    bounds,
   };
 }

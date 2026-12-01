@@ -26,12 +26,12 @@ import {
   type SatelliteNode,
   type SolarPlanetRenderModel,
 } from '../solar-system/solar-model';
-import type { StationLabelAnchor, StationLayer } from '../workspace/station-layer';
+import type { StationLabelAnchor } from '../workspace/station-layer';
 import { useStationStore } from '../workspace/station-store';
 import { disposeMapTree, loadMapAssets, type MapAssetPack } from './map-assets';
 import { buildWorldMapLayout, hexToWorld, type WorldMapLayout } from './map-layout';
 import { buildWorldMapScene, type WorldMapScene } from './map-scene';
-import { createHqLayer, HQ_POSITION } from './hq-layer';
+import { createHqLayer, HQ_POSITION, type HqLayer } from './hq-layer';
 
 type GraphicsQuality = 'high' | 'mobile';
 
@@ -219,7 +219,13 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
     };
   }, []);
 
-  const layout: WorldMapLayout | null = useMemo(() => (planets.length > 0 ? buildWorldMapLayout(planets) : null), [planets]);
+  // 지도 사각형을 화면 비율에 맞춰 꽉 차게 (휴대폰 세로 화면이면 세로로 긴 지도)
+  const screenAspect = stageSize.w / Math.max(1, stageSize.h);
+  const aspectBucket = screenAspect < 0.9 ? 0.6 : screenAspect < 1.3 ? 1.1 : 1.8;
+  const layout: WorldMapLayout | null = useMemo(
+    () => (planets.length > 0 ? buildWorldMapLayout(planets, aspectBucket) : null),
+    [planets, aspectBucket],
+  );
 
   const sceneRefs = useRef<{
     scene: THREE.Scene;
@@ -240,7 +246,7 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
     hoveredSatId: string | null;
     camTargetGoal: THREE.Vector3 | null;
     camPosGoal: THREE.Vector3 | null;
-    station: StationLayer;
+    station: HqLayer;
   } | null>(null);
 
   const stateRef = useRef({
@@ -691,6 +697,8 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
       labelAnchors.push({ id: h.satId, text: (sat?.label ?? '항구').replace('위성', '항구'), pos: h.labelPos.clone(), kind: 'satellite', projectId: h.projectId });
     }
     refs.labelAnchors = labelAnchors;
+    // 작업 배는 대륙마다 미리 찾아 둔 물길로 다닌다 (육지를 가로지르지 않게)
+    refs.station.setRoutes(new Map(layout.continents.map((c) => [c.projectId, c.hqRoute])));
 
     // 그림자 범위를 지도 크기에 맞춘다
     const span = layout.extent + 6;
@@ -751,17 +759,22 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
     const portraitView = cam.aspect < 0.9;
     // 위에서 비스듬히 내려다보는 고정 각도 (세로 화면은 조금 더 위에서)
     const elev = portraitView ? 1.0 : 0.82;
-    const topLimit = 0.8;
+    const topLimit = 0.92;
     const dir = new THREE.Vector3(0, Math.sin(elev), Math.cos(elev));
     const target = new THREE.Vector3((b.minX + b.maxX) / 2, 0, (b.minZ + b.maxZ) / 2);
-    const corners = [
-      [b.minX, b.minZ],
-      [b.maxX, b.minZ],
-      [b.minX, b.maxZ],
-      [b.maxX, b.maxZ],
-      [b.minX, 0],
-      [b.maxX, 0],
-    ].map(([x, z]) => new THREE.Vector3(x!, 0.8, z!));
+    // 사각형 모서리(빈 바다일 수 있음) 대신 각 대륙의 실제 가장자리 점들로 맞춘다
+    const corners: THREE.Vector3[] = [];
+    for (const c of layout.continents) {
+      const r = c.radius * 0.85;
+      for (const [dx, dz] of [
+        [r, 0],
+        [-r, 0],
+        [0, r],
+        [0, -r],
+      ] as Array<[number, number]>) {
+        corners.push(new THREE.Vector3(c.centerX + dx, 0.6, c.centerZ + dz));
+      }
+    }
     const probe = cam.clone();
     const ndc = new THREE.Vector3();
     const fits = (d: number) => {
@@ -770,7 +783,7 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
       probe.updateMatrixWorld();
       return corners.every((c) => {
         ndc.copy(c).project(probe);
-        return ndc.z < 1 && Math.abs(ndc.x) <= (portraitView ? 0.96 : 0.9) && ndc.y >= -0.8 && ndc.y <= topLimit;
+        return ndc.z < 1 && Math.abs(ndc.x) <= 0.97 && ndc.y >= -0.9 && ndc.y <= topLimit;
       });
     };
     let lo = 8;

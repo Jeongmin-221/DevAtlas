@@ -151,6 +151,121 @@ function buildContinent(pack: MapAssetPack, c: ContinentModel): { handle: Contin
   };
 }
 
+/** 서비스 분류별 배 모양 (데이터 · 결제는 화물선, AI는 돛단배 …) */
+const BOAT_BY_CATEGORY: Record<string, PropName> = {
+  ai: 'watercraft/boat-sail-a',
+  data: 'watercraft/ship-cargo-a',
+  auth: 'watercraft/boat-tug-a',
+  payment: 'watercraft/ship-cargo-b',
+  ads: 'watercraft/boat-fishing-small',
+  infra: 'watercraft/ship-cargo-c',
+  other: 'pirate/ship-small',
+};
+
+interface ServiceBoat {
+  obj: THREE.Group;
+  pts: THREE.Vector3[];
+  /** 누적 거리 */
+  cum: number[];
+  length: number;
+  phase: number;
+}
+
+const BOAT_SPEED = 1.3; // 월드 단위/초
+const DOCK_TIME = 2.2; // 항구에 머무는 시간
+const AWAY_TIME = 3; // 먼바다에 나가 있는 시간
+
+/** 뱃길 위의 위치 (s = 항구에서부터의 거리) */
+function pointAt(b: ServiceBoat, s: number, out: THREE.Vector3): THREE.Vector3 {
+  const d = THREE.MathUtils.clamp(s, 0, b.length);
+  let i = 1;
+  while (i < b.cum.length - 1 && b.cum[i]! < d) i += 1;
+  const a = b.pts[i - 1]!;
+  const c = b.pts[i]!;
+  const seg = Math.max(1e-6, b.cum[i]! - b.cum[i - 1]!);
+  return out.copy(a).lerp(c, (d - b.cum[i - 1]!) / seg);
+}
+
+function buildServiceBoats(pack: MapAssetPack, layout: WorldMapLayout, continents: ContinentHandle[]) {
+  const boats: ServiceBoat[] = [];
+  layout.continents.forEach((c, ci) => {
+    const group = continents[ci]?.group;
+    if (!group) return;
+    for (const h of c.harbors) {
+      if (h.route.length < 3) continue;
+      const sat = c.model.satellites.find((s) => s.id === h.satId);
+      const color = sat?.color ?? '#94a3b8';
+      const name = BOAT_BY_CATEGORY[sat?.category ?? 'other'] ?? 'pirate/ship-small';
+      const pts = h.route.map((p) => new THREE.Vector3(p.x, SEA_LEVEL + 0.02, p.z));
+      const cum = [0];
+      for (let i = 1; i < pts.length; i += 1) cum.push(cum[i - 1]! + pts[i]!.distanceTo(pts[i - 1]!));
+      const length = cum[cum.length - 1]!;
+      for (let k = 0; k < 2; k += 1) {
+        const model = cloneProp(pack, name);
+        if (!model) continue;
+        const box = new THREE.Box3().setFromObject(model);
+        const size = box.getSize(new THREE.Vector3());
+        const inner = new THREE.Group();
+        const sc = 0.85 / Math.max(size.x, size.z, 0.001);
+        model.scale.setScalar(sc);
+        model.position.y = -box.min.y * sc;
+        if (size.x > size.z) model.rotation.y = Math.PI / 2;
+        inner.add(model);
+        // 서비스 분류 색 깃발
+        const pennant = new THREE.Mesh(
+          new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, -0.1, 0), new THREE.Vector3(0, -0.05, -0.18)]),
+          new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide }),
+        );
+        pennant.position.y = 0.7;
+        inner.add(pennant);
+        const obj = new THREE.Group();
+        obj.add(inner);
+        obj.userData = { pickType: 'satellite', projectId: c.projectId, satId: h.satId };
+        group.add(obj);
+        boats.push({ obj, pts, cum, length, phase: k * 0.5 + (h.x * 0.13) % 0.25 });
+      }
+    }
+  });
+
+  const pos = new THREE.Vector3();
+  const ahead = new THREE.Vector3();
+  return {
+    update: (elapsed: number) => {
+      for (const b of boats) {
+        const travel = b.length / BOAT_SPEED;
+        const cycle = travel * 2 + DOCK_TIME + AWAY_TIME;
+        const t = (((elapsed / cycle + b.phase) % 1) + 1) % 1 * cycle;
+        let s: number;
+        let dir: 1 | -1;
+        if (t < travel) {
+          // 먼바다 → 항구 (들어오는 요청)
+          s = b.length - t * BOAT_SPEED;
+          dir = -1;
+        } else if (t < travel + DOCK_TIME) {
+          s = 0;
+          dir = 1;
+        } else if (t < travel * 2 + DOCK_TIME) {
+          // 항구 → 먼바다 (나가는 응답)
+          s = (t - travel - DOCK_TIME) * BOAT_SPEED;
+          dir = 1;
+        } else {
+          b.obj.visible = false;
+          continue;
+        }
+        b.obj.visible = true;
+        pointAt(b, s, pos);
+        pointAt(b, s + dir * 0.3, ahead);
+        b.obj.position.copy(pos);
+        b.obj.position.y += Math.sin(elapsed * 2.2 + b.phase * 9) * 0.012;
+        if (ahead.distanceToSquared(pos) > 1e-6) b.obj.rotation.y = Math.atan2(ahead.x - pos.x, ahead.z - pos.z);
+        // 먼바다 끝에서는 수평선 너머로 사라지듯 작아진다
+        const fade = THREE.MathUtils.clamp((b.length - s) / 2.5, 0, 1);
+        b.obj.scale.setScalar(0.25 + fade * 0.75);
+      }
+    },
+  };
+}
+
 export function buildWorldMapScene(
   pack: MapAssetPack,
   layout: WorldMapLayout,
@@ -166,6 +281,7 @@ export function buildWorldMapScene(
   const shared = new HexInstancer();
   for (const t of layout.hqLand) shared.add(pack.hex.get(t.asset), tileMatrix(t));
   for (const t of layout.hqShallows) shared.add(pack.hex.get('water'), tileMatrix(t));
+  for (const t of layout.sharedShallows) shared.add(pack.hex.get('water'), tileMatrix(t));
   for (const t of layout.seaDecor) shared.add(pack.hex.get(t.asset), tileMatrix(t));
   root.add(shared.build());
 
@@ -180,6 +296,9 @@ export function buildWorldMapScene(
     harbors.push(...built.harbors);
     pickables.push(built.handle.group);
   }
+
+  // 외부 서비스 = 항구를 드나드는 배: 항구마다 두 척이 먼바다 ↔ 항구를 번갈아 오간다
+  const serviceBoats = buildServiceBoats(pack, layout, continents);
 
   // 바다를 오가는 작은 배경 배 (장식, 클릭 불가)
   const decoShips: Array<{ obj: THREE.Object3D; r: number; speed: number; phase: number }> = [];
@@ -201,6 +320,7 @@ export function buildWorldMapScene(
   const rx = Math.max(-layout.bounds.minX, layout.bounds.maxX) + 1.6;
   const rz = Math.max(-layout.bounds.minZ, layout.bounds.maxZ) + 1.6;
   const update = (elapsed: number, camera: THREE.Camera) => {
+    serviceBoats.update(elapsed);
     ocean.update(elapsed, camera);
     for (const c of continents) {
       const banner = c.flag.userData.banner as THREE.Mesh | undefined;
