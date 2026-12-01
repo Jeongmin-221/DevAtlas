@@ -21,7 +21,7 @@ export function WorkspaceHome() {
   const mobile = useIsMobile();
   const projects = useQuery({ queryKey: ['workspace-projects'], queryFn: api.projects.list });
   const capabilities = useQuery({ queryKey: ['workspace-capabilities'], queryFn: api.workspace.capabilities });
-  const choices = projects.data?.projects ?? [];
+  const choices = projects.data?.projects.filter((item) => item.config?.hideFromSolarSystem !== true) ?? [];
   const project = choices.find((p) => p.id === projectChoice) ?? choices.find((p) => p.slug === previousProject) ?? choices[0];
 
   return (
