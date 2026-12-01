@@ -4,6 +4,7 @@ import { Code2, FileText, Lightbulb, Search, X } from 'lucide-react';
 import type { SearchResult } from '@devatlas/shared';
 import { api } from '../../api/client';
 import { useWorkspaceStore } from '../../stores/workspace';
+import { isFindShortcut } from './find-shortcut';
 import { GovIcon, useIsMobile } from './primitives';
 import { useProjectMetas, type ProjectMeta } from './project-meta';
 
@@ -54,9 +55,22 @@ export const CommandPalette: React.FC = () => {
   const [query, setQuery] = useState('');
   const [cursor, setCursor] = useState(0);
   const listRef = useRef<HTMLDivElement | null>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (isFindShortcut(e)) {
+        e.preventDefault();
+        const { searchModalOpen, settingsOpen, newProjectOpen } = useWorkspaceStore.getState();
+        if (settingsOpen || newProjectOpen) return;
+        if (searchModalOpen) {
+          searchInput.current?.focus();
+          searchInput.current?.select();
+        } else {
+          setOpen(true);
+        }
+        return;
+      }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setOpen(!useWorkspaceStore.getState().searchModalOpen);
@@ -186,6 +200,7 @@ export const CommandPalette: React.FC = () => {
           <Search className="h-4 w-4 text-[var(--fg-3)]" strokeWidth={1.6} />
           <input
             autoFocus
+            ref={searchInput}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="프로젝트 · 코드 · 위키 · 지식 검색"

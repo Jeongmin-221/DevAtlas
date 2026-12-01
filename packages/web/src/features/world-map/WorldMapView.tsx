@@ -18,8 +18,10 @@ import {
   X,
 } from 'lucide-react';
 import { BottomSheet, LibraryIcon, Logo, useIsMobile } from '../../components/space/primitives';
+import { isFindShortcut } from '../../components/space/find-shortcut';
 import type { ExternalService, ExternalServiceCategory } from '@devatlas/shared';
 import { api } from '../../api/client';
+import { useWorkspaceStore } from '../../stores/workspace';
 import {
   buildSolarSystemRenderModels,
   SERVICE_CATEGORY_META,
@@ -135,6 +137,8 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
   const [stationLabels, setStationLabels] = useState<ProjectedStationLabel[]>([]);
   const [showFinder, setShowFinder] = useState(false);
   const [finderQuery, setFinderQuery] = useState('');
+  const finderInput = useRef<HTMLInputElement>(null);
+  const focusFinderWhenOpen = useRef(false);
   const [overviewRequest, setOverviewRequest] = useState(0);
   const projectHoverTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [showHint, setShowHint] = useState(true);
@@ -143,6 +147,35 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
   const [codePick, setCodePick] = useState<CodePick | null>(null);
   const [focusDistrict, setFocusDistrict] = useState<string | null>(null);
   const [districtLabels, setDistrictLabels] = useState<Array<{ key: string; name: string; color: string; x: number; y: number }>>([]);
+
+  useEffect(() => {
+    if (!showFinder || !focusFinderWhenOpen.current) return;
+    focusFinderWhenOpen.current = false;
+    finderInput.current?.focus();
+    finderInput.current?.select();
+  }, [showFinder]);
+
+  useEffect(() => {
+    if (viewMode !== '3d' || stationMode || analysisId) return;
+    const openProjectSearch = (event: KeyboardEvent) => {
+      if (!isFindShortcut(event)) return;
+      const { searchModalOpen, settingsOpen, newProjectOpen } = useWorkspaceStore.getState();
+      if (searchModalOpen || settingsOpen || newProjectOpen) return;
+      const input = finderInput.current;
+      if (input) {
+        event.preventDefault();
+        input.focus();
+        input.select();
+      } else if (isMobile && !selectedPlanetId && containerRef.current) {
+        event.preventDefault();
+        focusFinderWhenOpen.current = true;
+        setShowViewOptions(false);
+        setShowFinder(true);
+      }
+    };
+    window.addEventListener('keydown', openProjectSearch, true);
+    return () => window.removeEventListener('keydown', openProjectSearch, true);
+  }, [viewMode, stationMode, analysisId, isMobile, selectedPlanetId]);
 
   useEffect(() => () => {
     if (projectHoverTimer.current !== null) {
@@ -1114,6 +1147,7 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
       <div className="flex items-center gap-2 border-b border-[var(--line)] px-3 py-2">
         <Search className="h-4 w-4 shrink-0 opacity-60" aria-hidden="true" />
         <input
+          ref={finderInput}
           className="min-w-0 flex-1 border-0 bg-transparent text-[13px] text-[var(--fg)] outline-none"
           placeholder={`프로젝트 ${planets.length}개 중 찾기`}
           aria-label="대륙 이름 검색"
