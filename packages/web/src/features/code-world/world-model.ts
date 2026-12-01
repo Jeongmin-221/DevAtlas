@@ -21,6 +21,16 @@ export function isAuxiliaryNode(node: CodeNode): boolean {
   return meta.fileClass === 'auxiliary_code' || meta.isAuxiliary === true;
 }
 
+export function defaultShowAuxiliary(graph: CodeGraph): boolean {
+  let hasFiles = false;
+  for (const node of graph.nodes) {
+    if (node.kind !== 'file') continue;
+    if (!isAuxiliaryNode(node)) return false;
+    hasFiles = true;
+  }
+  return hasFiles;
+}
+
 export interface WorldBuilding {
   id: string;
   canonicalKey: string;

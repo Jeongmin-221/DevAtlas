@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createCoreContext } from '@devatlas/core';
+import type { SolarDisplayPlanet } from '@devatlas/shared';
 import { createServerApp } from '../src/app.js';
 
 const tempDirs: string[] = [];
@@ -25,6 +26,45 @@ afterEach(() => {
 });
 
 describe('DevAtlas end-to-end dogfooding & single-server SPA serving', () => {
+  it('publishes a grouped solar display while keeping all project records addressable', async () => {
+    const dataDir = makeTempDir('devatlas-solar-api-');
+    const core = createCoreContext({
+      host: '127.0.0.1', port: 0, dataDir, dbPath: path.join(dataDir, 'devatlas.db'),
+      artifactsDir: path.join(dataDir, 'projects'), projectsBaseDir: null, authMode: 'disabled',
+    });
+    const app = await createServerApp(core);
+    try {
+      for (const [slug, name, config] of [
+        ['arena', 'Original Arena', { solarGroup: 'arena', solarGroupName: 'minecraft shorts' }],
+        ['server', 'Server', { solarGroup: 'arena' }],
+        ['library', 'Library', { solarGroup: 'arena' }],
+        ['hidden', 'Hidden', { hideFromSolarSystem: true }],
+        ['solo', 'Solo', {}],
+      ] as const) {
+        const registered = await app.inject({ method: 'POST', url: '/api/v1/projects', payload: { slug, name, config, rootPath: dataDir } });
+        expect(registered.statusCode).toBe(201);
+      }
+      const display = await app.inject({ method: 'GET', url: '/api/v1/solar-system' });
+      expect(display.statusCode).toBe(200);
+      const planets = display.json<{ planets: SolarDisplayPlanet[] }>().planets;
+      expect(planets.map((p) => p.project.name).sort()).toEqual(['Solo', 'minecraft shorts']);
+      const group = planets.find((p) => p.project.slug === 'arena');
+      expect(group).toMatchObject({
+        countryCount: 3,
+      });
+      expect(group?.members?.[0]?.project.name).toBe('Original Arena');
+      expect(group?.members?.map((member) => member.project.slug).sort()).toEqual(['arena', 'library', 'server']);
+      const raw = await app.inject({ method: 'GET', url: '/api/v1/solar-system?view=projects' });
+      expect(raw.statusCode).toBe(200);
+      expect(raw.json().planets).toHaveLength(5);
+      const projects = await app.inject({ method: 'GET', url: '/api/v1/projects' });
+      expect(projects.json().projects).toHaveLength(5);
+    } finally {
+      await app.close();
+      core.close();
+    }
+  });
+
   it('serves built web SPA + manifest and analyzes DevAtlas own monorepo codebase end-to-end', async () => {
     const dataDir = makeTempDir('devatlas-dogfood-');
     const repoRoot = path.resolve(process.cwd());
@@ -145,6 +185,17 @@ describe('DevAtlas end-to-end dogfooding & single-server SPA serving', () => {
           (k: { title: string }) => k.title === 'node:sqlite WAL 기반 중앙 저장소 채택',
         ),
       ).toBe(true);
+
+      const routesRes = await app.inject({
+        method: 'GET',
+        url: `/api/v1/projects/${slug}/nodes/inspect?key=${encodeURIComponent('symbol:packages/server/src/routes/analysis.ts#registerAnalysisRoutes')}`,
+        headers: { authorization: `Bearer ${adminToken}` },
+      });
+      expect(routesRes.statusCode).toBe(200);
+      expect(routesRes.json().node.metadata.codeOverview.facts).toEqual(expect.arrayContaining([
+        { kind: 'route', text: 'POST /api/v1/projects/:projectId/analyze', line: expect.any(Number) },
+        { kind: 'route', text: 'GET /api/v1/projects/:projectId/nodes/inspect', line: expect.any(Number) },
+      ]));
     } finally {
       await app.close();
       core.close();

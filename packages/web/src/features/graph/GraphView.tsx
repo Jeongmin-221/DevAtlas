@@ -1,18 +1,24 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Box, ChevronDown, ChevronRight, Clock4, FolderTree, ListTree, Moon, MoreHorizontal, RefreshCw, Route, Search, Sun, Sunset } from 'lucide-react';
 import type { CodeEdgeKind } from '@devatlas/shared';
 import { api } from '../../api/client';
 import { SelectionCard } from '../../components/space/SelectionCard';
+import {
+  isEditableEventTarget,
+  isPlainEscapeEvent,
+  resolveGraphViewEscapeAction,
+} from '../../components/space/escape-navigation';
 import { RELATION_COLORS, useIsMobile } from '../../components/space/primitives';
 import { useWorkspaceStore } from '../../stores/workspace';
-import { CodeWorldCanvas, type GovernmentInfo } from '../code-world/CodeWorldCanvas';
-import type { TimeOfDayMode } from '../code-world/world-environment';
+import { CodeWorldCanvas, setCardPosition, type GovernmentInfo } from '../code-world/CodeWorldCanvas';
+import { readTimeOfDayPreference, type TimeOfDayMode } from '../code-world/world-environment';
 import { PLANET_BIOMES } from '../solar-system/solar-model';
-import { buildCodeWorldModel, hydratePersistedCodeWorld, isAuxiliaryNode } from '../code-world/world-model';
+import { buildCodeWorldModel, defaultShowAuxiliary, hydratePersistedCodeWorld, isAuxiliaryNode } from '../code-world/world-model';
 
 interface GraphViewProps {
   projectSlug: string;
+  groupAnchor?: string;
 }
 
 const EDGE_KIND_OPTIONS: Array<{ kind: CodeEdgeKind; label: string }> = [
@@ -24,13 +30,14 @@ const EDGE_KIND_OPTIONS: Array<{ kind: CodeEdgeKind; label: string }> = [
 ];
 
 const WIKI_ORDER = ['overview', 'architecture', 'feature', 'module', 'decision', 'convention', 'history'];
+const NODE_CARD_WIDTH = 300;
 
 /**
  * Code World — 행성 내부 공간.
  * 상시 크롬: 브레드크럼(캔버스) · 하단 도크(보기 전환·관계 필터·공간 내 검색·재분석) · 줌.
  * 선택했을 때만 SelectionCard가 요소 옆에 나타난다.
  */
-export const GraphView: React.FC<GraphViewProps> = ({ projectSlug }) => {
+export const GraphView: React.FC<GraphViewProps> = ({ projectSlug, groupAnchor }) => {
   const queryClient = useQueryClient();
   const selectedNodeKey = useWorkspaceStore((s) => s.selectedNodeKey);
   const expandedCategories = useWorkspaceStore((s) => s.expandedCategories);
@@ -42,20 +49,18 @@ export const GraphView: React.FC<GraphViewProps> = ({ projectSlug }) => {
   const setActiveView = useWorkspaceStore((s) => s.setActiveView);
   const setSearchOpen = useWorkspaceStore((s) => s.setSearchModalOpen);
   const activeView = useWorkspaceStore((s) => s.activeView);
+  const openProjectGroup = useWorkspaceStore((s) => s.openProjectGroup);
   const mobile = useIsMobile();
+  const goBack = useCallback(
+    () => (groupAnchor ? openProjectGroup(groupAnchor) : setActiveView('solar')),
+    [groupAnchor, openProjectGroup, setActiveView],
+  );
 
   const [displayMode, setDisplayMode] = useState<'world' | 'tree'>('world');
-  const [showAuxiliary, setShowAuxiliary] = useState<boolean>(false);
+  const [auxiliaryPreference, setAuxiliaryPreference] = useState<boolean | null>(null);
   const [animateTraffic, setAnimateTraffic] = useState<boolean>(true);
   const [popover, setPopover] = useState<'relations' | 'more' | 'time' | null>(null);
-  const [timeOfDay, setTimeOfDay] = useState<TimeOfDayMode>(() => {
-    try {
-      const v = window.localStorage.getItem('devatlas.timeOfDay');
-      return v === 'day' || v === 'sunset' || v === 'night' ? v : 'auto';
-    } catch {
-      return 'auto';
-    }
-  });
+  const [timeOfDay, setTimeOfDay] = useState<TimeOfDayMode>(readTimeOfDayPreference);
   const changeTimeOfDay = (mode: TimeOfDayMode) => {
     setTimeOfDay(mode);
     try {
@@ -64,25 +69,25 @@ export const GraphView: React.FC<GraphViewProps> = ({ projectSlug }) => {
       /* 저장 실패는 무시 */
     }
   };
-  const [anchor, setAnchor] = useState<{ x: number; y: number } | null>(null);
+  const selectionCard = useRef<HTMLDivElement | null>(null);
   const [allowedKinds, setAllowedKinds] = useState<CodeEdgeKind[]>(['imports', 'calls', 'extends', 'implements', 'exports']);
-  const stageRef = useRef<HTMLDivElement | null>(null);
 
   const { data, isLoading, error } = useQuery({
     queryKey: ['graph', projectSlug],
     queryFn: () => api.analysis.getGraph(projectSlug),
   });
-  const { data: wikiData } = useQuery({ queryKey: ['wiki', projectSlug], queryFn: () => api.wiki.list(projectSlug) });
-  const { data: persistedWorldData } = useQuery({
+  const { data: wikiData, isLoading: wikiLoading } = useQuery({ queryKey: ['wiki', projectSlug], queryFn: () => api.wiki.list(projectSlug) });
+  const { data: persistedWorldData, isLoading: layoutLoading } = useQuery({
     queryKey: ['code-world', projectSlug],
     queryFn: () => api.analysis.getCodeWorld(projectSlug),
   });
   const { data: solarData } = useQuery({ queryKey: ['solar-system'], queryFn: () => api.solarSystem.get() });
 
   const planet = solarData?.planets.find((p) => p.project.slug === projectSlug) ?? null;
+  const groupPlanet = groupAnchor ? solarData?.planets.find((p) => p.project.slug === groupAnchor) : undefined;
   const planetBiome = useMemo(
-    () => (planet ? PLANET_BIOMES[planet.biomeIndex % PLANET_BIOMES.length]! : PLANET_BIOMES[0]!),
-    [planet],
+    () => PLANET_BIOMES[((groupPlanet ?? planet)?.biomeIndex ?? 0) % PLANET_BIOMES.length]!,
+    [groupPlanet, planet],
   );
 
   const regenerateWorldMutation = useMutation({
@@ -93,7 +98,7 @@ export const GraphView: React.FC<GraphViewProps> = ({ projectSlug }) => {
   const analyzeMutation = useMutation({
     mutationFn: () => api.analysis.triggerSync(projectSlug),
     onSuccess: () => {
-      for (const key of ['graph', 'code-world', 'wiki', 'knowledge']) {
+      for (const key of ['graph', 'code-world', 'wiki', 'knowledge', 'node-inspect', 'file-preview']) {
         void queryClient.invalidateQueries({ queryKey: [key, projectSlug] });
       }
       void queryClient.invalidateQueries({ queryKey: ['projects'] });
@@ -102,15 +107,17 @@ export const GraphView: React.FC<GraphViewProps> = ({ projectSlug }) => {
   });
 
   const graph = data?.graph ?? null;
+  const worldLoading = layoutLoading || wikiLoading;
+  const showAuxiliary = auxiliaryPreference ?? Boolean(graph && defaultShowAuxiliary(graph));
 
   const codeWorld = useMemo(() => {
-    if (!graph) return null;
+    if (!graph || worldLoading) return null;
     const opts = { allowedEdgeKinds: new Set(allowedKinds), showAuxiliary };
     if (persistedWorldData?.world) {
       return hydratePersistedCodeWorld(persistedWorldData.world, graph, wikiData?.pages ?? [], opts);
     }
     return buildCodeWorldModel(graph, wikiData?.pages ?? [], opts);
-  }, [graph, persistedWorldData, wikiData, allowedKinds, showAuxiliary]);
+  }, [graph, worldLoading, persistedWorldData, wikiData, allowedKinds, showAuxiliary]);
 
   const government: GovernmentInfo = useMemo(() => {
     const pages = [...(wikiData?.pages ?? [])].sort(
@@ -132,16 +139,33 @@ export const GraphView: React.FC<GraphViewProps> = ({ projectSlug }) => {
     return graph.nodes.filter((n) => n.kind === 'category' && visibleCatKeys.has(n.canonicalKey));
   }, [graph, showAuxiliary]);
 
-  useEffect(() => {
-    if (!selectedNodeKey) setAnchor(null);
-  }, [selectedNodeKey]);
-
   const toggleEdgeKind = (kind: CodeEdgeKind) =>
     setAllowedKinds((prev) => (prev.includes(kind) ? prev.filter((k) => k !== kind) : [...prev, kind]));
 
   const sceneBg = 'linear-gradient(#b7c2c8, #aebbc4)';
+  const canvasMounted = !isLoading && !error && Boolean(graph && codeWorld) && displayMode === 'world';
 
-  if (isLoading) {
+  // Esc = 팝오버 닫기 → (캔버스 미표시 상태: 선택 해제 → 이전 공간으로 복귀)
+  useEffect(() => {
+    if (activeView !== 'graph') return;
+    const onEscape = (event: KeyboardEvent) => {
+      if (!isPlainEscapeEvent(event) || isEditableEventTarget(event.target)) return;
+      const action = resolveGraphViewEscapeAction({
+        hasPopover: popover !== null,
+        canvasHandlesEscape: canvasMounted,
+        hasSelectedNode: Boolean(selectedNodeKey),
+      });
+      if (action === 'none') return;
+      event.preventDefault();
+      if (action === 'close-popover') setPopover(null);
+      else if (action === 'clear-node') selectNode(null);
+      else goBack();
+    };
+    window.addEventListener('keydown', onEscape);
+    return () => window.removeEventListener('keydown', onEscape);
+  }, [activeView, canvasMounted, goBack, popover, selectNode, selectedNodeKey]);
+
+  if (isLoading || (graph && worldLoading)) {
     return (
       <div className="flex h-full items-center justify-center text-[#3d4350]" style={{ background: sceneBg }}>
         코드 세계를 불러오는 중…
@@ -167,8 +191,8 @@ export const GraphView: React.FC<GraphViewProps> = ({ projectSlug }) => {
             <RefreshCw className={`h-4 w-4 ${analyzeMutation.isPending ? 'animate-spin' : ''}`} />
             {analyzeMutation.isPending ? '정적 코드 분석 중…' : '정적 코드 분석 시작'}
           </button>
-          <button type="button" className="btn ghost" onClick={() => setActiveView('solar')}>
-            태양계로 돌아가기
+          <button type="button" className="btn ghost" onClick={goBack}>
+            {groupAnchor ? '통합 행성으로 돌아가기' : '태양계로 돌아가기'}
           </button>
         </div>
       </div>
@@ -177,15 +201,15 @@ export const GraphView: React.FC<GraphViewProps> = ({ projectSlug }) => {
 
   const projectName = planet?.project.name ?? projectSlug;
   const showCard = Boolean(selectedNodeKey) && activeView === 'graph';
-  const stageW = stageRef.current?.clientWidth ?? 1280;
-  const stageH = stageRef.current?.clientHeight ?? 800;
-  const cardW = 300;
-  const cardPos = anchor
-    ? {
-        left: anchor.x + 20 + cardW < stageW - 60 ? anchor.x + 20 : Math.max(14, anchor.x - 20 - cardW),
-        top: Math.max(100, Math.min(anchor.y - 60, stageH - 360)),
-      }
-    : { left: Math.max(14, stageW - cardW - 64), top: 100 };
+  const positionSelectionCard = (point: { x: number; y: number } | null, width: number, height: number) => {
+    const card = selectionCard.current;
+    if (!card) return;
+    const left = point
+      ? (point.x + 20 + NODE_CARD_WIDTH < width - 60 ? point.x + 20 : Math.max(14, point.x - 20 - NODE_CARD_WIDTH))
+      : Math.max(14, width - NODE_CARD_WIDTH - 64);
+    const top = point ? Math.max(100, Math.min(point.y - 60, height - 360)) : 100;
+    setCardPosition(card, left, top);
+  };
 
   const dock = (
     <div
@@ -229,7 +253,7 @@ export const GraphView: React.FC<GraphViewProps> = ({ projectSlug }) => {
               );
             })}
             <div className="mt-1 border-t border-[var(--line)] pt-1.5">
-              <button type="button" className="ni" style={{ height: 28 }} onClick={() => setShowAuxiliary((v) => !v)} aria-pressed={showAuxiliary}>
+              <button type="button" className="ni" style={{ height: 28 }} onClick={() => setAuxiliaryPreference(!showAuxiliary)} aria-pressed={showAuxiliary}>
                 <span className="flex-1 text-[var(--fg)]">
                   보조 코드 · 설정 파일
                   {codeWorld.auxiliaryHiddenCount > 0 && !showAuxiliary ? <span className="dim"> (+{codeWorld.auxiliaryHiddenCount})</span> : null}
@@ -338,7 +362,7 @@ export const GraphView: React.FC<GraphViewProps> = ({ projectSlug }) => {
   );
 
   return (
-    <div ref={stageRef} className="relative h-full overflow-hidden" style={{ background: sceneBg }} onClick={() => popover && setPopover(null)}>
+    <div className="relative h-full overflow-hidden" style={{ background: sceneBg }} onClick={() => popover && setPopover(null)}>
       {displayMode === 'world' ? (
         <CodeWorldCanvas
           world={codeWorld}
@@ -350,16 +374,19 @@ export const GraphView: React.FC<GraphViewProps> = ({ projectSlug }) => {
           onSelectNode={selectNode}
           onOpenWikiPage={jumpToWikiPage}
           onStartNewWiki={startWikiForNode}
-          onBackToSolarSystem={() => setActiveView('solar')}
+          onBackToSolarSystem={goBack}
+          backLabel={groupAnchor ? '통합 행성' : undefined}
           animateTraffic={animateTraffic}
           timeOfDay={timeOfDay}
-          onSelectionAnchor={setAnchor}
+          onSelectionAnchor={mobile ? undefined : positionSelectionCard}
           hideChrome={activeView === 'wiki'}
+          escapeDisabled={activeView !== 'graph' || popover !== null}
         />
       ) : (
         <div className="h-full overflow-y-auto bg-[var(--bg)] px-4 pb-28" style={{ paddingTop: mobile ? 110 : 100 }}>
           <div className="mx-auto flex max-w-4xl flex-col gap-2">
             <div className="flex items-center gap-2">
+              {groupAnchor && <button type="button" className="btn ghost" onClick={goBack}>통합 행성</button>}
               <span className="sec flex-1">
                 {projectName} · 구조 트리 — 국가 {categories.length}
               </span>
@@ -445,9 +472,10 @@ export const GraphView: React.FC<GraphViewProps> = ({ projectSlug }) => {
 
       {showCard && selectedNodeKey && !mobile && (
         <div
-          key={selectedNodeKey}
+          key={`${displayMode}:${selectedNodeKey}`}
+          ref={selectionCard}
           className="panel anim-card absolute z-30 overflow-y-auto p-3.5"
-          style={{ ...cardPos, width: cardW, maxHeight: '60vh', boxShadow: 'var(--shadow)' }}
+          style={{ left: `max(14px, calc(100% - ${NODE_CARD_WIDTH + 64}px))`, top: 100, width: NODE_CARD_WIDTH, maxHeight: '60vh', boxShadow: 'var(--shadow)' }}
           onClick={(e) => e.stopPropagation()}
         >
           <SelectionCard projectSlug={projectSlug} nodeKey={selectedNodeKey} world={codeWorld} onClose={() => selectNode(null)} />

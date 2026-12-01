@@ -1,12 +1,16 @@
-import type {
-  AnalysisSnapshot,
-  AnalysisSnapshotStatus,
-  CodeEdge,
-  CodeEdgeKind,
-  CodeGraph,
-  CodeNode,
-  CodeNodeKind,
-  EdgeResolution,
+import {
+  UpsertCodeNodeDescriptionInputSchema,
+  type AnalysisSnapshot,
+  type AnalysisSnapshotStatus,
+  type CodeEdge,
+  type CodeEdgeKind,
+  type CodeGraph,
+  type CodeNode,
+  type CodeNodeDescription,
+  type CodeNodeDescriptionSource,
+  type CodeNodeKind,
+  type EdgeResolution,
+  type UpsertCodeNodeDescriptionInput,
 } from '@devatlas/shared';
 import type { DevAtlasDatabase } from '../storage/db.js';
 import { newId, nowIso } from '../utils/id.js';
@@ -59,6 +63,19 @@ interface CodeEdgeRow {
   metadata_json: string;
 }
 
+interface CodeNodeDescriptionRow {
+  project_id: string;
+  canonical_key: string;
+  summary: string;
+  details_md: string;
+  key_points_json: string;
+  content_hash: string | null;
+  source: CodeNodeDescriptionSource;
+  updated_by: string;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface SaveSnapshotNodeInput {
   canonicalKey: string;
   kind: CodeNodeKind;
@@ -89,6 +106,7 @@ export interface NodeInspectionResult {
   incomingEdges: CodeEdge[];
   outgoingEdges: CodeEdge[];
   related: RelatedEntitiesSummary;
+  description: CodeNodeDescription | null;
 }
 
 export interface DependencyTraceResult {
@@ -229,7 +247,7 @@ export class CodeGraphService {
         );
     });
 
-    this.search.replaceCodeNodesIndex(projectId, persistedNodes);
+    this.search.replaceCodeNodesIndex(projectId, persistedNodes, this.getDescriptionSearchMap(projectId));
     this.links.reconcileCodeLinks(projectId);
     return this.getSnapshotById(snapshotId)!;
   }
@@ -354,13 +372,197 @@ export class CodeGraphService {
       .all(snapshot.id, canonicalKey) as unknown as CodeEdgeRow[];
 
     const related = this.links.getRelatedSummary(projectId, 'code_node', canonicalKey);
+    const description = this.getNodeDescription(projectId, canonicalKey, node.contentHash);
 
     return {
       node,
       incomingEdges: incomingRows.map((r) => this.mapEdge(r)),
       outgoingEdges: outgoingRows.map((r) => this.mapEdge(r)),
       related,
+      description,
     };
+  }
+
+  public getNodeDescription(
+    projectId: string,
+    canonicalKey: string,
+    currentContentHash?: string | null,
+  ): CodeNodeDescription | null {
+    const row = this.database.db
+      .prepare('SELECT * FROM code_node_descriptions WHERE project_id = ? AND canonical_key = ?')
+      .get(projectId, canonicalKey) as CodeNodeDescriptionRow | undefined;
+    if (!row) return null;
+    const hashToCompare =
+      currentContentHash !== undefined
+        ? currentContentHash
+        : (this.getNodeByKey(projectId, canonicalKey)?.contentHash ?? null);
+    return this.mapDescription(row, hashToCompare);
+  }
+
+  public listNodeDescriptions(projectId: string): CodeNodeDescription[] {
+    const rows = this.database.db
+      .prepare(
+        `SELECT * FROM code_node_descriptions
+         WHERE project_id = ?
+         ORDER BY updated_at DESC, canonical_key ASC`,
+      )
+      .all(projectId) as unknown as CodeNodeDescriptionRow[];
+    if (rows.length === 0) return [];
+    const hashes = this.getNodeHashesByKeys(
+      projectId,
+      rows.map((r) => r.canonical_key),
+    );
+    return rows.map((row) => this.mapDescription(row, hashes[row.canonical_key] ?? null));
+  }
+
+  public upsertNodeDescription(
+    projectId: string,
+    rawInput: UpsertCodeNodeDescriptionInput,
+    updatedBy = 'system',
+  ): CodeNodeDescription {
+    const input = UpsertCodeNodeDescriptionInputSchema.parse(rawInput);
+    const node = this.getNodeByKey(projectId, input.canonicalKey);
+    const contentHash = input.contentHash !== undefined ? input.contentHash : (node?.contentHash ?? null);
+    const now = nowIso();
+
+    this.database.db
+      .prepare(
+        `INSERT INTO code_node_descriptions (
+          project_id, canonical_key, summary, details_md, key_points_json,
+          content_hash, source, updated_by, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(project_id, canonical_key) DO UPDATE SET
+          summary = excluded.summary,
+          details_md = excluded.details_md,
+          key_points_json = excluded.key_points_json,
+          content_hash = excluded.content_hash,
+          source = excluded.source,
+          updated_by = excluded.updated_by,
+          updated_at = excluded.updated_at`,
+      )
+      .run(
+        projectId,
+        input.canonicalKey,
+        input.summary,
+        input.detailsMd,
+        JSON.stringify(input.keyPoints),
+        contentHash,
+        input.source,
+        updatedBy,
+        now,
+        now,
+      );
+
+    if (node) {
+      this.reindexNodeWithDescription(projectId, node, input.summary, input.keyPoints);
+    }
+
+    return this.getNodeDescription(projectId, input.canonicalKey, node?.contentHash ?? null)!;
+  }
+
+  public upsertNodeDescriptionsBulk(
+    projectId: string,
+    items: UpsertCodeNodeDescriptionInput[],
+    updatedBy = 'system',
+  ): number {
+    if (items.length === 0) return 0;
+    const parsed = items.map((item) => UpsertCodeNodeDescriptionInputSchema.parse(item));
+    const now = nowIso();
+    const hashes = this.getNodeHashesByKeys(
+      projectId,
+      parsed.map((item) => item.canonicalKey),
+    );
+
+    this.database.transaction(() => {
+      const stmt = this.database.db.prepare(
+        `INSERT INTO code_node_descriptions (
+          project_id, canonical_key, summary, details_md, key_points_json,
+          content_hash, source, updated_by, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(project_id, canonical_key) DO UPDATE SET
+          summary = excluded.summary,
+          details_md = excluded.details_md,
+          key_points_json = excluded.key_points_json,
+          content_hash = excluded.content_hash,
+          source = excluded.source,
+          updated_by = excluded.updated_by,
+          updated_at = excluded.updated_at`,
+      );
+
+      for (const item of parsed) {
+        const contentHash =
+          item.contentHash !== undefined ? item.contentHash : (hashes[item.canonicalKey] ?? null);
+        stmt.run(
+          projectId,
+          item.canonicalKey,
+          item.summary,
+          item.detailsMd,
+          JSON.stringify(item.keyPoints),
+          contentHash,
+          item.source,
+          updatedBy,
+          now,
+          now,
+        );
+      }
+    });
+
+    const graph = this.getGraph(projectId);
+    if (graph) {
+      this.search.replaceCodeNodesIndex(projectId, graph.nodes, this.getDescriptionSearchMap(projectId));
+    }
+
+    return parsed.length;
+  }
+
+  public deleteNodeDescription(projectId: string, canonicalKey: string): boolean {
+    const res = this.database.db
+      .prepare('DELETE FROM code_node_descriptions WHERE project_id = ? AND canonical_key = ?')
+      .run(projectId, canonicalKey);
+    const deleted = Number(res.changes ?? 0) > 0;
+    if (deleted) {
+      const node = this.getNodeByKey(projectId, canonicalKey);
+      if (node) this.reindexNodeWithDescription(projectId, node, '', []);
+    }
+    return deleted;
+  }
+
+  private getDescriptionSearchMap(projectId: string): Map<string, string> {
+    const rows = this.database.db
+      .prepare('SELECT canonical_key, summary, key_points_json FROM code_node_descriptions WHERE project_id = ?')
+      .all(projectId) as Array<{ canonical_key: string; summary: string; key_points_json: string }>;
+    const map = new Map<string, string>();
+    for (const row of rows) {
+      let points: string[] = [];
+      try {
+        const parsed = JSON.parse(row.key_points_json) as unknown;
+        if (Array.isArray(parsed)) points = parsed.filter((p): p is string => typeof p === 'string');
+      } catch {
+        points = [];
+      }
+      map.set(row.canonical_key, [row.summary, ...points].filter(Boolean).join(' '));
+    }
+    return map;
+  }
+
+  private reindexNodeWithDescription(
+    projectId: string,
+    node: CodeNode,
+    summary: string,
+    keyPoints: string[],
+  ): void {
+    const body = [
+      node.canonicalKey,
+      node.filePath ?? '',
+      node.signature ?? '',
+      node.categoryKey,
+      summary,
+      ...keyPoints,
+    ]
+      .filter(Boolean)
+      .join(' ');
+    const tags = [node.kind, node.language ?? ''].filter(Boolean).join(' ');
+    this.search.indexEntry(projectId, 'code_node', node.canonicalKey, node.name, body, tags);
   }
 
   public traceDependencies(
@@ -522,6 +724,37 @@ export class CodeGraphService {
       resolution: row.resolution,
       weight: row.weight,
       metadata: JSON.parse(row.metadata_json) as Record<string, unknown>,
+    };
+  }
+
+  private mapDescription(
+    row: CodeNodeDescriptionRow,
+    currentContentHash: string | null,
+  ): CodeNodeDescription {
+    let keyPoints: string[] = [];
+    try {
+      const parsed = JSON.parse(row.key_points_json) as unknown;
+      if (Array.isArray(parsed)) {
+        keyPoints = parsed.filter((p): p is string => typeof p === 'string');
+      }
+    } catch {
+      keyPoints = [];
+    }
+    const isStale = Boolean(
+      row.content_hash && currentContentHash && row.content_hash !== currentContentHash,
+    );
+    return {
+      projectId: row.project_id,
+      canonicalKey: row.canonical_key,
+      summary: row.summary,
+      detailsMd: row.details_md,
+      keyPoints,
+      contentHash: row.content_hash,
+      source: row.source,
+      updatedBy: row.updated_by,
+      isStale,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
     };
   }
 }

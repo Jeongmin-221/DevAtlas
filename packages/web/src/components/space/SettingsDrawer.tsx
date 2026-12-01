@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { FolderPlus, LogOut, X } from 'lucide-react';
 import { api, type AuthMeResponse } from '../../api/client';
@@ -30,15 +30,6 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ auth, isAdmin })
   const openSettings = useWorkspaceStore((s) => s.openSettings);
   const close = useWorkspaceStore((s) => s.closeSettings);
   const mobile = useIsMobile();
-
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') close();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, close]);
 
   if (!open) return null;
 

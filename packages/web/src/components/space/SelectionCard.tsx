@@ -1,10 +1,11 @@
-import React, { useMemo, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
-import { BookOpen, ChevronDown, ChevronUp, Crosshair, Lightbulb, Plus, X } from 'lucide-react';
-import type { CodeEdge } from '@devatlas/shared';
+import React, { useEffect, useMemo, useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { BookOpen, ChevronDown, ChevronUp, Crosshair, Edit3, Lightbulb, Plus, X } from 'lucide-react';
+import { CodeOverviewSchema, type CodeEdge, type CodeOverview } from '@devatlas/shared';
 import { api } from '../../api/client';
 import type { CodeWorldModel } from '../../features/code-world/world-model';
 import { useWorkspaceStore } from '../../stores/workspace';
+import { describeCodeNode, sourceDescription } from './code-summary';
 import { RELATION_COLORS } from './primitives';
 
 interface SelectionCardProps {
@@ -23,6 +24,10 @@ const KIND_LABEL: Record<string, string> = {
   interface: '심볼 · interface',
   function: '심볼 · function',
   method: '심볼 · method',
+};
+
+const FACT_LABEL: Record<CodeOverview['facts'][number]['kind'], string> = {
+  route: '라우트 등록 형태', branch: '조건', await: '완료 대기', return: '반환', throw: '예외', write: '속성 변경', call: '호출',
 };
 
 function shortKey(key: string): string {
@@ -51,6 +56,7 @@ const RelRow: React.FC<{ edge: CodeEdge; dir: 'out' | 'in'; onGo: (key: string) 
  * "자세히"는 같은 카드를 아래로 확장(최대 60vh)하며 고정 사이드 패널을 쓰지 않는다.
  */
 export const SelectionCard: React.FC<SelectionCardProps> = ({ projectSlug, nodeKey, world, large = false, onClose }) => {
+  const queryClient = useQueryClient();
   const focusedNodeKey = useWorkspaceStore((s) => s.focusedNodeKey);
   const setFocusedNode = useWorkspaceStore((s) => s.setFocusedNode);
   const jumpToCodeNode = useWorkspaceStore((s) => s.jumpToCodeNode);
@@ -59,6 +65,9 @@ export const SelectionCard: React.FC<SelectionCardProps> = ({ projectSlug, nodeK
   const startKnowledgeForNode = useWorkspaceStore((s) => s.startKnowledgeForNode);
   const startWikiForNode = useWorkspaceStore((s) => s.startWikiForNode);
   const [more, setMore] = useState(false);
+  const [editingDesc, setEditingDesc] = useState(false);
+  const [summaryDraft, setSummaryDraft] = useState('');
+  const [keyPointsDraft, setKeyPointsDraft] = useState('');
 
   const country = world?.countryByKey.get(nodeKey) ?? null;
 
@@ -67,7 +76,42 @@ export const SelectionCard: React.FC<SelectionCardProps> = ({ projectSlug, nodeK
     queryFn: () => api.analysis.inspectNode(projectSlug, nodeKey),
   });
   const node = inspected?.node;
+  const description = inspected?.description ?? null;
   const filePath = node?.filePath ?? null;
+
+  useEffect(() => {
+    setEditingDesc(false);
+  }, [projectSlug, nodeKey]);
+
+  const saveDescriptionMutation = useMutation({
+    mutationFn: () =>
+      api.analysis.upsertNodeDescription(projectSlug, {
+        canonicalKey: nodeKey,
+        summary: summaryDraft.trim(),
+        detailsMd: description?.detailsMd ?? '',
+        keyPoints: keyPointsDraft
+          .split(/\r?\n/)
+          .map((line) => line.replace(/^[-•*]\s*/, '').trim())
+          .filter(Boolean)
+          .slice(0, 8),
+        source: 'manual',
+      }),
+    onSuccess: () => {
+      setEditingDesc(false);
+      void queryClient.invalidateQueries({ queryKey: ['node-inspect', projectSlug, nodeKey] });
+    },
+  });
+
+  const startEditDescription = () => {
+    setSummaryDraft(description?.summary ?? '');
+    setKeyPointsDraft((description?.keyPoints ?? []).join('\n'));
+    setEditingDesc(true);
+  };
+  const overview = CodeOverviewSchema.safeParse(node?.metadata.codeOverview).data;
+  const overviewFacts = overview?.facts ?? [];
+  const visibleFacts = more ? overviewFacts : Object.keys(FACT_LABEL).flatMap((kind) =>
+    overviewFacts.filter((entry) => entry.kind === kind).slice(0, kind === 'route' || kind === 'return' ? 2 : 1),
+  ).slice(0, 6);
   const { data: preview, isLoading: previewLoading } = useQuery({
     queryKey: ['file-preview', projectSlug, filePath],
     queryFn: () => api.projects.previewFile(projectSlug, filePath!),
@@ -88,6 +132,7 @@ export const SelectionCard: React.FC<SelectionCardProps> = ({ projectSlug, nodeK
   const city = building ? world?.cityById.get(building.cityId) ?? null : null;
   const isFocused = focusedNodeKey === nodeKey;
   const btnCls = large ? 'btn tl' : 'btn';
+  const documented = !overview?.documentation && node && preview && more ? sourceDescription(node, preview.content) : null;
 
   const renderCode = () => {
     if (!filePath) return <p className="dim m-0 text-xs">국가·디렉터리에는 단일 소스 파일이 없습니다.</p>;
@@ -127,13 +172,122 @@ export const SelectionCard: React.FC<SelectionCardProps> = ({ projectSlug, nodeK
           <div className="dim mono truncate text-[11px]">
             {country
               ? `도시 ${country.cities.length} · 건물(파일) ${country.fileCount}`
-              : `${filePath ?? shortKey(nodeKey)}${city ? ` · ${city.name} 도시` : ''}${node?.endLine ? ` · ${node.endLine} LOC` : ''}`}
+              : `${filePath ?? shortKey(nodeKey)}${city ? ` · ${city.name} 도시` : ''}${node?.startLine && node.endLine ? ` · L${node.startLine}–L${node.endLine}` : ''}`}
           </div>
         </div>
         <button type="button" className="btn ghost ic" onClick={onClose} aria-label="닫기">
           <X className="h-4 w-4" />
         </button>
       </div>
+
+      {inspected && !country && (
+        <section aria-label="코드 한눈에" className="rounded-md bg-[var(--bg-2)] px-2.5 py-2">
+          <div className="mb-1 flex items-center gap-1.5">
+            <h2 className="sec m-0 flex-1">코드 한눈에</h2>
+            {description?.isStale && (
+              <span className="badge" style={{ height: 18, fontSize: 10, color: 'var(--warn)' }} title="코드가 변경되어 설명 갱신이 필요할 수 있습니다">
+                코드 변경됨
+              </span>
+            )}
+            {!editingDesc && (
+              <button
+                type="button"
+                className="btn ghost ic"
+                style={{ width: 22, height: 22 }}
+                title={description ? '설명 편집' : '설명 추가'}
+                aria-label={description ? '설명 편집' : '설명 추가'}
+                onClick={startEditDescription}
+              >
+                <Edit3 className="h-3 w-3" />
+              </button>
+            )}
+          </div>
+
+          {editingDesc ? (
+            <form
+              className="flex flex-col gap-1.5"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (summaryDraft.trim()) saveDescriptionMutation.mutate();
+              }}
+            >
+              <textarea
+                className="field text-xs"
+                rows={3}
+                placeholder="이 파일/심볼의 핵심 역할과 동작을 설명하세요"
+                value={summaryDraft}
+                onChange={(e) => setSummaryDraft(e.target.value)}
+                required
+              />
+              <textarea
+                className="field text-xs"
+                rows={3}
+                placeholder="핵심 동작 포인트 (줄바꿈으로 구분, 선택)"
+                value={keyPointsDraft}
+                onChange={(e) => setKeyPointsDraft(e.target.value)}
+              />
+              <div className="flex justify-end gap-1">
+                <button type="button" className="btn ghost" style={{ height: 26, fontSize: 11.5 }} onClick={() => setEditingDesc(false)}>
+                  취소
+                </button>
+                <button
+                  type="submit"
+                  className="btn pri"
+                  style={{ height: 26, fontSize: 11.5 }}
+                  disabled={!summaryDraft.trim() || saveDescriptionMutation.isPending}
+                >
+                  {saveDescriptionMutation.isPending ? '저장 중…' : '저장'}
+                </button>
+              </div>
+            </form>
+          ) : (
+            <>
+              {description && (
+                <div className="mb-1.5 flex flex-col gap-1">
+                  <p className="m-0 break-words text-[12.5px] leading-relaxed text-[var(--fg)]">
+                    {description.summary}
+                  </p>
+                  {description.keyPoints.length > 0 && (
+                    <ul aria-label="핵심 동작" className="m-0 flex list-disc flex-col gap-0.5 pl-4 text-[11.5px] leading-relaxed text-[var(--fg-2)]">
+                      {(more ? description.keyPoints : description.keyPoints.slice(0, 3)).map((point, idx) => (
+                        <li key={idx} className="break-words">{point}</li>
+                      ))}
+                    </ul>
+                  )}
+                  {more && description.detailsMd && (
+                    <p className="muted m-0 mt-1 whitespace-pre-wrap break-words text-[11.5px] leading-relaxed">
+                      {description.detailsMd}
+                    </p>
+                  )}
+                </div>
+              )}
+              {!description && overview?.documentation && (
+                <p className="muted m-0 break-words text-xs leading-relaxed">
+                  <span className="dim mr-1">소스 설명 · L{overview.documentation.line}</span>
+                  {overview.documentation.text}
+                </p>
+              )}
+              {node?.signature && <p className="mono m-0 mt-1 break-words text-[11px] text-[var(--fg-2)]">{node.signature}</p>}
+              {(!description || more) && visibleFacts.length > 0 && (
+                <ul aria-label="정적 분석 근거" className="m-0 my-1 flex list-none flex-col gap-0.5 p-0 text-xs">
+                  {visibleFacts.map((fact) => (
+                    <li key={`${fact.kind}:${fact.text}`} className="flex gap-2">
+                      <span className="dim shrink-0">{FACT_LABEL[fact.kind]} · L{fact.line}</span>
+                      <code className="min-w-0 break-words text-[var(--fg-2)]">{fact.text}</code>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {!description && (!overview || outEdges.length > 0 || inEdges.length > 0 || inspected.outgoingEdges.some((edge) => edge.kind === 'contains')) && (
+                <p className="muted m-0 break-words text-xs leading-relaxed">{describeCodeNode(inspected)}</p>
+              )}
+              {!description && !overview && filePath && ['typescript', 'javascript', 'python'].includes(node?.language ?? '') && (
+                <p className="dim m-0 mt-1 text-[11px]">동작 근거는 저장된 분석에서 확인되지 않았습니다.</p>
+              )}
+            </>
+          )}
+        </section>
+      )}
 
       {country ? (
         <div className="flex flex-col gap-1">
@@ -174,7 +328,12 @@ export const SelectionCard: React.FC<SelectionCardProps> = ({ projectSlug, nodeK
         <div className="flex flex-col gap-2 border-t border-[var(--line)] pt-2.5">
           {!country && (
             <>
-              {node?.signature && <div className="mono rounded bg-[var(--bg-2)] p-1.5 text-[11px] text-[var(--fg-2)]">{node.signature}</div>}
+              {documented && (
+                <div>
+                  <div className="sec">소스에 적힌 설명</div>
+                  <p className="muted m-0 break-words text-xs leading-relaxed">{documented}</p>
+                </div>
+              )}
               <div className="sec">코드</div>
               {renderCode()}
             </>

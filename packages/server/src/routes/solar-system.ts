@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import {
+  buildSolarDisplayPlanets,
   CreateExternalServiceInputSchema,
   UpdateExternalServiceInputSchema,
 } from '@devatlas/shared';
@@ -7,12 +8,13 @@ import type { CoreContext } from '@devatlas/core';
 import { requireScope } from '../auth-middleware.js';
 
 export function registerSolarSystemRoutes(app: FastifyInstance, core: CoreContext): void {
-  // 전체 워크스페이스 태양계(행성 + 외부 서비스 위성) 조회
-  app.get(
+  // 기본 응답은 앱에 표시할 태양계이며, 프로젝트 단위 화면은 명시적으로 전체를 요청한다.
+  app.get<{ Querystring: { view?: string } }>(
     '/api/v1/solar-system',
     { preHandler: requireScope(core, 'read') },
-    async () => {
-      return core.solarSystem.getSolarSystem();
+    async (req) => {
+      const overview = core.solarSystem.getSolarSystem();
+      return req.query.view === 'projects' ? overview : { ...overview, planets: buildSolarDisplayPlanets(overview.planets) };
     },
   );
 

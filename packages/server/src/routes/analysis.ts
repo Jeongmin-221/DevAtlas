@@ -1,5 +1,9 @@
+import { WORKSPACE_JOB_TYPE } from '../workspace-runner.js';
 import type { FastifyInstance } from 'fastify';
-import type { CodeEdgeKind } from '@devatlas/shared';
+import {
+  UpsertCodeNodeDescriptionInputSchema,
+  type CodeEdgeKind,
+} from '@devatlas/shared';
 import type { CoreContext } from '@devatlas/core';
 import { requireScope } from '../auth-middleware.js';
 
@@ -88,6 +92,45 @@ export function registerAnalysisRoutes(app: FastifyInstance, core: CoreContext):
     },
   );
 
+  app.get<{ Params: { projectId: string } }>(
+    '/api/v1/projects/:projectId/nodes/descriptions',
+    { preHandler: requireScope(core, 'read') },
+    async (req, reply) => {
+      const project = core.projects.resolveProject(req.params.projectId);
+      if (!project) return reply.code(404).send({ error: 'Project not found' });
+      return { descriptions: core.codeGraph.listNodeDescriptions(project.id) };
+    },
+  );
+
+  app.put<{ Params: { projectId: string } }>(
+    '/api/v1/projects/:projectId/nodes/description',
+    { preHandler: requireScope(core, 'write') },
+    async (req, reply) => {
+      const project = core.projects.resolveProject(req.params.projectId);
+      if (!project) return reply.code(404).send({ error: 'Project not found' });
+      const parsed = UpsertCodeNodeDescriptionInputSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return reply.code(400).send({ error: parsed.error.flatten() });
+      }
+      const actor = req.principal?.name ?? 'web';
+      const description = core.codeGraph.upsertNodeDescription(project.id, parsed.data, actor);
+      return { description };
+    },
+  );
+
+  app.delete<{ Params: { projectId: string }; Querystring: { key?: string } }>(
+    '/api/v1/projects/:projectId/nodes/description',
+    { preHandler: requireScope(core, 'write') },
+    async (req, reply) => {
+      const project = core.projects.resolveProject(req.params.projectId);
+      if (!project) return reply.code(404).send({ error: 'Project not found' });
+      const key = req.query.key?.trim();
+      if (!key) return reply.code(400).send({ error: 'Missing query parameter: key' });
+      const deleted = core.codeGraph.deleteNodeDescription(project.id, key);
+      return { deleted };
+    },
+  );
+
   app.get<{
     Params: { projectId: string };
     Querystring: { key?: string; depth?: string; direction?: 'both' | 'upstream' | 'downstream'; kinds?: string };
@@ -121,7 +164,7 @@ export function registerAnalysisRoutes(app: FastifyInstance, core: CoreContext):
     { preHandler: requireScope(core, 'read') },
     async (req, reply) => {
       const job = core.jobs.getById(req.params.jobId);
-      if (!job) return reply.code(404).send({ error: 'Job not found' });
+      if (!job || job.type === WORKSPACE_JOB_TYPE) return reply.code(404).send({ error: 'Job not found' });
       return { job };
     },
   );
@@ -132,7 +175,7 @@ export function registerAnalysisRoutes(app: FastifyInstance, core: CoreContext):
     { preHandler: requireScope(core, 'read') },
     async (req, reply) => {
       const job = core.jobs.getById(req.params.jobId);
-      if (!job) return reply.code(404).send({ error: 'Job not found' });
+      if (!job || job.type === WORKSPACE_JOB_TYPE) return reply.code(404).send({ error: 'Job not found' });
 
       reply.raw.writeHead(200, {
         'Content-Type': 'text/event-stream',

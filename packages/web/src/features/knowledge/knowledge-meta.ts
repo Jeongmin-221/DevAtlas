@@ -33,10 +33,10 @@ export function docCategoryLabel(cat: DocumentCategory | null | undefined): stri
 }
 
 /** 지식 항목이 도서관 어느 층·구획에 꽂히는지 (LIBRARY_FLOOR_CONFIG 선언 그대로) */
-export function locateInLibrary(item: KnowledgeItem): { floor: number; code: string; floorTitle: string; wing: string; color: string } | null {
+export function locateInLibrary(item: KnowledgeItem): { floor: number; code: string; floorTitle: string; wingId: string; wing: string; color: string } | null {
   for (const f of LIBRARY_FLOOR_CONFIG) {
     for (const w of f.wings) {
-      if (w.matches(item)) return { floor: f.floorNumber, code: f.code, floorTitle: f.title, wing: w.label, color: f.accentColor };
+      if (w.matches(item)) return { floor: f.floorNumber, code: f.code, floorTitle: f.title, wingId: w.id, wing: w.label, color: f.accentColor };
     }
   }
   return null;

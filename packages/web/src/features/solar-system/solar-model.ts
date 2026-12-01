@@ -2,8 +2,11 @@ import type {
   ExternalService,
   ExternalServiceCategory,
   SolarPlanetSummary,
+  SolarProjectGroup,
   SolarSystemOverview,
 } from '@devatlas/shared';
+import { buildSolarDisplayPlanets } from '@devatlas/shared';
+export { getSolarProjectGroups, type SolarProjectGroup } from '@devatlas/shared';
 
 export interface SatelliteNode {
   id: string;
@@ -42,6 +45,7 @@ export interface PlanetBiomePalette {
 
 export interface SolarPlanetRenderModel {
   summary: SolarPlanetSummary;
+  group?: SolarProjectGroup;
   /** 서버 영속 배치 좌표(orbitRadius 기준) */
   x: number;
   z: number;
@@ -153,7 +157,8 @@ export const PLANET_BIOMES: PlanetBiomePalette[] = [
  */
 export function computePlanetRadius(fileCount: number): number {
   const raw = 1.05 + Math.log2(Math.max(0, fileCount) + 2) * 0.19;
-  return Math.round(Math.min(2.35, Math.max(1.05, raw)) * 100) / 100;
+  const scaled = Math.min(2.35, Math.max(1.05, raw)) * 0.78;
+  return Math.round(scaled * 100) / 100;
 }
 
 export function computeCivilizationTier(summary: SolarPlanetSummary): 0 | 1 | 2 | 3 {
@@ -256,12 +261,16 @@ export function computeDisplayOrbitRadius(rank: number): number {
 }
 
 export function buildSolarSystemRenderModels(overview: SolarSystemOverview): SolarPlanetRenderModel[] {
+  const visiblePlanets = buildSolarDisplayPlanets(overview.planets);
   // 영속 orbitIndex 순서를 그대로 유지한 표시 순위 (동률은 projectId로 결정적 정렬)
-  const ranked = [...overview.planets].sort(
+  const ranked = [...visiblePlanets].sort(
     (a, b) => a.orbitIndex - b.orbitIndex || a.projectId.localeCompare(b.projectId),
   );
   const rankOf = new Map(ranked.map((p, i) => [p.projectId, i]));
-  return overview.planets.map((summary) => {
+  return visiblePlanets.map((summary) => {
+    const members = summary.members;
+    const anchor = members?.[0];
+    const group = anchor && members ? { anchor, name: summary.project.name, members } : undefined;
     const displayOrbitRadius = computeDisplayOrbitRadius(rankOf.get(summary.projectId) ?? 0);
     const radius = computePlanetRadius(summary.fileCount);
     const x = Math.cos(summary.angleRad) * summary.orbitRadius;
@@ -275,6 +284,7 @@ export function buildSolarSystemRenderModels(overview: SolarSystemOverview): Sol
     );
     return {
       summary,
+      group,
       x,
       z,
       displayOrbitRadius,

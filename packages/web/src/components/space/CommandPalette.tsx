@@ -154,10 +154,7 @@ export const CommandPalette: React.FC = () => {
   const close = () => setOpen(false);
 
   const onKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      close();
-    } else if (e.key === 'ArrowDown') {
+    if (e.key === 'ArrowDown') {
       e.preventDefault();
       setCursor((c) => Math.min(items.length - 1, c + 1));
     } else if (e.key === 'ArrowUp') {

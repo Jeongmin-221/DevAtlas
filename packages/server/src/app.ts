@@ -14,11 +14,14 @@ import { registerLinkAndSearchRoutes } from './routes/links-search.js';
 import { registerMcpHttpRoutes } from './routes/mcp-http.js';
 import { registerProjectRoutes } from './routes/projects.js';
 import { registerSolarSystemRoutes } from './routes/solar-system.js';
+import { registerWorkspaceRoutes } from './routes/workspace.js';
+import { workspaceRunnerFromEnv, type WorkspaceRunner } from './workspace-runner.js';
 import { registerWikiRoutes } from './routes/wiki.js';
 
 export interface CreateServerOptions {
   webDistDir?: string;
   logger?: boolean;
+  workspaceRunner?: WorkspaceRunner | null;
 }
 
 export async function createServerApp(
@@ -57,6 +60,7 @@ export async function createServerApp(
   registerAnalysisRoutes(app, core);
   registerKnowledgeRoutes(app, core);
   registerWorkSessionRoutes(app, core);
+  registerWorkspaceRoutes(app, core, options?.workspaceRunner === undefined ? workspaceRunnerFromEnv() : options.workspaceRunner);
   registerWikiRoutes(app, core);
   registerLinkAndSearchRoutes(app, core);
   registerMcpHttpRoutes(app, core);
@@ -72,6 +76,10 @@ export async function createServerApp(
       prefix: '/',
       wildcard: false,
     });
+
+    if (fs.existsSync(path.join(webDistDir, 'mobile', 'index.html'))) {
+      app.get('/mobile', async (_req, reply) => reply.redirect('/mobile/'));
+    }
 
     app.setNotFoundHandler((req, reply) => {
       if (req.url.startsWith('/api/') || req.url.startsWith('/mcp')) {

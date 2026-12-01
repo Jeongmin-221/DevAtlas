@@ -3,6 +3,7 @@ import { AnalysisService } from './services/analysis-service.js';
 import { AuthService } from './services/auth-service.js';
 import { CodeGraphService } from './services/code-graph-service.js';
 import { CodeWorldService } from './services/code-world-service.js';
+import { GitActivityService } from './services/git-activity-service.js';
 import { JobRunner } from './services/job-runner.js';
 import { WorkSessionService } from './services/work-session-service.js';
 import { KnowledgeService } from './services/knowledge-service.js';
@@ -29,6 +30,7 @@ export interface CoreContext {
   sessions: WorkSessionService;
   wiki: WikiService;
   jobs: JobRunner;
+  git: GitActivityService;
   analysis: AnalysisService;
   bootstrapTokenGenerated: string | null;
   close: () => void;
@@ -59,6 +61,7 @@ export function createCoreContext(
   const knowledge = new KnowledgeService(database, artifacts, links, search);
   const wiki = new WikiService(database, projects, codeGraph, links, search);
   const jobs = new JobRunner(database);
+  const git = new GitActivityService(config);
   const analysis = new AnalysisService(projects, codeGraph, codeWorld, solarSystem, knowledge, wiki, jobs, database);
 
   let bootstrapTokenGenerated: string | null = null;
@@ -85,6 +88,7 @@ export function createCoreContext(
     sessions,
     wiki,
     jobs,
+    git,
     analysis,
     bootstrapTokenGenerated,
     close: () => { jobs.close(); database.checkpointAndClose(); },

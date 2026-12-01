@@ -5,6 +5,7 @@ import type { WikiBlockInput, WikiCategory, WikiPage, WikiProvenance } from '@de
 import { api } from '../../api/client';
 import { EntityMarkdown } from '../../components/EntityMarkdown';
 import { GovBadge, useIsMobile } from '../../components/space/primitives';
+import { isEditableEventTarget, isPlainEscapeEvent } from '../../components/space/escape-navigation';
 import { useProjectMetas } from '../../components/space/project-meta';
 import { useWorkspaceStore } from '../../stores/workspace';
 
@@ -101,18 +102,19 @@ export const WikiSheet: React.FC<WikiSheetProps> = ({ projectSlug }) => {
     }
   }, [pendingNewWikiRef, clearPendingRefs]);
 
-  // Esc = 닫기 (이전 카메라의 Code World로 복귀)
+  // Esc = 모바일 목차 닫기 → 편집 종료 → 시트 닫기 (이전 카메라의 Code World로 복귀)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
+      if (!isPlainEscapeEvent(e) || isEditableEventTarget(e.target)) return;
       if (useWorkspaceStore.getState().searchModalOpen || useWorkspaceStore.getState().settingsOpen) return;
-      const t = e.target as HTMLElement | null;
-      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')) return;
-      closeWiki();
+      e.preventDefault();
+      if (mobileNavOpen) setMobileNavOpen(false);
+      else if (editingMode !== 'none') setEditingMode('none');
+      else closeWiki();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [closeWiki]);
+  }, [closeWiki, editingMode, mobileNavOpen]);
 
   const syncFactsMutation = useMutation({
     mutationFn: () => api.wiki.syncFacts(projectSlug),

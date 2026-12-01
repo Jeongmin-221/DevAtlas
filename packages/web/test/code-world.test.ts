@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import type { CodeGraph, KnowledgeItem, WikiPage } from '@devatlas/shared';
-import { buildCodeWorldModel, routeRoadPathBFS } from '../src/features/code-world/world-model.js';
+import type { CodeGraph, KnowledgeItem, SolarPlanetSummary, WikiPage } from '@devatlas/shared';
+import { buildCodeWorldModel, defaultShowAuxiliary, routeRoadPathBFS } from '../src/features/code-world/world-model.js';
+import { buildProjectGroupWorld } from '../src/features/code-world/project-group-world.js';
 import { populateKnowledgeLibrary } from '../src/features/knowledge/knowledge-library-model.js';
 
 const sampleGraph: CodeGraph = {
@@ -207,6 +208,41 @@ const sampleWiki: WikiPage[] = [
 ];
 
 describe('Phase 1.2 Code World & Knowledge Library models', () => {
+  it('shows auxiliary files by default only when they are the entire project', () => {
+    expect(defaultShowAuxiliary(sampleGraph)).toBe(false);
+    const auxiliaryOnly = { ...sampleGraph, nodes: sampleGraph.nodes.map((node) => ({
+      ...node, metadata: { ...node.metadata, fileClass: 'auxiliary_code' },
+    })) };
+    expect(defaultShowAuxiliary(auxiliaryOnly)).toBe(true);
+    const world = buildCodeWorldModel(auxiliaryOnly, [], {
+      allowedEdgeKinds: new Set(), showAuxiliary: defaultShowAuxiliary(auxiliaryOnly),
+    });
+    expect(world.cityById.size).toBeGreaterThan(0);
+  });
+
+  it('uses actual representative cities in the group without changing the original worlds', () => {
+    const source = buildCodeWorldModel(sampleGraph, sampleWiki, { allowedEdgeKinds: new Set(['imports', 'calls']) });
+    const members = ['arena', 'mc-server', 'mineflayer'].map((slug, index) => ({
+      project: { slug, name: slug }, biomeIndex: index, planetSeed: index, fileCount: 4, symbolCount: 1,
+    }) as SolarPlanetSummary);
+    const group = { name: 'Minecraft Shorts', anchor: members[0]!, members };
+    const overview = buildProjectGroupWorld(group, [source, source, null]);
+    const sourceCity = [...source.cityById.values()].find((city) => city.name === 'towers')!;
+    expect(overview.countries.map((country) => country.key)).toEqual(['arena', 'mc-server', 'mineflayer']);
+    expect(overview.cityById.size).toBe(2);
+    for (const country of overview.countries.slice(0, 2)) {
+      const city = country.cities[0]!;
+      expect(city).toMatchObject({ name: sourceCity.name, streetGrid: sourceCity.streetGrid, countryKey: country.key });
+      expect(city.buildings.map((building) => building.canonicalKey)).toEqual(sourceCity.buildings.map((building) => building.canonicalKey));
+      expect(city.buildings[0]?.worldX).toBe(city.worldX + sourceCity.buildings[0]!.x);
+    }
+    expect(overview.buildingByKey.size).toBe(4);
+    expect(overview.countries[2]?.cities).toEqual([]);
+    expect(overview.flightRoutes).toEqual([]);
+    expect(source.cityById.get(sourceCity.id)).toBe(sourceCity);
+    expect(sourceCity.busRoutes).toHaveLength(1);
+  });
+
   it('maps countries, cities (with deep folders), buildings, wiki libraries, and airplane/train/bus routes accurately', () => {
     const world = buildCodeWorldModel(sampleGraph, sampleWiki, {
       allowedEdgeKinds: new Set(['imports', 'calls']),

@@ -145,10 +145,10 @@ export class JobRunner {
     return row ? this.mapRow(row) : null;
   }
 
-  public listByProject(projectId: string, limit = 20): Job[] {
+  public listByProject(projectId: string, limit = 20, excludedType: string | null = null): Job[] {
     const rows = this.database.db
-      .prepare('SELECT * FROM jobs WHERE project_id = ? ORDER BY created_at DESC LIMIT ?')
-      .all(projectId, limit) as unknown as JobRow[];
+      .prepare('SELECT * FROM jobs WHERE project_id = ? AND (? IS NULL OR type != ?) ORDER BY created_at DESC LIMIT ?')
+      .all(projectId, excludedType, excludedType, limit) as unknown as JobRow[];
     return rows.map((r) => this.mapRow(r));
   }
 

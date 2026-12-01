@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { makeDirKey, makeFileKey, makeSymbolKey, normalizePosixPath } from '@devatlas/shared';
+import { makeDirKey, makeFileKey, makeSymbolKey, normalizePosixPath, type CodeOverview } from '@devatlas/shared';
+import { collectCodeFacts, describeDocumentation } from '../code-overview.js';
 import type { AnalyzedEdge, AnalyzedNode, AnalyzerContext, LanguageAnalyzer, ScannedFile } from '../types.js';
 
 interface TreeSitterNode {
@@ -123,6 +124,62 @@ function extractCallsFromTreeSitterNode(
   }
 }
 
+function showExpression(node: TreeSitterNode | null | undefined, depth = 0): string | undefined {
+  if (!node || depth >= 5) return;
+  if (/^(identifier|attribute)$/.test(node.type) && /^[\w.]+$/u.test(node.text)) return node.text;
+  if (['true', 'false', 'none', 'integer', 'float'].includes(node.type)) return node.text;
+  if (node.type === 'call') {
+    const target = showExpression(node.childForFieldName('function'), depth + 1);
+    return target && `${target}()`;
+  }
+  if (node.type === 'await' || node.type === 'not_operator') {
+    const value = showExpression(node.namedChildren[0], depth + 1);
+    return value && `${node.type === 'await' ? 'await' : 'not'} ${value}`;
+  }
+  if (node.type === 'comparison_operator' || node.type === 'boolean_operator') {
+    const [left, right, ...rest] = node.namedChildren;
+    if (!left || !right || rest.length) return;
+    const operator = node.text.slice(left.text.length, node.text.length - right.text.length).trim();
+    const start = showExpression(left, depth + 1);
+    const end = showExpression(right, depth + 1);
+    if (start && end && /^(and|or|is(?: not)?|in|not in|[!<>=]=?|<>)$/.test(operator)) return `${start} ${operator} ${end}`;
+  }
+  return ({ string: '문자열', concatenated_string: '문자열', dictionary: '딕셔너리', list: '리스트', tuple: '튜플' } as Record<string, string>)[node.type];
+}
+
+function pythonOverview(body: TreeSitterNode | null, extractFlow = true): CodeOverview | undefined {
+  if (!body) return;
+  const { facts, add } = collectCodeFacts();
+  const first = body.namedChildren.find((node) => node.type !== 'comment');
+  const doc = first?.type === 'expression_statement' ? first.namedChildren[0] : undefined;
+  const rawDoc = doc?.type === 'string' ? doc.text.match(/^[rRuU]?("""|'''|"|')([\s\S]*)\1$/)?.[2] : undefined;
+  const documentation = rawDoc && doc ? describeDocumentation(rawDoc, doc.startPosition.row + 1) : undefined;
+
+  const visit = (node: TreeSitterNode) => {
+    if (['function_definition', 'class_definition', 'decorated_definition', 'lambda'].includes(node.type)) return;
+    const line = node.startPosition.row + 1;
+    const expression = node.namedChildren[0];
+    if (node.type === 'if_statement' || node.type === 'elif_clause') {
+      add('branch', showExpression(node.childForFieldName('condition')) ?? '조건 검사', line);
+    } else if (node.type === 'return_statement') {
+      add('return', expression ? showExpression(expression) ?? '표현식' : '값 없이 종료', line);
+    } else if (node.type === 'raise_statement') {
+      add('throw', expression ? showExpression(expression) ?? '예외 값' : '현재 예외 다시 발생', line);
+    } else if (node.type === 'await') {
+      add('await', showExpression(expression), line);
+    } else if (node.type === 'call') {
+      add('call', showExpression(node), line);
+    } else if (node.type === 'assignment' || node.type === 'augmented_assignment') {
+      const target = node.childForFieldName('left');
+      if (target?.type === 'attribute') add('write', showExpression(target), line);
+    }
+    for (const child of node.namedChildren) visit(child);
+  };
+
+  if (extractFlow) visit(body);
+  return documentation || facts.length ? { documentation, facts } : undefined;
+}
+
 export class PythonAnalyzer implements LanguageAnalyzer {
   public readonly id = 'python';
 
@@ -144,6 +201,7 @@ export class PythonAnalyzer implements LanguageAnalyzer {
       const dirPosix = path.posix.dirname(file.relativePath);
       const parentKey = dirPosix === '.' ? file.categoryKey : makeDirKey(dirPosix);
       const totalLines = file.content.split(/\r?\n/).length;
+      const tree = parser?.parse(file.content);
 
       nodes.push({
         canonicalKey: fileKey,
@@ -158,7 +216,11 @@ export class PythonAnalyzer implements LanguageAnalyzer {
         signature: null,
         exported: false,
         contentHash: file.contentHash,
-        metadata: { sizeBytes: file.sizeBytes, parser: parser ? 'tree-sitter-wasm' : 'fallback' },
+        metadata: {
+          sizeBytes: file.sizeBytes,
+          parser: tree ? 'tree-sitter-wasm' : 'fallback',
+          codeOverview: tree ? pythonOverview(tree.rootNode) : undefined,
+        },
       });
 
       const info: PythonFileParsed = {
@@ -173,8 +235,8 @@ export class PythonAnalyzer implements LanguageAnalyzer {
       };
       parsedByPath.set(file.relativePath, info);
 
-      if (parser) {
-        this.parseWithTreeSitter(parser, info, context.fileByPath, nodes, edges);
+      if (tree) {
+        this.parseWithTreeSitter(tree.rootNode, info, context.fileByPath, nodes, edges);
       } else {
         this.parseWithFallback(info, context.fileByPath, nodes, edges);
       }
@@ -265,14 +327,12 @@ export class PythonAnalyzer implements LanguageAnalyzer {
   }
 
   private parseWithTreeSitter(
-    parser: TreeSitterParser,
+    root: TreeSitterNode,
     info: PythonFileParsed,
     fileByPath: Map<string, ScannedFile>,
     nodes: AnalyzedNode[],
     edges: AnalyzedEdge[],
   ): void {
-    const tree = parser.parse(info.file.content);
-
     const handleStatement = (stmt: TreeSitterNode): void => {
       if (stmt.type === 'decorated_definition') {
         const inner = stmt.namedChildren.find(
@@ -354,6 +414,7 @@ export class PythonAnalyzer implements LanguageAnalyzer {
           signature: `class ${className}`,
           exported: !className.startsWith('_'),
           contentHash: hashSnippet(stmt.text),
+          metadata: { codeOverview: pythonOverview(stmt.childForFieldName('body'), false) },
         });
         edges.push({
           sourceKey: info.fileKey,
@@ -403,6 +464,7 @@ export class PythonAnalyzer implements LanguageAnalyzer {
               signature: `def ${className}.${methodName}${paramsNode?.text ?? '()'}`.slice(0, 240),
               exported: !methodName.startsWith('_'),
               contentHash: hashSnippet(fnNode.text),
+              metadata: { codeOverview: pythonOverview(fnNode.childForFieldName('body')) },
             });
             edges.push({
               sourceKey: classKey,
@@ -441,6 +503,7 @@ export class PythonAnalyzer implements LanguageAnalyzer {
           signature: `def ${fnName}${paramsNode?.text ?? '()'}`.slice(0, 240),
           exported: !fnName.startsWith('_'),
           contentHash: hashSnippet(stmt.text),
+          metadata: { codeOverview: pythonOverview(stmt.childForFieldName('body')) },
         });
         edges.push({
           sourceKey: info.fileKey,
@@ -456,7 +519,7 @@ export class PythonAnalyzer implements LanguageAnalyzer {
       }
     };
 
-    for (const stmt of tree.rootNode.namedChildren) {
+    for (const stmt of root.namedChildren) {
       handleStatement(stmt);
     }
   }

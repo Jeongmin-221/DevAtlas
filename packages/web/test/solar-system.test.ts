@@ -37,8 +37,12 @@ function makePlanet(services: ExternalService[]): SolarPlanetSummary {
       description: 'Test project',
       sourceType: 'local',
       rootPath: '/srv/devatlas',
-      gitRemoteUrl: null,
+      remoteUrl: null,
       defaultBranch: 'main',
+      repoFingerprint: null,
+      syncStatus: 'idle',
+      lastSyncedAt: null,
+      config: {},
       createdAt: '2026-11-26T00:00:00Z',
       updatedAt: '2026-11-26T00:00:00Z',
     },
@@ -57,10 +61,46 @@ describe('Solar System & External Service Satellites model', () => {
     const medium = computePlanetRadius(50);
     const huge = computePlanetRadius(50000);
 
-    expect(tiny).toBeGreaterThanOrEqual(1.05);
+    expect(tiny).toBe(0.97);
     expect(medium).toBeGreaterThan(tiny);
     expect(huge).toBeGreaterThanOrEqual(medium);
-    expect(huge).toBeLessThanOrEqual(2.35);
+    expect(huge).toBe(1.83);
+  });
+
+  it('keeps hidden projects out of the solar render model while retaining the project data', () => {
+    const visible = makePlanet([]);
+    const hidden: SolarPlanetSummary = {
+      ...makePlanet([]), projectId: 'prj_hidden', orbitIndex: 2,
+      project: { ...visible.project, id: 'prj_hidden', slug: 'hidden', config: { hideFromSolarSystem: true } },
+    };
+    const overview: SolarSystemOverview = { satelliteGroupThreshold: 4, planets: [visible, hidden] };
+    const models = buildSolarSystemRenderModels(overview);
+    expect(models.map(({ summary }) => summary.projectId)).toEqual([visible.projectId]);
+    expect(overview.planets).toEqual([visible, hidden]);
+  });
+
+  it('renders one planet for three project countries without merging their data', () => {
+    const anchor = makePlanet([]);
+    const members: SolarPlanetSummary[] = [anchor.project.slug, 'server', 'library'].map((slug, order) => ({
+      ...anchor,
+      projectId: `prj_${order}`,
+      orbitIndex: order + 1,
+      fileCount: order + 1,
+      project: { ...anchor.project, id: `prj_${order}`, slug, config: { solarGroup: anchor.project.slug } },
+    }));
+    const overview: SolarSystemOverview = { satelliteGroupThreshold: 4, planets: members };
+    members[0]!.project.config.solarGroupName = '  minecraft shorts  ';
+    const models = buildSolarSystemRenderModels(overview);
+    expect(models).toHaveLength(1);
+    expect(models[0]?.summary).toMatchObject({ projectId: 'prj_0', countryCount: 3, fileCount: 6 });
+    expect(models[0]?.summary.project.name).toBe('minecraft shorts');
+    expect(models[0]?.group?.name).toBe('minecraft shorts');
+    expect(models[0]?.group?.members[0]?.project.name).toBe(anchor.project.name);
+    expect(models[0]?.group?.members).toEqual(members);
+    expect(overview.planets.map((planet) => planet.fileCount)).toEqual([1, 2, 3]);
+
+    const missingAnchor = buildSolarSystemRenderModels({ ...overview, planets: members.slice(1) });
+    expect(missingAnchor.map((planet) => planet.summary.project.slug)).toEqual(['server', 'library']);
   });
 
   it('renders individual satellites when count <= threshold and groups by category when count > threshold', () => {

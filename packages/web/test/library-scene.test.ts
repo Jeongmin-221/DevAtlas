@@ -1,4 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import type { KnowledgeItem } from '@devatlas/shared';
+import { locateInLibrary } from '../src/features/knowledge/knowledge-meta.js';
+import { populateKnowledgeLibrary } from '../src/features/knowledge/knowledge-library-model.js';
 import { layoutWingShelves, REAL_BOOKS_PER_CASE } from '../src/features/knowledge/library-scene.js';
 
 describe('3D library shelf layout', () => {
@@ -23,4 +26,15 @@ describe('3D library shelf layout', () => {
     expect(huge.freeCases.length).toBe(huge.wallCases.length);
     expect(huge.capacity).toBeLessThan(10_000);
   });
+});
+
+it('lists each document once and respects its explicit category over its type', () => {
+  const categorized = { id: 'report', type: 'decision', docCategory: 'work_report' } as KnowledgeItem;
+  const other = { id: 'other', type: 'note', docCategory: 'other_doc' } as KnowledgeItem;
+  const note = { id: 'note', type: 'note', docCategory: null } as KnowledgeItem;
+  const floors = populateKnowledgeLibrary([categorized, other, note]);
+  const wings = floors.flatMap((floor) => floor.wings);
+  expect(wings.flatMap((wing) => wing.items)).toEqual([categorized, note, other]);
+  expect(locateInLibrary(categorized)?.wingId).toBe('3f-reports');
+  expect(locateInLibrary(other)?.wingId).toBe('5f-other');
 });

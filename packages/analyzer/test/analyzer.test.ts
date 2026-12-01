@@ -29,6 +29,64 @@ afterEach(() => {
 });
 
 describe('@devatlas/analyzer static analysis', () => {
+  it('anchors TypeScript documentation, branch, call, return and exception facts to source lines', async () => {
+    const root = createFixture({
+      'src/run.ts': [
+        '/** Loads the requested project. */',
+        'export async function load(input: string) {',
+        '  if (!input) throw new Error("private input value");',
+        '  const project = await repo.find(input);',
+        '  const callback = () => hiddenCall();',
+        '  app.get("/projects/:id", callback);',
+        '  return { project, ok: true };',
+        '}',
+      ].join('\n'),
+    });
+    const result = await analyzeCodebase(root);
+    const overview = result.nodes.find((node) => node.name === 'load')?.metadata?.codeOverview;
+    expect(overview).toMatchObject({
+      documentation: { text: 'Loads the requested project.', line: 1 },
+      facts: expect.arrayContaining([
+        { kind: 'branch', text: '!input', line: 3 },
+        { kind: 'throw', text: 'Error', line: 3 },
+        { kind: 'await', text: 'repo.find()', line: 4 },
+        { kind: 'route', text: 'GET /projects/:id', line: 6 },
+        { kind: 'return', text: '객체 { project, ok }', line: 7 },
+      ]),
+    });
+    expect(JSON.stringify(overview)).not.toMatch(/hiddenCall|private input value/);
+    expect(overview).not.toMatchObject({ facts: expect.arrayContaining([{ kind: 'call', text: 'repo.find()', line: 4 }]) });
+  });
+
+  it('keeps Python docstrings and execution facts scoped to their declaration', async () => {
+    const root = createFixture({
+      'src/load.py': [
+        '"""Project reader module."""',
+        'async def load(item):',
+        '    """Read a project from storage."""',
+        '    if item is not None:',
+        '        return await repo.fetch(item)',
+        '    def nested():',
+        '        return hidden_call()',
+        '    raise ValueError("private input value")',
+      ].join('\n'),
+    });
+    const result = await analyzeCodebase(root);
+    const file = result.nodes.find((node) => node.canonicalKey === 'file:src/load.py');
+    const overview = result.nodes.find((node) => node.name === 'load')?.metadata?.codeOverview;
+    expect(file?.metadata?.codeOverview).toEqual({ documentation: { text: 'Project reader module.', line: 1 }, facts: [] });
+    expect(overview).toMatchObject({
+      documentation: { text: 'Read a project from storage.', line: 3 },
+      facts: expect.arrayContaining([
+        { kind: 'branch', text: 'item is not None', line: 4 },
+        { kind: 'await', text: 'repo.fetch()', line: 5 },
+        { kind: 'return', text: 'await repo.fetch()', line: 5 },
+        { kind: 'throw', text: 'ValueError()', line: 8 },
+      ]),
+    });
+    expect(JSON.stringify(overview)).not.toMatch(/hidden_call|private input value/);
+  });
+
   it('analyzes TypeScript files, classes, functions, imports, inheritance, and static calls accurately', async () => {
     const root = createFixture({
       '.gitignore': 'ignored_dir/\n*.tmp\n',

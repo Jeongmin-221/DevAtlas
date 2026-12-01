@@ -1,6 +1,6 @@
 import React from 'react';
-import { Search, Settings } from 'lucide-react';
-import { spaceOf, useWorkspaceStore } from '../../stores/workspace';
+import { ClipboardList, Search, Settings } from 'lucide-react';
+import { spaceOf, useWorkspaceStore, type SpaceId } from '../../stores/workspace';
 import { LibraryIcon, Logo, SolarIcon, useIsMobile } from './primitives';
 
 interface SpaceNavProps {
@@ -8,7 +8,7 @@ interface SpaceNavProps {
 }
 
 /**
- * 상단 바 — 좌: 로고 · 중: 공간 탭 2개 · 우: 검색 · 설정 · 계정.
+ * 상단 바 — 좌: 로고 · 중: 공간 탭 · 우: 검색 · 설정 · 계정.
  * 데스크톱 44px 반투명, 모바일 56px(로고 · 탭 · 검색 · 설정).
  */
 export const SpaceNav: React.FC<SpaceNavProps> = ({ accountName }) => {
@@ -19,9 +19,10 @@ export const SpaceNav: React.FC<SpaceNavProps> = ({ accountName }) => {
   const mobile = useIsMobile();
   const space = spaceOf(activeView);
 
-  const tabs: Array<{ id: 'solar' | 'library'; label: string; icon: React.ReactNode }> = [
+  const tabs: Array<{ id: SpaceId; label: string; icon: React.ReactNode }> = [
     { id: 'solar', label: '태양계', icon: <SolarIcon size={mobile ? 15 : 14} /> },
     { id: 'library', label: '도서관', icon: <LibraryIcon size={mobile ? 15 : 14} /> },
+    { id: 'workspace', label: '작업공간', icon: <ClipboardList size={mobile ? 15 : 14} /> },
   ];
 
   if (mobile) {
@@ -50,9 +51,9 @@ export const SpaceNav: React.FC<SpaceNavProps> = ({ accountName }) => {
                 className={space === t.id ? 'on' : ''}
                 aria-current={space === t.id ? 'page' : undefined}
                 onClick={() => goSpace(t.id)}
-                style={{ height: 32, padding: '0 12px', fontSize: 13.5, borderRadius: 8 }}
+                style={{ height: 32, padding: '0 6px', fontSize: 12, borderRadius: 8 }}
               >
-                {t.icon}
+                <span className="hidden min-[380px]:inline-flex">{t.icon}</span>
                 {t.label}
               </button>
             ))}

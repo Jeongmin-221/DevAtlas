@@ -452,6 +452,7 @@ function buildCountryTerrain(
   index: number,
   theme: WorldBiomeTheme,
   quality: GraphicsQuality,
+  mapResolution: boolean,
 ): CountryTerrain {
   const seed = (country.seed ?? hashStr(country.key)) >>> 0;
   const variant = COUNTRY_VARIANTS[(index + (seed % 3)) % COUNTRY_VARIANTS.length]!;
@@ -466,7 +467,7 @@ function buildCountryTerrain(
   for (const l of links) landSegs.push(...polylineSegs(l.pts, 13, 14));
   const trackSegs: Seg[] = [];
   for (const l of links) trackSegs.push(...polylineSegs(l.pts, 0, 20));
-  const coreR = cities.length >= 3 ? R * 0.42 : 0;
+  const coreR = cities.length === 0 ? R * 0.6 : cities.length >= 3 ? R * 0.42 : 0;
   // 소국(도시 1~2개)은 원형 섬이 되지 않도록 시드 방향의 곶(headland) 로브를 덧붙여 실루엣과 언덕 공간 확보
   const lobes: Array<{ x: number; z: number; r: number }> = [];
   if (cities.length <= 2 && cities.length > 0) {
@@ -585,7 +586,7 @@ function buildCountryTerrain(
   };
 
   // 하이트필드 그리드
-  const cell = quality === 'high' ? 2.6 : 3.4;
+  const cell = mapResolution ? (quality === 'high' ? 3.9 : 5) : (quality === 'high' ? 2.6 : 3.4);
   const pad = 36;
   const minX = country.x - R - pad;
   const minZ = country.z - R - pad;
@@ -828,8 +829,9 @@ export function buildWorldTerrainPlan(
   world: CodeWorldModel,
   theme: WorldBiomeTheme,
   quality: GraphicsQuality,
+  options?: { mapResolution?: boolean },
 ): WorldTerrainPlan {
-  const countries = world.countries.map((c, idx) => buildCountryTerrain(c, idx, theme, quality));
+  const countries = world.countries.map((c, idx) => buildCountryTerrain(c, idx, theme, quality, options?.mapResolution ?? false));
   const byKey = new Map(countries.map((c) => [c.key, c]));
   const bounds = { minX: Infinity, maxX: -Infinity, minZ: Infinity, maxZ: -Infinity };
   for (const c of countries) {
@@ -996,7 +998,7 @@ export function createCountryTerrainMesh(ct: CountryTerrain, material: THREE.Mat
 }
 
 /** 바다 셰이더용 수심 텍스처 (R = 0..1 → 0..4.5 단위 깊이) */
-export function createOceanDepthMap(plan: WorldTerrainPlan): {
+export function createOceanDepthMap(plan: WorldTerrainPlan, resolution = plan.quality === 'high' ? 512 : 256): {
   texture: THREE.DataTexture;
   minX: number;
   minZ: number;
@@ -1008,7 +1010,7 @@ export function createOceanDepthMap(plan: WorldTerrainPlan): {
   const minZ = plan.bounds.minZ - margin;
   const sizeX = plan.bounds.maxX - plan.bounds.minX + margin * 2;
   const sizeZ = plan.bounds.maxZ - plan.bounds.minZ + margin * 2;
-  const res = plan.quality === 'high' ? 512 : 256;
+  const res = resolution;
   const data = new Uint8Array(res * res * 4);
   for (let j = 0; j < res; j += 1) {
     for (let i = 0; i < res; i += 1) {

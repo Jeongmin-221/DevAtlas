@@ -3,6 +3,11 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { ChevronLeft, Locate, Minus, Plane, Plus, TrainFront, Bus, X } from 'lucide-react';
 import { GovBadge, GovIcon, useIsMobile } from '../../components/space/primitives';
+import {
+  isEditableEventTarget,
+  isPlainEscapeEvent,
+  resolveCodeWorldEscapeAction,
+} from '../../components/space/escape-navigation';
 import type { CodeEdgeKind } from '@devatlas/shared';
 import {
   addAmbientCottage,
@@ -76,6 +81,13 @@ export interface GovernmentInfo {
   pages: Array<{ slug: string; title: string; category: string; stale: boolean }>;
 }
 
+export function setCardPosition(card: HTMLElement, x: number, y: number): void {
+  const left = `${Math.round(x)}px`;
+  const top = `${Math.round(y)}px`;
+  if (card.style.left !== left) card.style.left = left;
+  if (card.style.top !== top) card.style.top = top;
+}
+
 interface CodeWorldCanvasProps {
   world: CodeWorldModel;
   planetBiome?: PlanetBiomePalette;
@@ -84,16 +96,20 @@ interface CodeWorldCanvasProps {
   government: GovernmentInfo;
   selectedNodeKey: string | null;
   onSelectNode: (key: string | null) => void;
+  onOpenCountry?: (key: string) => void;
   onOpenWikiPage: (slug: string) => void;
   onStartNewWiki: (canonicalKey: string) => void;
   onBackToSolarSystem?: () => void;
+  backLabel?: string;
   animateTraffic?: boolean;
   /** 낮과 밤: auto = 약 5분 주기로 흐름, 나머지는 해당 시간대로 고정 */
   timeOfDay?: TimeOfDayMode;
   /** 선택 요소(건물·국가)의 화면 좌표 — 선택 카드를 요소 옆에 붙이기 위함 */
-  onSelectionAnchor?: (pos: { x: number; y: number } | null) => void;
+  onSelectionAnchor?: (pos: { x: number; y: number } | null, width: number, height: number) => void;
   /** 하단 도크 오른쪽 여백 등 공간 크롬이 차지하는 영역 */
   hideChrome?: boolean;
+  /** 상위 오버레이(위키 시트, 팝오버 등)가 열려 있을 때 Esc/단축키 처리 중지 */
+  escapeDisabled?: boolean;
 }
 
 /** 수도 = root 국가(없으면 파일 수가 가장 많은 국가)에서 건물이 가장 많은 도시 */
@@ -105,12 +121,10 @@ export function findCapitalCityId(world: CodeWorldModel): string | null {
   return [...pool.cities].sort((a, b) => b.buildings.length - a.buildings.length)[0]!.id;
 }
 
-interface ProjectedWorldLabel {
+interface WorldLabel {
   id: string;
   text: string;
   sub?: string;
-  x: number;
-  y: number;
   kind: 'country' | 'city' | 'building' | 'library' | 'government';
   highlighted: boolean;
 }
@@ -167,6 +181,7 @@ const FOG_DENSITY = 0.00095;
 
 function disposeGroup(obj: THREE.Object3D): void {
   obj.traverse((child) => {
+    if (child instanceof THREE.InstancedMesh) child.dispose();
     if (child.userData?.sharedAsset) return;
     if ('geometry' in child && child.geometry instanceof THREE.BufferGeometry) {
       child.geometry.dispose();
@@ -181,7 +196,7 @@ function disposeGroup(obj: THREE.Object3D): void {
 
 function clearGroup(group: THREE.Group): void {
   while (group.children.length > 0) {
-    const child = group.children.pop()!;
+    const child = group.children[group.children.length - 1]!;
     group.remove(child);
     disposeGroup(child);
   }
@@ -242,15 +257,24 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
   government,
   selectedNodeKey,
   onSelectNode,
+  onOpenCountry,
   onOpenWikiPage,
   onStartNewWiki,
   onBackToSolarSystem,
+  backLabel = '태양계',
   animateTraffic: animateTrafficProp,
   timeOfDay = 'auto',
   onSelectionAnchor,
   hideChrome = false,
+  escapeDisabled = false,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const labelElements = useRef(new Map<string, HTMLElement>());
+  const governmentCard = useRef<HTMLDivElement | null>(null);
+  const bindLabel = (id: string, el: HTMLElement | null) => {
+    if (el) labelElements.current.set(id, el);
+    else labelElements.current.delete(id);
+  };
   const biomeTheme = useMemo(() => resolveWorldBiomeTheme(planetBiome), [planetBiome]);
   const quality = useMemo(() => detectGraphicsQuality(), []);
 
@@ -260,13 +284,14 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
   const animateTraffic = animateTrafficProp ?? true;
   const [selectedGov, setSelectedGov] = useState<boolean>(false);
   const isMobile = useIsMobile();
-  const capitalCityId = useMemo(() => findCapitalCityId(world), [world]);
+  const isOverview = Boolean(onOpenCountry);
+  const capitalCityId = useMemo(() => isOverview ? null : findCapitalCityId(world), [world, isOverview]);
   const governmentRef = useRef(government);
   governmentRef.current = government;
   const govVisualKey = `${government.pageCount === 0 ? 'e' : 'w'}${government.staleCount > 0 ? 's' : ''}`;
   const [selectedRoute, setSelectedRoute] = useState<TransportRoute | null>(null);
   const [selectedLibrary, setSelectedLibrary] = useState<CityLibrary | null>(null);
-  const [labels, setLabels] = useState<ProjectedWorldLabel[]>([]);
+  const [labels, setLabels] = useState<WorldLabel[]>([]);
   const [kenneyPack, setKenneyPack] = useState<KenneyCityPack | null>(null);
 
   useEffect(() => {
@@ -284,7 +309,7 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
   const worldRef = useRef(world);
   worldRef.current = world;
   const terrainPlan = useMemo(
-    () => buildWorldTerrainPlan(worldRef.current, biomeTheme, quality),
+    () => buildWorldTerrainPlan(worldRef.current, biomeTheme, quality, { mapResolution: true }),
     [terrainSig, biomeTheme, quality],
   );
 
@@ -346,6 +371,7 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
     animateTraffic,
     timeOfDay,
     onSelectNode,
+    onOpenCountry,
     onSelectionAnchor,
   });
   stateRef.current = {
@@ -356,6 +382,7 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
     animateTraffic,
     timeOfDay,
     onSelectNode,
+    onOpenCountry,
     onSelectionAnchor,
   };
 
@@ -369,7 +396,6 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
     cityGroup: THREE.Group;
     overlayGroup: THREE.Group;
     countryHits: THREE.Object3D[];
-    detailLayers: THREE.Object3D[];
     artifacts: StaticWorldArtifacts | null;
     pickables: THREE.Object3D[];
     vehicles: AnimatedVehicle[];
@@ -393,9 +419,9 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
     camera.position.set(0, 160, 190);
 
     const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, quality === 'high' ? 2 : 1.5));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, quality === 'high' ? 1.75 : 1.25));
     renderer.setSize(width, height);
-    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.enabled = quality === 'high';
     renderer.shadowMap.type = quality === 'high' ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
     // 세계는 정적 → 그림자 맵은 시점(그림자 카메라)이 움직이거나 레이어가 재구성될 때만 다시 그림
     renderer.shadowMap.autoUpdate = false;
@@ -417,7 +443,7 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
     const hemi = new THREE.HemisphereLight(biomeTheme.hemiSky, biomeTheme.hemiGround, biomeTheme.hemiIntensity);
     scene.add(hemi);
     const sun = new THREE.DirectionalLight(biomeTheme.sunColor, biomeTheme.sunIntensity);
-    sun.castShadow = true;
+    sun.castShadow = false;
     const shadowRes = quality === 'high' ? 2048 : 1024;
     sun.shadow.mapSize.set(shadowRes, shadowRes);
     sun.shadow.bias = -0.0005;
@@ -448,7 +474,6 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
       cityGroup,
       overlayGroup,
       countryHits: [],
-      detailLayers: [],
       artifacts: null,
       pickables: [],
       vehicles: [],
@@ -504,6 +529,12 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
         return;
       }
       setSelectedGov(false);
+
+      // 통합 지도에서는 미리보기 지형이나 도시를 눌러 실제 저장소 국가로 들어간다.
+      if (stateRef.current.onOpenCountry) {
+        if (typeof hit.countryKey === 'string') stateRef.current.onOpenCountry(hit.countryKey);
+        return;
+      }
 
       if (hit.pickType === 'government') {
         setSelectedRoute(null);
@@ -577,6 +608,16 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
     const fogColor = (scene.fog as THREE.FogExp2).color;
     const bgColor = scene.background as THREE.Color;
     const tmpProj = new THREE.Vector3();
+    let lastLayout: LabelAnchor[] | null = null;
+    let lastLabels: WorldLabel[] = [];
+    let visibleAnchors: LabelAnchor[] = [];
+    const projectLabel = (anchor: LabelAnchor, w: number, h: number) => {
+      tmpProj.copy(anchor.pos).project(camera);
+      if (tmpProj.z < -1 || tmpProj.z > 1) return null;
+      const x = (tmpProj.x * 0.5 + 0.5) * w;
+      const y = (-tmpProj.y * 0.5 + 0.5) * h;
+      return x < -40 || x > w + 40 || y < -20 || y > h + 20 ? null : { x, y };
+    };
 
     const animate = () => {
       if (isDisposed || document.hidden) {
@@ -618,6 +659,12 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
       const refs = sceneRefs.current;
       if (!refs) return;
 
+      const useShadows = quality === 'high' && stateRef.current.activeCountryKey !== null;
+      if (sun.castShadow !== useShadows) {
+        sun.castShadow = useShadows;
+        shadowDirty = true;
+      }
+
       if (refs.camTargetGoal) {
         controls.target.lerp(refs.camTargetGoal, 0.085);
         if (controls.target.distanceTo(refs.camTargetGoal) < 0.2) refs.camTargetGoal = null;
@@ -639,13 +686,6 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
         sc.bottom = -half;
         sc.updateProjectionMatrix();
         shadowDirty = true;
-      }
-      const showDetail = camDist < (quality === 'high' ? 560 : 170);
-      for (const layer of refs.detailLayers) {
-        if (layer.visible !== showDetail) {
-          layer.visible = showDetail;
-          shadowDirty = true;
-        }
       }
       const texel = (half * 2) / shadowRes;
       const tx = Math.round(controls.target.x / texel) * texel;
@@ -673,67 +713,77 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
       controls.update();
       renderer.render(scene, camera);
 
+      // 겹침 검사는 드물게 하고, 보이는 이름표는 카메라와 매 프레임 같은 좌표를 쓴다.
       frame += 1;
-      if (frame % 5 === 0) {
-        const w = container.clientWidth || 800;
-        const h = container.clientHeight || 600;
+      const w = container.clientWidth || 800;
+      const h = container.clientHeight || 600;
+      if (frame % 5 === 0 || lastLayout !== refs.labelAnchors) {
+        lastLayout = refs.labelAnchors;
         const { level: curLevel, activeCountryKey: cKey, activeCityId: cId } = stateRef.current;
-
         const candidates = refs.labelAnchors
-          .map((a) => ({ anchor: a, dist: camera.position.distanceTo(a.pos) }))
+          .map((anchor) => ({ anchor, dist: camera.position.distanceTo(anchor.pos) }))
           .filter(({ anchor, dist }) => {
             if (anchor.highlighted || anchor.kind === 'government') return true;
             if (curLevel === 'world') return anchor.kind === 'country';
             if (curLevel === 'country') {
               if (anchor.kind === 'country' && anchor.countryKey !== cKey) return dist < 260;
-              if (anchor.kind === 'city' && anchor.countryKey === cKey) return true;
-              return false;
+              return anchor.kind === 'city' && anchor.countryKey === cKey;
             }
             if (anchor.kind === 'library' && anchor.cityId === cId) return true;
             if (anchor.kind === 'city' && anchor.cityId !== cId && anchor.countryKey === cKey) return dist < 130;
-            if (anchor.kind === 'building' && anchor.cityId === cId) return dist < 48;
-            return false;
+            return anchor.kind === 'building' && anchor.cityId === cId && dist < 48;
           })
           .sort((a, b) => {
-            const rank = (x: { anchor: LabelAnchor; dist: number }) =>
-              x.anchor.kind === 'government' ? 2000 : x.anchor.highlighted ? 1000 : x.anchor.kind === 'library' ? 700 : 120 - x.dist;
-            const pA = rank(a);
-            const pB = rank(b);
-            return pB - pA;
-          })
-          .slice(0, 26);
-
-        const nextLabels: ProjectedWorldLabel[] = [];
-        for (const { anchor } of candidates) {
-          tmpProj.copy(anchor.pos).project(camera);
-          if (tmpProj.z > 1) continue;
-          const sx = (tmpProj.x * 0.5 + 0.5) * w;
-          const sy = (-tmpProj.y * 0.5 + 0.5) * h;
-          if (sx < -40 || sx > w + 40 || sy < -20 || sy > h + 20) continue;
-          if (!anchor.highlighted && anchor.kind !== 'government') {
-            const overlaps = nextLabels.some(
-              (other) => Math.abs(other.x - sx) < 112 && Math.abs(other.y - sy) < 26,
-            );
-            if (overlaps) continue;
-          }
-          nextLabels.push({
-            id: anchor.id,
-            text: anchor.text,
-            sub: anchor.sub,
-            x: sx,
-            y: sy,
-            kind: anchor.kind,
-            highlighted: anchor.highlighted,
+            const rank = ({ anchor, dist }: { anchor: LabelAnchor; dist: number }) =>
+              anchor.kind === 'government' ? 2000 : anchor.highlighted ? 1000 : anchor.kind === 'library' ? 700 : 120 - dist;
+            return rank(b) - rank(a);
           });
-          if (nextLabels.length >= 16) break;
+
+        const placed: Array<{ x: number; y: number }> = [];
+        const nextAnchors: LabelAnchor[] = [];
+        for (const { anchor } of candidates.slice(0, 26)) {
+          const point = projectLabel(anchor, w, h);
+          if (!point) continue;
+          if (!anchor.highlighted && anchor.kind !== 'government' &&
+            placed.some((other) => Math.abs(other.x - point.x) < 112 && Math.abs(other.y - point.y) < 26)) continue;
+          placed.push(point);
+          nextAnchors.push(anchor);
+          if (nextAnchors.length >= 16) break;
         }
-        setLabels(nextLabels);
-        const selKey = stateRef.current.selectedNodeKey;
-        const anchorCb = stateRef.current.onSelectionAnchor;
-        if (anchorCb) {
-          const selLabel = selKey ? nextLabels.find((l) => l.id === selKey) : undefined;
-          anchorCb(selLabel ? { x: selLabel.x, y: selLabel.y } : null);
+        visibleAnchors = nextAnchors;
+        const nextLabels = nextAnchors.map(({ id, text, sub, kind, highlighted }) => ({ id, text, sub, kind, highlighted }));
+        if (lastLabels.length !== nextLabels.length || lastLabels.some((previous, index) => {
+          const next = nextLabels[index]!;
+          return previous.id !== next.id || previous.kind !== next.kind || previous.text !== next.text ||
+            previous.sub !== next.sub || previous.highlighted !== next.highlighted;
+        })) {
+          lastLabels = nextLabels;
+          setLabels(nextLabels);
         }
+      }
+      let selectedPoint = null;
+      let governmentPoint = null;
+      for (const anchor of visibleAnchors) {
+        const point = projectLabel(anchor, w, h);
+        const el = labelElements.current.get(anchor.id);
+        if (el) {
+          const visibility = point ? 'visible' : 'hidden';
+          if (el.style.visibility !== visibility) el.style.visibility = visibility;
+          if (point) {
+            const transform = `translate3d(${Math.round(point.x * 100) / 100}px, ${Math.round(point.y * 100) / 100}px, 0px) translate(-50%, -100%)`;
+            if (el.style.transform !== transform) el.style.transform = transform;
+          }
+        }
+        if (anchor.id === stateRef.current.selectedNodeKey) selectedPoint = point;
+        if (anchor.kind === 'government') governmentPoint = point;
+      }
+      stateRef.current.onSelectionAnchor?.(selectedPoint, w, h);
+      const card = governmentCard.current;
+      if (card) {
+        const x = governmentPoint?.x;
+        const left = x === undefined ? 14 : x + 340 < w - 14 ? x + 40 : Math.max(14, x - 340);
+        const top = governmentPoint ? Math.max(60, Math.min(governmentPoint.y - 40, h - 410)) : 104;
+        setCardPosition(card, left, top);
       }
     };
     const onVisibilityChange = () => {
@@ -758,6 +808,7 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
       clearGroup(overlayGroup);
       disposeGroup(skySystem.group);
       ocean.dispose();
+      sun.shadow.dispose();
       controls.dispose();
       renderer.dispose();
       sceneRefs.current = null;
@@ -782,7 +833,7 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
       const mesh = createCountryTerrainMesh(ct, terrainMat);
       mesh.userData.sharedAsset = false;
       refs.terrainGroup.add(mesh);
-      scatterCountryNature(ct, natureBatch, biomeTheme, quality);
+      scatterCountryNature(ct, natureBatch, biomeTheme, 'low');
       const hit = invisibleHit(new THREE.CylinderGeometry(ct.radius, ct.radius, 0.6, 28), {
         pickType: 'country',
         countryKey: ct.key,
@@ -796,7 +847,7 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
     refs.renderer.shadowMap.needsUpdate = true;
     refs.countryHits = countryHits;
 
-    const depthMap = createOceanDepthMap(terrainPlan);
+    const depthMap = createOceanDepthMap(terrainPlan, 256);
     refs.ocean.setDepthMap(depthMap);
     return () => {
       refs.ocean.setDepthMap(null);
@@ -813,7 +864,7 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
 
     const batch = new LowPolyBatch();
     const glb = new GlbInstancer();
-    // 거리 기반 LOD: 비클릭 배경 주택·상가·소품은 원거리(세계 지도 줌)에서 숨김
+    // 원래 도시 배경을 한 배치로 묶어 모든 거리에서 그린다.
     const detailGlb = new GlbInstancer();
     const heightAt = terrainPlan.heightAt;
     const artifacts: StaticWorldArtifacts = {
@@ -1199,10 +1250,7 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
 
     refs.cityGroup.add(batch.buildGroup({ castShadow: true, receiveShadow: true }));
     refs.cityGroup.add(glb.build({ castShadow: true }));
-    const detailLayer = detailGlb.build({ castShadow: true });
-    detailLayer.userData.lodDetail = true;
-    refs.cityGroup.add(detailLayer);
-    refs.detailLayers = [detailLayer];
+    refs.cityGroup.add(detailGlb.build({ castShadow: true }));
     refs.cityGroup.updateMatrixWorld(true);
     refs.renderer.shadowMap.needsUpdate = true;
     refs.artifacts = artifacts;
@@ -1245,7 +1293,7 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
       labelAnchors.push({
         id: country.key,
         text: country.name,
-        sub: `도시 ${country.cities.length} · 파일 ${country.fileCount}`,
+        sub: country.cities.length ? `도시 ${country.cities.length} · 파일 ${country.fileCount}` : `파일 ${country.fileCount}`,
         pos: new THREE.Vector3(country.x, labelY, country.z),
         kind: 'country',
         countryKey: country.key,
@@ -1544,23 +1592,75 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
     refs.camPosGoal = controls.target.clone().add(offset.setLength(len));
   };
 
-  // F = 세계 지도로 · Esc = 선택 해제 (입력 중에는 무시)
+  const keyboardStateRef = useRef({
+    level,
+    selectedNodeKey,
+    hasCanvasCard: Boolean(selectedRoute || selectedLibrary || selectedGov),
+    hideChrome,
+    escapeDisabled,
+    onSelectNode,
+    onBackToSolarSystem,
+  });
+  keyboardStateRef.current = {
+    level,
+    selectedNodeKey,
+    hasCanvasCard: Boolean(selectedRoute || selectedLibrary || selectedGov),
+    hideChrome,
+    escapeDisabled,
+    onSelectNode,
+    onBackToSolarSystem,
+  };
+
+  // F = 세계 지도로 · Esc = 카드 해제 → 상위 단계 → 이전 공간 (입력 중에는 무시)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const t = e.target as HTMLElement | null;
-      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
+      const current = keyboardStateRef.current;
+      if (current.hideChrome || current.escapeDisabled) return;
+      if (isEditableEventTarget(e.target)) return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       if (e.key === 'f' || e.key === 'F') {
+        if (e.repeat || e.isComposing || e.defaultPrevented) return;
         setSelectedRoute(null);
         setSelectedLibrary(null);
         setSelectedGov(false);
         setLevel('world');
         setActiveCountryKey(null);
         setActiveCityId(null);
-      } else if (e.key === 'Escape') {
+        current.onSelectNode(null);
+        e.preventDefault();
+        return;
+      }
+      if (!isPlainEscapeEvent(e)) return;
+      const action = resolveCodeWorldEscapeAction({
+        hasCanvasCard: current.hasCanvasCard,
+        hasSelectedNode: Boolean(current.selectedNodeKey),
+        level: current.level,
+        canBackToParent: Boolean(current.onBackToSolarSystem),
+      });
+      if (action === 'none') return;
+      e.preventDefault();
+      if (action === 'clear-canvas-card') {
         setSelectedRoute(null);
         setSelectedLibrary(null);
         setSelectedGov(false);
+      } else if (action === 'clear-node') {
+        current.onSelectNode(null);
+      } else if (action === 'go-country') {
+        setSelectedRoute(null);
+        setSelectedLibrary(null);
+        setSelectedGov(false);
+        setLevel('country');
+        setActiveCityId(null);
+      } else if (action === 'go-world') {
+        setSelectedRoute(null);
+        setSelectedLibrary(null);
+        setSelectedGov(false);
+        setLevel('world');
+        setActiveCountryKey(null);
+        setActiveCityId(null);
+        current.onSelectNode(null);
+      } else if (action === 'back-to-parent') {
+        current.onBackToSolarSystem?.();
       }
     };
     window.addEventListener('keydown', onKey);
@@ -1572,13 +1672,6 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
   ];
   if (activeCountry && level !== 'world') crumbs.push({ label: activeCountry.name, current: level === 'country', go: goCountry, mono: true });
   if (activeCity && level === 'city') crumbs.push({ label: activeCity.name, current: true, mono: true });
-
-  const govLabel = labels.find((l) => l.kind === 'government');
-  const cardTop = (y: number, h: number) => Math.max(60, Math.min(y - 40, (containerRef.current?.clientHeight ?? 800) - h - 80));
-  const cardLeft = (x: number, w: number) => {
-    const cw = containerRef.current?.clientWidth ?? 1280;
-    return x + 40 + w < cw - 14 ? x + 40 : Math.max(14, x - 40 - w);
-  };
 
   const govCard = selectedGov ? (
     <div className="flex flex-col gap-2.5">
@@ -1687,10 +1780,6 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
   ) : null;
 
   const floatingCard = govCard ?? hallCard ?? routeCard;
-  const floatingPos =
-    govCard && govLabel
-      ? { left: cardLeft(govLabel.x, 300), top: cardTop(govLabel.y, 330) }
-      : { left: 14, top: 104 };
 
   return (
     <div className="relative h-full w-full overflow-hidden">
@@ -1702,6 +1791,7 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
           lbl.kind === 'government' ? (
             <button
               key={lbl.id}
+              ref={(el) => bindLabel(lbl.id, el)}
               type="button"
               aria-label={`${projectName} 중앙정부 — LLM 위키`}
               onClick={() => {
@@ -1710,7 +1800,7 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
                 setSelectedGov(true);
               }}
               className="pointer-events-auto absolute z-30 flex cursor-pointer flex-col items-center border-0 bg-transparent p-0"
-              style={{ transform: `translate(${lbl.x}px, ${lbl.y}px) translate(-50%, -100%)`, left: 0, top: 0 }}
+              style={{ visibility: 'hidden', left: 0, top: 0 }}
             >
               <span
                 className="inline-flex items-center gap-1.5 whitespace-nowrap font-semibold"
@@ -1747,7 +1837,8 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
           ) : (
             <div
               key={lbl.id}
-              style={{ transform: `translate(${lbl.x}px, ${lbl.y}px) translate(-50%, -100%)` }}
+              ref={(el) => bindLabel(lbl.id, el)}
+              style={{ visibility: 'hidden' }}
               className="absolute left-0 top-0 inline-flex items-center gap-1.5 whitespace-nowrap"
             >
               <span
@@ -1786,7 +1877,7 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
                 type="button"
                 className="btn ghost ic"
                 style={{ width: 30, height: 30, borderRadius: 15 }}
-                aria-label={level === 'world' ? '태양계로' : '상위 단계로'}
+                aria-label={level === 'world' ? backLabel : '상위 단계로'}
                 onClick={() => (level === 'world' ? onBackToSolarSystem?.() : level === 'city' ? goCountry() : goWorld())}
               >
                 <ChevronLeft className="h-[17px] w-[17px]" />
@@ -1800,7 +1891,7 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
               {onBackToSolarSystem && (
                 <>
                   <button type="button" className="btn ghost" style={{ height: 26, padding: '0 8px' }} onClick={onBackToSolarSystem}>
-                    <ChevronLeft className="h-3.5 w-3.5" /> 태양계
+                    <ChevronLeft className="h-3.5 w-3.5" /> {backLabel}
                   </button>
                   <span className="dim">›</span>
                 </>
@@ -1879,9 +1970,11 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
           {!isMobile && floatingCard && (
             <div
               key={selectedGov ? 'gov' : selectedLibrary?.id ?? selectedRoute?.id}
+              ref={selectedGov ? governmentCard : undefined}
               className="panel anim-card absolute z-30 p-3.5"
               style={{
-                ...floatingPos,
+                left: 14,
+                top: 104,
                 width: 300,
                 boxShadow: 'var(--shadow)',
                 borderColor: selectedGov ? 'var(--gov)' : undefined,

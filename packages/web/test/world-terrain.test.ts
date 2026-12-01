@@ -85,6 +85,20 @@ describe('Code World terrain generator', () => {
   const world = makeWorld();
   const plan = buildWorldTerrainPlan(world, theme, 'low');
 
+  it('samples fewer terrain cells for the overview while retaining city plateaus and stations', () => {
+    const overview = buildWorldTerrainPlan(world, theme, 'low', { mapResolution: true });
+    expect(overview.countries.length).toBe(plan.countries.length);
+    for (const country of world.countries) {
+      const before = plan.byKey.get(country.key)!;
+      const after = overview.byKey.get(country.key)!;
+      expect(after.grid.h.length).toBeLessThan(before.grid.h.length * 0.6);
+      expect(after.links.map((link) => link.id)).toEqual(before.links.map((link) => link.id));
+      for (const city of country.cities) {
+        expect(overview.heightAt(city.worldX, city.worldZ)).toBeCloseTo(CITY_GROUND_Y, 1);
+      }
+    }
+  });
+
   it('keeps every city on a flat plateau at the shared city ground height', () => {
     for (const c of world.countries) {
       for (const ci of c.cities) {

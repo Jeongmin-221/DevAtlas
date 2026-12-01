@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import ts from 'typescript';
-import { makeDirKey, makeFileKey, makeSymbolKey, normalizePosixPath } from '@devatlas/shared';
+import { makeDirKey, makeFileKey, makeSymbolKey, normalizePosixPath, type CodeOverview } from '@devatlas/shared';
+import { collectCodeFacts, describeDocumentation } from '../code-overview.js';
 import type { AnalyzedEdge, AnalyzedNode, AnalyzerContext, LanguageAnalyzer, ScannedFile } from '../types.js';
 
 const TS_JS_EXTS = new Set(['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs']);
@@ -161,6 +162,95 @@ function buildFunctionSignature(
   return `${name}(${paramStr})${retStr}`.slice(0, 240);
 }
 
+function showExpression(node: ts.Expression | undefined, depth = 0): string | undefined {
+  if (!node || depth >= 5) return;
+  const show = (expression: ts.Expression) => showExpression(expression, depth + 1);
+  if (ts.isIdentifier(node) || ts.isNumericLiteral(node)) return node.text;
+  if (node.kind === ts.SyntaxKind.ThisKeyword || node.kind === ts.SyntaxKind.SuperKeyword) return node.getText();
+  if ([ts.SyntaxKind.TrueKeyword, ts.SyntaxKind.FalseKeyword, ts.SyntaxKind.NullKeyword].includes(node.kind)) return node.getText();
+  if (ts.isStringLiteralLike(node) || ts.isTemplateExpression(node)) return '문자열';
+  if (ts.isPropertyAccessExpression(node)) {
+    const owner = show(node.expression);
+    return owner && `${owner}${node.questionDotToken ? '?.' : '.'}${node.name.text}`;
+  }
+  if (ts.isCallExpression(node)) {
+    const callee = show(node.expression);
+    return callee && `${callee}()`;
+  }
+  if (ts.isAwaitExpression(node)) {
+    const value = show(node.expression);
+    return value && `await ${value}`;
+  }
+  if (ts.isObjectLiteralExpression(node)) {
+    const fields = node.properties.flatMap((property) => property.name && ts.isIdentifier(property.name) ? [property.name.text] : []);
+    return fields.length ? `객체 { ${fields.slice(0, 4).join(', ')}${fields.length > 4 ? ', …' : ''} }` : '객체';
+  }
+  if (ts.isArrayLiteralExpression(node)) return '배열';
+  if (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node)) {
+    const tag = ts.isJsxElement(node) ? node.openingElement.tagName : node.tagName;
+    return `JSX <${tag.getText()}>`;
+  }
+  if (ts.isJsxFragment(node)) return 'JSX 프래그먼트';
+  if (ts.isPrefixUnaryExpression(node)) {
+    const value = show(node.operand);
+    return value && `${ts.tokenToString(node.operator) ?? ''}${value}`;
+  }
+  if (ts.isBinaryExpression(node)) {
+    const left = show(node.left);
+    const right = show(node.right);
+    const operator = ts.tokenToString(node.operatorToken.kind);
+    return left && right && operator ? `${left} ${operator} ${right}` : undefined;
+  }
+  return ts.isParenthesizedExpression(node) ? show(node.expression) : undefined;
+}
+
+function codeOverview(
+  declaration: ts.Node,
+  source: ts.SourceFile,
+  body?: ts.ConciseBody,
+): CodeOverview | undefined {
+  const { facts, add } = collectCodeFacts();
+  const lineOf = (node: ts.Node) => source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1;
+  const documentationNode = ts.getJSDocCommentsAndTags(declaration).find(ts.isJSDoc);
+  const documentation = documentationNode && describeDocumentation(ts.getTextOfJSDocComment(documentationNode.comment) ?? '', lineOf(documentationNode));
+
+  const visit = (node: ts.Node) => {
+    if (ts.isFunctionLike(node) || ts.isClassLike(node)) return;
+    if (ts.isIfStatement(node) || ts.isConditionalExpression(node)) {
+      const condition = ts.isIfStatement(node) ? node.expression : node.condition;
+      add('branch', showExpression(condition) ?? '조건 검사', lineOf(node));
+    }
+    if (ts.isCallExpression(node)) {
+      const callee = showExpression(node.expression);
+      const route = callee?.match(/^(?:app|router|fastify)\.(get|post|put|patch|delete|head|options)$/);
+      const routePath = node.arguments[0];
+      if (route && routePath && ts.isStringLiteral(routePath) && /^\/[\w/.:*-]*$/.test(routePath.text) && node.arguments.length > 1) {
+        add('route', `${route[1]!.toUpperCase()} ${routePath.text}`, lineOf(node));
+      }
+      add('call', showExpression(node), lineOf(node));
+    }
+    if (ts.isAwaitExpression(node)) add('await', showExpression(node.expression), lineOf(node));
+    if (ts.isReturnStatement(node)) add('return', node.expression ? showExpression(node.expression) ?? '표현식' : '값 없이 종료', lineOf(node));
+    if (ts.isThrowStatement(node)) {
+      const expression = node.expression;
+      add('throw', (ts.isNewExpression(expression) ? showExpression(expression.expression) : showExpression(expression)) ?? '예외 값', lineOf(node));
+    }
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && node.operatorToken.kind <= ts.SyntaxKind.LastAssignment &&
+      (ts.isPropertyAccessExpression(node.left) || ts.isElementAccessExpression(node.left))) {
+      add('write', showExpression(node.left) ?? '속성 또는 인덱스', lineOf(node));
+    }
+    ts.forEachChild(node, visit);
+  };
+
+  if (body) {
+    if (!ts.isBlock(body)) add('return', showExpression(body) ?? '표현식', lineOf(body));
+    visit(body);
+  } else if (ts.isSourceFile(declaration)) {
+    visit(declaration);
+  }
+  return documentation || facts.length ? { documentation, facts } : undefined;
+}
+
 export class TypeScriptAnalyzer implements LanguageAnalyzer {
   public readonly id = 'typescript';
 
@@ -216,7 +306,7 @@ export class TypeScriptAnalyzer implements LanguageAnalyzer {
         signature: null,
         exported: false,
         contentHash: file.contentHash,
-        metadata: { sizeBytes: file.sizeBytes },
+        metadata: { sizeBytes: file.sizeBytes, codeOverview: codeOverview(sourceFile, sourceFile) },
       });
 
       const info: ParsedFileInfo = {
@@ -316,6 +406,7 @@ export class TypeScriptAnalyzer implements LanguageAnalyzer {
             signature: `class ${className}`,
             exported,
             contentHash: hashSnippet(stmt.getText(sourceFile)),
+            metadata: { codeOverview: codeOverview(stmt, sourceFile) },
           });
 
           edges.push({
@@ -350,6 +441,7 @@ export class TypeScriptAnalyzer implements LanguageAnalyzer {
                 ),
                 exported,
                 contentHash: hashSnippet(member.getText(sourceFile)),
+                metadata: { codeOverview: codeOverview(member, sourceFile, member.body) },
               });
 
               edges.push({
@@ -383,6 +475,7 @@ export class TypeScriptAnalyzer implements LanguageAnalyzer {
             signature: `interface ${ifaceName}`,
             exported: hasExportModifier(stmt),
             contentHash: hashSnippet(stmt.getText(sourceFile)),
+            metadata: { codeOverview: codeOverview(stmt, sourceFile) },
           });
 
           edges.push({
@@ -414,6 +507,7 @@ export class TypeScriptAnalyzer implements LanguageAnalyzer {
             signature: buildFunctionSignature(fnName, stmt.parameters, stmt.type, sourceFile),
             exported: hasExportModifier(stmt),
             contentHash: hashSnippet(stmt.getText(sourceFile)),
+            metadata: { codeOverview: codeOverview(stmt, sourceFile, stmt.body) },
           });
 
           edges.push({
@@ -457,6 +551,7 @@ export class TypeScriptAnalyzer implements LanguageAnalyzer {
                 ),
                 exported,
                 contentHash: hashSnippet(decl.getText(sourceFile)),
+                metadata: { codeOverview: codeOverview(stmt, sourceFile, decl.initializer.body) },
               });
 
               edges.push({

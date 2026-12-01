@@ -2,11 +2,11 @@ import { create } from 'zustand';
 
 /**
  * v3 공간형 정보 구조.
- * 최상위 공간은 두 개뿐: 태양계(solar) · 도서관(knowledge).
+ * 최상위 공간은 태양계, 도서관, 작업공간이다.
  * graph(Code World)와 wiki(중앙정부 문서 시트)는 태양계 공간의 하위 상태다.
  */
-export type WorkspaceView = 'solar' | 'graph' | 'wiki' | 'knowledge';
-export type SpaceId = 'solar' | 'library';
+export type WorkspaceView = 'solar' | 'group' | 'graph' | 'wiki' | 'knowledge' | 'work';
+export type SpaceId = 'solar' | 'library' | 'workspace';
 export type SettingsSection = 'general' | 'display' | 'tokens' | 'server';
 export type ThemeMode = 'dark' | 'light';
 
@@ -26,7 +26,8 @@ export function applyTheme(theme: ThemeMode): void {
 }
 
 export function spaceOf(view: WorkspaceView): SpaceId {
-  return view === 'knowledge' ? 'library' : 'solar';
+  if (view === 'knowledge') return 'library';
+  return view === 'work' ? 'workspace' : 'solar';
 }
 
 interface WorkspaceState {
@@ -49,6 +50,8 @@ interface WorkspaceState {
   theme: ThemeMode;
   /** 도서관 프로젝트 필터 (null = 모든 프로젝트) */
   libraryProjectSlug: string | null;
+  /** 도서관 진입 직전 뷰 (Esc 뒤로가기용) */
+  libraryReturnView: Exclude<WorkspaceView, 'knowledge'>;
 
   setProjectSlug: (slug: string | null) => void;
   setActiveView: (view: WorkspaceView) => void;
@@ -69,6 +72,7 @@ interface WorkspaceState {
   setLibraryProject: (slug: string | null) => void;
 
   // 공간 간 양방향 이동 액션
+  openProjectGroup: (anchorSlug: string) => void;
   enterProjectCodeWorld: (slug: string) => void;
   jumpToProjectCodeNode: (slug: string, canonicalKey: string) => void;
   jumpToCodeNode: (canonicalKey: string, categoryKey?: string) => void;
@@ -77,6 +81,7 @@ interface WorkspaceState {
   closeWiki: () => void;
   jumpToKnowledge: (id: string) => void;
   openProjectLibrary: (slug: string) => void;
+  returnFromLibrary: () => void;
   startKnowledgeForNode: (canonicalKey: string) => void;
   startWikiForNode: (canonicalKey: string) => void;
   clearPendingRefs: () => void;
@@ -109,15 +114,28 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
   newProjectOpen: false,
   theme: readTheme(),
   libraryProjectSlug: null,
+  libraryReturnView: 'solar',
 
   setProjectSlug: (slug) =>
     set((state) =>
       state.selectedProjectSlug === slug ? {} : { selectedProjectSlug: slug, ...freshProjectState },
     ),
 
-  setActiveView: (view) => set({ activeView: view }),
+  setActiveView: (view) =>
+    set((state) => ({
+      activeView: view,
+      ...(view === 'knowledge' && state.activeView !== 'knowledge' ? { libraryReturnView: state.activeView } : {}),
+    })),
 
-  goSpace: (space) => set({ activeView: space === 'library' ? 'knowledge' : 'solar' }),
+  goSpace: (space) =>
+    set((state) =>
+      space === 'library'
+        ? {
+            activeView: 'knowledge',
+            ...(state.activeView !== 'knowledge' ? { libraryReturnView: state.activeView } : {}),
+          }
+        : { activeView: space === 'workspace' ? 'work' : 'solar' },
+    ),
 
   selectNode: (key) => set({ selectedNodeKey: key }),
   setFocusedNode: (key) => set({ focusedNodeKey: key }),
@@ -159,6 +177,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
     set({ theme });
   },
   setLibraryProject: (slug) => set({ libraryProjectSlug: slug }),
+
+  openProjectGroup: (anchorSlug) =>
+    set({ selectedProjectSlug: anchorSlug, activeView: 'group', ...freshProjectState, searchModalOpen: false }),
 
   enterProjectCodeWorld: (slug) =>
     set((state) => ({
@@ -216,16 +237,49 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
 
   closeWiki: () => set({ activeView: 'graph' }),
 
-  jumpToWorkSession: (id) => set({ activeView: 'knowledge', selectedSessionId: id, selectedKnowledgeId: null, searchModalOpen: false }),
+  jumpToWorkSession: (id) =>
+    set((state) => ({
+      activeView: 'knowledge',
+      ...(state.activeView !== 'knowledge' ? { libraryReturnView: state.activeView } : {}),
+      selectedSessionId: id,
+      selectedKnowledgeId: null,
+      searchModalOpen: false,
+    })),
 
-  jumpToKnowledge: (id) => set({ activeView: 'knowledge', selectedKnowledgeId: id, selectedSessionId: null, searchModalOpen: false }),
+  jumpToKnowledge: (id) =>
+    set((state) => ({
+      activeView: 'knowledge',
+      ...(state.activeView !== 'knowledge' ? { libraryReturnView: state.activeView } : {}),
+      selectedKnowledgeId: id,
+      selectedSessionId: null,
+      searchModalOpen: false,
+    })),
 
   openProjectLibrary: (slug) =>
-    set({ activeView: 'knowledge', libraryProjectSlug: slug, selectedKnowledgeId: null, searchModalOpen: false }),
+    set((state) => ({
+      activeView: 'knowledge',
+      ...(state.activeView !== 'knowledge' ? { libraryReturnView: state.activeView } : {}),
+      libraryProjectSlug: slug,
+      selectedKnowledgeId: null,
+      searchModalOpen: false,
+    })),
+
+  returnFromLibrary: () =>
+    set((state) => {
+      const target = state.libraryReturnView;
+      const canReturn =
+        target === 'solar' ||
+        ((target === 'group' || target === 'graph' || target === 'wiki') && Boolean(state.selectedProjectSlug));
+      return {
+        activeView: canReturn ? target : 'solar',
+        libraryReturnView: 'solar',
+      };
+    }),
 
   startKnowledgeForNode: (canonicalKey) =>
     set((state) => ({
       activeView: 'knowledge',
+      ...(state.activeView !== 'knowledge' ? { libraryReturnView: state.activeView } : {}),
       pendingNewKnowledgeRef: canonicalKey,
       libraryProjectSlug: state.selectedProjectSlug,
     })),

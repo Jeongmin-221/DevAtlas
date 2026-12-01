@@ -7,6 +7,8 @@ import type {
   CodeEdge,
   CodeGraph,
   CodeNode,
+  CodeNodeDescription,
+  UpsertCodeNodeDescriptionInput,
   CreateEntityLinkInput,
   CreateExternalServiceInput,
   CreateKnowledgeInput,
@@ -29,6 +31,17 @@ import type {
   WikiEvidenceReview,
   WorldGrowthEvent,
 } from '@devatlas/shared';
+
+export interface WorkspaceRun {
+  id: string;
+  status: Job['status'];
+  error: string | null;
+  result: { summary: string; patch: string; baseCommit: string; patchTruncated: boolean } | null;
+}
+
+function workspaceUrl(projectId: string, sessionId: string) {
+  return `/api/v1/projects/${encodeURIComponent(projectId)}/sessions/${encodeURIComponent(sessionId)}/workspace-run`;
+}
 
 export interface AuthMeResponse {
   authMode: 'token' | 'disabled';
@@ -58,6 +71,7 @@ export interface NodeInspectionResponse {
   incomingEdges: CodeEdge[];
   outgoingEdges: CodeEdge[];
   related: RelatedEntitiesSummary;
+  description?: CodeNodeDescription | null;
 }
 
 export interface FilePreviewResponse {
@@ -128,7 +142,7 @@ export const api = {
   },
 
   solarSystem: {
-    get: () => request<SolarSystemOverview>('/api/v1/solar-system'),
+    get: () => request<SolarSystemOverview>('/api/v1/solar-system?view=projects'),
     listServices: (projectRef: string) =>
       request<{ services: ExternalService[] }>(
         `/api/v1/projects/${encodeURIComponent(projectRef)}/services`,
@@ -192,12 +206,33 @@ export const api = {
       request<NodeInspectionResponse>(
         `/api/v1/projects/${encodeURIComponent(projectRef)}/nodes/inspect?key=${encodeURIComponent(canonicalKey)}`,
       ),
+    listNodeDescriptions: (projectRef: string) =>
+      request<{ descriptions: CodeNodeDescription[] }>(
+        `/api/v1/projects/${encodeURIComponent(projectRef)}/nodes/descriptions`,
+      ),
+    upsertNodeDescription: (projectRef: string, input: UpsertCodeNodeDescriptionInput) =>
+      request<{ description: CodeNodeDescription }>(
+        `/api/v1/projects/${encodeURIComponent(projectRef)}/nodes/description`,
+        { method: 'PUT', body: JSON.stringify(input) },
+      ),
     traceNode: (projectRef: string, canonicalKey: string, depth = 2, direction: 'both' | 'upstream' | 'downstream' = 'both') =>
       request<{ rootKey: string; nodes: CodeNode[]; edges: CodeEdge[] }>(
         `/api/v1/projects/${encodeURIComponent(projectRef)}/nodes/trace?key=${encodeURIComponent(canonicalKey)}&depth=${depth}&direction=${direction}`,
       ),
   },
 
+  workspace: {
+    capabilities: () => request<{ tools: string[] }>('/api/v1/workspace/capabilities'),
+    get: (projectId: string, sessionId: string, token: string, signal: AbortSignal) =>
+      request<{ run: WorkspaceRun | null }>(workspaceUrl(projectId, sessionId), {
+        headers: { 'x-devatlas-execution-token': token }, signal,
+      }),
+    run: (projectId: string, sessionId: string, revision: number, token: string) =>
+      request<{ run: WorkspaceRun }>(workspaceUrl(projectId, sessionId), {
+        method: 'POST', body: JSON.stringify({ expectedRevision: revision }),
+        headers: { 'x-devatlas-execution-token': token },
+      }),
+  },
   sessions:{
     list:(p:string)=>request<{sessions:WorkSession[]}>(`/api/v1/projects/${encodeURIComponent(p)}/sessions`),
     get:(p:string,id:string)=>request<{session:WorkSession;items:KnowledgeItem[];related:RelatedEntitiesSummary}>(`/api/v1/projects/${encodeURIComponent(p)}/sessions/${encodeURIComponent(id)}`),

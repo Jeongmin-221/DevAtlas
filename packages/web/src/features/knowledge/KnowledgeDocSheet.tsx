@@ -1,10 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, Box, Edit3, Paperclip, Plus, Tag, Trash2, X } from 'lucide-react';
-import type { DocumentCategory, KnowledgeItem, KnowledgeType } from '@devatlas/shared';
+import type { DocumentCategory, KnowledgeItem, KnowledgeType, UpdateKnowledgeInput } from '@devatlas/shared';
 import { api } from '../../api/client';
 import { EntityMarkdown } from '../../components/EntityMarkdown';
 import { GovBadge, relativeTime, useIsMobile } from '../../components/space/primitives';
+import { isEditableEventTarget, isPlainEscapeEvent } from '../../components/space/escape-navigation';
 import type { ProjectMeta } from '../../components/space/project-meta';
 import { useWorkspaceStore } from '../../stores/workspace';
 import { DOC_CATEGORIES, KNOWLEDGE_TYPES, locateInLibrary, typeMeta } from './knowledge-meta';
@@ -34,18 +35,22 @@ export const KnowledgeDocSheet: React.FC<KnowledgeDocSheetProps> = ({ state, pro
   );
   const [title, setTitle] = useState('');
   const [type, setType] = useState<KnowledgeType>('decision');
+  const [docCategory, setDocCategory] = useState<DocumentCategory | null>(null);
+  const [editRevision, setEditRevision] = useState<number | null>(null);
   const [summary, setSummary] = useState('');
   const [contentMd, setContentMd] = useState('');
   const [tagsInput, setTagsInput] = useState('');
   const [linkedCodeKey, setLinkedCodeKey] = useState('');
   const [editingNotes, setEditingNotes] = useState(false);
   const [notesDraft, setNotesDraft] = useState('');
+  const [notesRevision, setNotesRevision] = useState<number | null>(null);
 
   useEffect(() => {
     if (state.mode === 'create') {
       setEditing(true);
       setTitle('');
       setType('decision');
+      setDocCategory(null);
       setSummary('');
       setTagsInput('');
       setLinkedCodeKey(state.linkedCodeKey ?? '');
@@ -55,6 +60,7 @@ export const KnowledgeDocSheet: React.FC<KnowledgeDocSheetProps> = ({ state, pro
       setEditing(false);
       setProjectSlug(state.project.slug);
     }
+    setEditingNotes(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state.mode === 'view' ? state.item.id : `new:${state.mode === 'create' ? state.linkedCodeKey ?? '' : ''}`]);
 
@@ -81,19 +87,25 @@ export const KnowledgeDocSheet: React.FC<KnowledgeDocSheetProps> = ({ state, pro
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      const t = e.target as HTMLElement | null;
-      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT')) return;
-      if (useWorkspaceStore.getState().searchModalOpen) return;
-      onClose();
+      if (!isPlainEscapeEvent(e) || isEditableEventTarget(e.target)) return;
+      if (useWorkspaceStore.getState().searchModalOpen || useWorkspaceStore.getState().settingsOpen) return;
+      e.preventDefault();
+      if (editingNotes) setEditingNotes(false);
+      else if (editing && state.mode === 'view') setEditing(false);
+      else onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  }, [editing, editingNotes, onClose, state.mode]);
 
   const invalidate = () => {
     void queryClient.invalidateQueries({ queryKey: ['knowledge', projectSlug] });
     void queryClient.invalidateQueries({ queryKey: ['knowledge-detail', projectSlug] });
+  };
+  const refreshItem = (updated: KnowledgeItem) => {
+    queryClient.setQueryData<typeof detail>(['knowledge-detail', projectSlug, updated.id], (cached) =>
+      cached && { ...cached, item: updated });
+    invalidate();
   };
 
   const parseTags = () =>
@@ -106,6 +118,7 @@ export const KnowledgeDocSheet: React.FC<KnowledgeDocSheetProps> = ({ state, pro
     mutationFn: () =>
       api.knowledge.create(projectSlug, {
         type,
+        docCategory,
         title: title.trim(),
         summary: summary.trim(),
         contentMd,
@@ -120,19 +133,23 @@ export const KnowledgeDocSheet: React.FC<KnowledgeDocSheetProps> = ({ state, pro
     },
   });
   const updateMutation = useMutation({
-    mutationFn: (id: string) =>
-      api.knowledge.update(projectSlug, id, { type, title: title.trim(), summary: summary.trim(), contentMd, tags: parseTags() }),
-    onSuccess: () => {
-      invalidate();
+    mutationFn: ({ id, revision }: { id: string; revision: number }) =>
+      api.knowledge.update(projectSlug, id, {
+        expectedRevision: revision, type,
+        docCategory: docCategory === item?.docCategory ? undefined : docCategory,
+        title: title.trim(), summary: summary.trim(), contentMd, tags: parseTags(),
+      }),
+    onSuccess: ({ item: updated }) => {
+      refreshItem(updated);
       setEditing(false);
     },
   });
   const patchMutation = useMutation({
-    mutationFn: (p: { id: string; docCategory?: DocumentCategory; userNotesMd?: string; status?: 'active' | 'archived' | 'superseded' }) =>
-      api.knowledge.update(projectSlug, p.id, { docCategory: p.docCategory, userNotesMd: p.userNotesMd, status: p.status }),
-    onSuccess: () => {
-      invalidate();
-      setEditingNotes(false);
+    mutationFn: ({ id, ...input }: Pick<UpdateKnowledgeInput, 'docCategory' | 'userNotesMd' | 'status'> & { id: string; expectedRevision: number }) =>
+      api.knowledge.update(projectSlug, id, input),
+    onSuccess: ({ item: updated }, input) => {
+      refreshItem(updated);
+      if (input.userNotesMd !== undefined) setEditingNotes(false);
     },
   });
   const deleteMutation = useMutation({
@@ -156,6 +173,8 @@ export const KnowledgeDocSheet: React.FC<KnowledgeDocSheetProps> = ({ state, pro
     setEditing(true);
     setTitle(it.title);
     setType(it.type);
+    setDocCategory(it.docCategory ?? null);
+    setEditRevision(it.revision);
     setSummary(it.summary);
     setContentMd(it.contentMd);
     setTagsInput(it.tags.join(', '));
@@ -170,8 +189,9 @@ export const KnowledgeDocSheet: React.FC<KnowledgeDocSheetProps> = ({ state, pro
       onSubmit={(e) => {
         e.preventDefault();
         if (!title.trim() || !projectSlug) return;
-        if (state.mode === 'view' && item) updateMutation.mutate(item.id);
-        else createMutation.mutate();
+        if (state.mode === 'view') {
+          if (item && editRevision !== null) updateMutation.mutate({ id: item.id, revision: editRevision });
+        } else createMutation.mutate();
       }}
       className="flex flex-col gap-4"
       aria-label={state.mode === 'create' ? '새 지식 기록' : '지식 수정'}
@@ -181,6 +201,13 @@ export const KnowledgeDocSheet: React.FC<KnowledgeDocSheetProps> = ({ state, pro
         <label className="flex flex-col gap-1.5 sm:col-span-2">
           <span className="dim text-xs">제목</span>
           <input className="field" value={title} onChange={(e) => setTitle(e.target.value)} required placeholder="예: 정적 호출 분석 범위 결정" />
+        </label>
+        <label className="flex flex-col gap-1.5">
+          <span className="dim text-xs">문서 분류</span>
+          <select className="field" value={docCategory ?? ''} onChange={(e) => setDocCategory((e.target.value || null) as DocumentCategory | null)}>
+            <option value="">유형에 따라 배치</option>
+            {DOC_CATEGORIES.map((entry) => <option key={entry.value} value={entry.value}>{entry.label}</option>)}
+          </select>
         </label>
         <label className="flex flex-col gap-1.5">
           <span className="dim text-xs">유형</span>
@@ -253,7 +280,8 @@ export const KnowledgeDocSheet: React.FC<KnowledgeDocSheetProps> = ({ state, pro
             aria-label="상태"
             className="badge cursor-pointer border-0"
             value={item.status}
-            onChange={(e) => patchMutation.mutate({ id: item.id, status: e.target.value as 'active' | 'archived' | 'superseded' })}
+            disabled={patchMutation.isPending}
+            onChange={(e) => patchMutation.mutate({ id: item.id, expectedRevision: item.revision, status: e.target.value as KnowledgeItem['status'] })}
             style={{ color: item.status === 'active' ? 'var(--ok)' : 'var(--fg-2)', background: item.status === 'active' ? 'var(--ok-bg)' : 'var(--bg-2)' }}
           >
             <option value="active">active</option>
@@ -269,6 +297,7 @@ export const KnowledgeDocSheet: React.FC<KnowledgeDocSheetProps> = ({ state, pro
           {item.isAutoCollected && <span className="badge s-info">자동 수집</span>}
           {item.isAutoCollected && !item.sourceExists && <span className="badge s-err">원본 파일 없음</span>}
         </div>
+        {patchMutation.error && <p role="alert" className="m-0 text-xs text-[var(--err)]">{patchMutation.error.message}</p>}
         <h1 className="m-0 font-bold tracking-[-0.02em]" style={{ fontSize: mobile ? 22 : 26, lineHeight: 1.35 }}>
           {item.title}
         </h1>
@@ -301,6 +330,7 @@ export const KnowledgeDocSheet: React.FC<KnowledgeDocSheetProps> = ({ state, pro
                       className="btn ghost"
                       onClick={() => {
                         setNotesDraft(item.userNotesMd ?? '');
+                        setNotesRevision(item.revision);
                         setEditingNotes(true);
                       }}
                     >
@@ -315,7 +345,9 @@ export const KnowledgeDocSheet: React.FC<KnowledgeDocSheetProps> = ({ state, pro
                       <button type="button" className="btn" onClick={() => setEditingNotes(false)}>
                         취소
                       </button>
-                      <button type="button" className="btn pri" onClick={() => patchMutation.mutate({ id: item.id, userNotesMd: notesDraft })}>
+                      <button type="button" className="btn pri" disabled={patchMutation.isPending || notesRevision === null} onClick={() => {
+                        if (notesRevision !== null) patchMutation.mutate({ id: item.id, expectedRevision: notesRevision, userNotesMd: notesDraft });
+                      }}>
                         메모 저장
                       </button>
                     </div>
@@ -325,23 +357,23 @@ export const KnowledgeDocSheet: React.FC<KnowledgeDocSheetProps> = ({ state, pro
                 ) : (
                   <span className="dim text-xs">추가된 메모가 없습니다.</span>
                 )}
-                <label className="dim flex items-center gap-2 text-xs">
-                  문서 분류
-                  <select
-                    className="field"
-                    style={{ width: 'auto', padding: '3px 8px', fontSize: 12 }}
-                    value={item.docCategory ?? 'other_doc'}
-                    onChange={(e) => patchMutation.mutate({ id: item.id, docCategory: e.target.value as DocumentCategory })}
-                  >
-                    {DOC_CATEGORIES.map((d) => (
-                      <option key={d.value} value={d.value}>
-                        {d.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
               </div>
             )}
+            <label className="dim flex flex-wrap items-center gap-2 text-xs">
+              문서 분류
+              <select
+                className="field"
+                style={{ width: 'auto', padding: '3px 8px', fontSize: 12 }}
+                value={item.docCategory ?? ''}
+                disabled={patchMutation.isPending}
+                onChange={(e) => patchMutation.mutate({
+                  id: item.id, expectedRevision: item.revision, docCategory: (e.target.value || null) as DocumentCategory | null,
+                })}
+              >
+                <option value="">{item.isAutoCollected ? '재분석 시 자동 분류' : '유형에 따라 배치'}</option>
+                {DOC_CATEGORIES.map((d) => <option key={d.value} value={d.value}>{d.label}</option>)}
+              </select>
+            </label>
           </div>
 
           <div className="flex flex-col gap-3.5">

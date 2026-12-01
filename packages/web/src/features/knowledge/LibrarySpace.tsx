@@ -4,11 +4,12 @@ import { Box, ChevronDown, Layers, List, Plus, Search } from 'lucide-react';
 import type { KnowledgeItem, KnowledgeType } from '@devatlas/shared';
 import { api } from '../../api/client';
 import { relativeTime, useIsMobile } from '../../components/space/primitives';
+import { isEditableEventTarget, isPlainEscapeEvent } from '../../components/space/escape-navigation';
 import { useProjectMetas, type ProjectMeta } from '../../components/space/project-meta';
 import { useWorkspaceStore } from '../../stores/workspace';
 import { KnowledgeDocSheet, type DocSheetState } from './KnowledgeDocSheet';
 import { KnowledgeLibrary3D } from './KnowledgeLibrary3D';
-import { LIBRARY_FLOOR_CONFIG } from './knowledge-library-model';
+import { LIBRARY_FLOOR_CONFIG, populateKnowledgeLibrary } from './knowledge-library-model';
 import { KNOWLEDGE_STATUSES, KNOWLEDGE_TYPES, locateInLibrary, typeMeta } from './knowledge-meta';
 
 /**
@@ -26,11 +27,13 @@ export const LibrarySpace: React.FC = () => {
   const pendingNewKnowledgeRef = useWorkspaceStore((s) => s.pendingNewKnowledgeRef);
   const clearPendingRefs = useWorkspaceStore((s) => s.clearPendingRefs);
   const selectedProjectSlug = useWorkspaceStore((s) => s.selectedProjectSlug);
+  const returnFromLibrary = useWorkspaceStore((s) => s.returnFromLibrary);
 
   const [mode, setMode] = useState<'3d' | 'list'>('3d');
   const [query, setQuery] = useState('');
   const [creating, setCreating] = useState<{ project: ProjectMeta | null; linkedCodeKey?: string } | null>(null);
   const [floorFilter, setFloorFilter] = useState<number | null>(null);
+  const [wingFilter, setWingFilter] = useState<string | null>(null);
   const [typeFilter, setTypeFilter] = useState<KnowledgeType | null>(null);
   const [statusFilter, setStatusFilter] = useState<string | null>(null);
   const [projectMenuOpen, setProjectMenuOpen] = useState(false);
@@ -82,11 +85,21 @@ export const LibrarySpace: React.FC = () => {
       filtered.filter(({ item }) => {
         if (typeFilter && item.type !== typeFilter) return false;
         if (statusFilter && item.status !== statusFilter) return false;
-        if (floorFilter && locateInLibrary(item)?.floor !== floorFilter) return false;
+        if (floorFilter || wingFilter) {
+          const location = locateInLibrary(item);
+          if (floorFilter && location?.floor !== floorFilter) return false;
+          if (wingFilter && location?.wingId !== wingFilter) return false;
+        }
         return true;
       }),
-    [filtered, typeFilter, statusFilter, floorFilter],
+    [filtered, typeFilter, statusFilter, floorFilter, wingFilter],
   );
+  const listFloors = useMemo(() => populateKnowledgeLibrary(listRows.map(({ item }) => item)), [listRows]);
+  const filteredFloor = LIBRARY_FLOOR_CONFIG.find((floor) => floor.floorNumber === floorFilter);
+  const selectFloor = (floor: number | null) => {
+    setFloorFilter(floor);
+    setWingFilter(null);
+  };
 
   // 코드 건물의 "+ 지식 기록" → 노드 참조를 채운 새 지식
   useEffect(() => {
@@ -104,6 +117,26 @@ export const LibrarySpace: React.FC = () => {
       : null;
 
   const startNew = () => setCreating({ project: metas.bySlug.get(projectFilter ?? '') ?? null });
+
+  // Esc = 프로젝트 드롭다운 닫기 → (목록 모드: 이전 공간으로 복귀; 3D 모드는 KnowledgeLibrary3D에서 층 닫기 → 이전 공간)
+  useEffect(() => {
+    if (sheet) return;
+    const onEscape = (event: KeyboardEvent) => {
+      if (!isPlainEscapeEvent(event)) return;
+      if (projectMenuOpen) {
+        event.preventDefault();
+        setProjectMenuOpen(false);
+        setProjectQuery('');
+        return;
+      }
+      if (mode !== 'list') return;
+      if (isEditableEventTarget(event.target)) return;
+      event.preventDefault();
+      returnFromLibrary();
+    };
+    window.addEventListener('keydown', onEscape);
+    return () => window.removeEventListener('keydown', onEscape);
+  }, [mode, projectMenuOpen, returnFromLibrary, sheet]);
 
   const projectRows = [
     { slug: null as string | null, name: '모든 프로젝트', color: 'transparent', n: all.length },
@@ -190,7 +223,7 @@ export const LibrarySpace: React.FC = () => {
           style={{ fontSize: mobile ? 15 : 14 }}
         />
       </label>
-      {q && <span className="dim shrink-0 pr-1 text-[12.5px] tabular-nums">{filtered.length}건</span>}
+      {q && <span className="dim shrink-0 pr-1 text-[12.5px] tabular-nums">{(mode === 'list' ? listRows : filtered).length}건</span>}
       <span className="h-5 w-px bg-[var(--line)]" />
       <div className="seg" style={{ border: 0 }}>
         <button type="button" className={mode === '3d' ? 'on' : ''} aria-label="3D 도서관" onClick={() => setMode('3d')} style={mobile ? { height: 36, width: 40, justifyContent: 'center' } : undefined}>
@@ -223,16 +256,23 @@ export const LibrarySpace: React.FC = () => {
           <aside className="w-[230px] shrink-0 overflow-y-auto" aria-label="필터">
             {filterGroup(
               '층 · 분류',
-              [{ key: 'all', label: '모든 층', on: floorFilter === null, onClick: () => setFloorFilter(null) }].concat(
+              [{ key: 'all', label: '모든 층', on: floorFilter === null, onClick: () => selectFloor(null) }].concat(
                 [...LIBRARY_FLOOR_CONFIG].reverse().map((f) => ({
                   key: f.code,
                   label: `${f.code} ${f.title}`,
                   on: floorFilter === f.floorNumber,
-                  onClick: () => setFloorFilter(f.floorNumber),
+                  onClick: () => selectFloor(f.floorNumber),
                   color: f.accentColor,
                 })),
               ),
             )}
+            {filteredFloor && filterGroup('구획', [
+              { key: 'all', label: '모든 구획', on: wingFilter === null, onClick: () => setWingFilter(null) },
+              ...filteredFloor.wings.map((w) => ({
+                key: w.id, label: w.label, color: w.color,
+                on: wingFilter === w.id, onClick: () => setWingFilter(w.id),
+              })),
+            ])}
             {filterGroup(
               '유형',
               [{ key: 'all', label: '모든 유형', on: typeFilter === null, onClick: () => setTypeFilter(null) }].concat(
@@ -248,9 +288,9 @@ export const LibrarySpace: React.FC = () => {
           </aside>
         )}
         <div className="panel flex min-w-0 flex-1 flex-col overflow-hidden">
-          <div className="flex items-center gap-2 border-b border-[var(--line)] px-3.5 py-2">
+          <div className="flex flex-wrap items-center gap-2 border-b border-[var(--line)] px-3.5 py-2">
             {mobile ? (
-              <select className="field" style={{ width: 'auto' }} aria-label="층 필터" value={floorFilter ?? ''} onChange={(e) => setFloorFilter(e.target.value ? Number(e.target.value) : null)}>
+              <select className="field" style={{ width: 'auto' }} aria-label="층 필터" value={floorFilter ?? ''} onChange={(e) => selectFloor(e.target.value ? Number(e.target.value) : null)}>
                 <option value="">모든 층</option>
                 {[...LIBRARY_FLOOR_CONFIG].reverse().map((f) => (
                   <option key={f.code} value={f.floorNumber}>
@@ -261,55 +301,60 @@ export const LibrarySpace: React.FC = () => {
             ) : (
               <span className="sec flex-1">지식 {listRows.length}건</span>
             )}
+            {mobile && filteredFloor && (
+              <select className="field" style={{ width: 'auto', maxWidth: '100%' }} aria-label="구획 필터" value={wingFilter ?? ''} onChange={(e) => setWingFilter(e.target.value || null)}>
+                <option value="">모든 구획</option>
+                {filteredFloor.wings.map((w) => <option key={w.id} value={w.id}>{w.label}</option>)}
+              </select>
+            )}
+            {mobile && (
+              <select className="field" style={{ width: 'auto' }} aria-label="자료 유형 필터" value={typeFilter ?? ''} onChange={(e) => setTypeFilter((e.target.value || null) as KnowledgeType | null)}>
+                <option value="">모든 유형</option>
+                {KNOWLEDGE_TYPES.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
+              </select>
+            )}
             <div className="flex-1" />
             <button type="button" className="btn pri" onClick={startNew} disabled={metas.list.length === 0}>
               <Plus className="h-3.5 w-3.5" /> 새 지식
             </button>
           </div>
-          {!mobile && (
-            <div className="dim grid border-b border-[var(--line)] px-3.5 py-1.5 text-[11.5px] font-semibold" style={{ gridTemplateColumns: 'minmax(0,1fr) 150px 190px 90px' }}>
-              <span>제목</span>
-              <span>프로젝트</span>
-              <span>층 · 구획</span>
-              <span>수정</span>
-            </div>
-          )}
           <div className="min-h-0 flex-1 overflow-y-auto">
             {loading && <p className="dim m-0 p-4 text-xs">불러오는 중…</p>}
             {!loading && listRows.length === 0 && <p className="dim m-0 p-4 text-xs">조건에 맞는 지식이 없습니다.</p>}
-            {listRows.map(({ item, project }) => {
-              const loc = locateInLibrary(item);
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => selectKnowledge(item.id)}
-                  className="w-full cursor-pointer border-x-0 border-t-0 border-b border-[var(--line)] bg-transparent px-3.5 text-left text-[var(--fg)] hover:bg-[var(--bg-2)]"
-                  style={mobile ? { minHeight: 56, padding: '8px 14px' } : { display: 'grid', gridTemplateColumns: 'minmax(0,1fr) 150px 190px 90px', alignItems: 'center', minHeight: 40 }}
-                >
-                  <span className="flex min-w-0 items-center gap-2">
-                    <span className="dot" style={{ background: typeMeta(item.type).color }} />
-                    <span className="truncate" style={{ fontSize: mobile ? 14.5 : 13 }}>
-                      {item.title}
-                    </span>
-                  </span>
-                  {mobile ? (
-                    <span className="dim mt-0.5 block text-xs">
-                      {project.name} · {loc ? `${loc.code} ${loc.wing}` : '미분류'} · {relativeTime(item.updatedAt)}
-                    </span>
-                  ) : (
-                    <>
-                      <span className="flex min-w-0 items-center gap-1.5 text-[12.5px]">
-                        <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: project.color }} />
-                        <span className="truncate">{project.name}</span>
-                      </span>
-                      <span className="muted truncate text-[12.5px]">{loc ? `${loc.code} ${loc.wing}` : '미분류'}</span>
-                      <span className="dim text-[12px]">{relativeTime(item.updatedAt)}</span>
-                    </>
-                  )}
-                </button>
-              );
-            })}
+            {listFloors.filter((floor) => floor.totalCount > 0).map((floor) => (
+              <section key={floor.floorNumber} className="border-b border-[var(--line)] px-3.5 py-3">
+                <h2 className="m-0 flex items-center gap-2 text-sm font-semibold">
+                  <span style={{ color: floor.accentColor }}>{floor.code}</span> {floor.title}
+                  <span className="dim text-xs font-normal">{floor.totalCount}건</span>
+                </h2>
+                {floor.wings.filter((wing) => wing.items.length > 0).map((wing) => (
+                  <div key={wing.id} className="mt-2">
+                    <h3 className="dim mx-1 my-1 text-xs font-semibold">{wing.label} · {wing.items.length}건</h3>
+                    {wing.items.map((item) => {
+                      const project = projectById.get(item.id);
+                      const type = typeMeta(item.type);
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => selectKnowledge(item.id)}
+                          className="block w-full cursor-pointer rounded border-0 bg-transparent px-2 py-2 text-left text-[var(--fg)] hover:bg-[var(--bg-2)]"
+                        >
+                          <span className="flex min-w-0 items-center gap-2 text-sm font-medium">
+                            <span className="dot" style={{ background: type.color }} />
+                            <span className="truncate">{item.title}</span>
+                          </span>
+                          {item.summary && <span className="muted mt-0.5 block line-clamp-2 text-xs">{item.summary}</span>}
+                          <span className="dim mt-0.5 block text-[11.5px]">
+                            {project?.name} · {type.label} · {relativeTime(item.updatedAt)}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                ))}
+              </section>
+            ))}
           </div>
         </div>
       </div>
@@ -325,6 +370,8 @@ export const LibrarySpace: React.FC = () => {
           onSelectKnowledge={(id) => selectKnowledge(id)}
           projectOf={(item) => projectById.get(item.id)}
           compact={mobile}
+          onBack={returnFromLibrary}
+          escapeDisabled={Boolean(sheet) || projectMenuOpen}
           footer={
             <>
               <button type="button" className={`btn flex-1 justify-center ${mobile ? 'tl' : ''}`} onClick={() => setMode('list')}>

@@ -312,6 +312,14 @@ export const SUN_DIRECTION = new THREE.Vector3(0.62, 0.58, 0.52).normalize();
 
 export type TimeOfDayMode = 'auto' | 'day' | 'sunset' | 'night';
 
+export function readTimeOfDayPreference(): TimeOfDayMode {
+  try {
+    const value = window.localStorage.getItem('devatlas.timeOfDay');
+    if (value === 'day' || value === 'sunset' || value === 'night') return value;
+  } catch { /* 저장소를 사용할 수 없으면 자동 시간대를 사용한다. */ }
+  return 'auto';
+}
+
 /** 고정 시간대의 위상 (0 = 일출, 0.25 = 정오, 0.5 = 일몰, 0.75 = 자정) */
 export const TIME_OF_DAY_PRESETS: Record<Exclude<TimeOfDayMode, 'auto'>, number> = {
   day: 0.16, // 기존 낮 조명과 비슷한 태양 고도

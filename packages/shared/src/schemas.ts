@@ -110,6 +110,44 @@ export const CodeNodeSchema = z.object({
 });
 export type CodeNode = z.infer<typeof CodeNodeSchema>;
 
+export const CodeOverviewSchema = z.object({
+  documentation: z.object({ text: z.string(), line: z.number().int().positive() }).optional(),
+  facts: z.array(z.object({
+    kind: z.enum(['branch', 'call', 'await', 'return', 'throw', 'write', 'route']),
+    text: z.string(),
+    line: z.number().int().positive(),
+  })),
+});
+export type CodeOverview = z.infer<typeof CodeOverviewSchema>;
+
+export const CodeNodeDescriptionSourceSchema = z.enum(['ai', 'manual']);
+export type CodeNodeDescriptionSource = z.infer<typeof CodeNodeDescriptionSourceSchema>;
+
+export const CodeNodeDescriptionSchema = z.object({
+  projectId: z.string(),
+  canonicalKey: z.string(),
+  summary: z.string(),
+  detailsMd: z.string().default(''),
+  keyPoints: z.array(z.string()).default([]),
+  contentHash: z.string().nullable().default(null),
+  source: CodeNodeDescriptionSourceSchema.default('ai'),
+  updatedBy: z.string().default('system'),
+  isStale: z.boolean().default(false),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type CodeNodeDescription = z.infer<typeof CodeNodeDescriptionSchema>;
+
+export const UpsertCodeNodeDescriptionInputSchema = z.object({
+  canonicalKey: z.string().min(1).max(600),
+  summary: z.string().trim().min(1).max(1200),
+  detailsMd: z.string().max(8000).optional().default(''),
+  keyPoints: z.array(z.string().trim().min(1).max(300)).max(8).optional().default([]),
+  contentHash: z.string().max(128).nullable().optional(),
+  source: CodeNodeDescriptionSourceSchema.optional().default('manual'),
+});
+export type UpsertCodeNodeDescriptionInput = z.infer<typeof UpsertCodeNodeDescriptionInputSchema>;
+
 export const CodeEdgeSchema = z.object({
   id: z.string(),
   projectId: z.string(),
@@ -673,8 +711,27 @@ export const SolarPlanetSummarySchema = SolarPlanetPlacementSchema.extend({
 });
 export type SolarPlanetSummary = z.infer<typeof SolarPlanetSummarySchema>;
 
+export const SolarDisplayPlanetSchema = SolarPlanetSummarySchema.extend({
+  members: z.array(SolarPlanetSummarySchema).optional(),
+});
+export type SolarDisplayPlanet = z.infer<typeof SolarDisplayPlanetSchema>;
+
 export const SolarSystemOverviewSchema = z.object({
   satelliteGroupThreshold: z.number().int().min(1),
-  planets: z.array(SolarPlanetSummarySchema),
+  planets: z.array(SolarDisplayPlanetSchema),
 });
 export type SolarSystemOverview = z.infer<typeof SolarSystemOverviewSchema>;
+
+export const GitActivitySchema = z.object({
+  available: z.boolean(),
+  reason: z.string().nullable(),
+  branch: z.string().nullable(),
+  upstream: z.string().nullable(),
+  ahead: z.number().int().nonnegative(),
+  behind: z.number().int().nonnegative(),
+  dirtyFiles: z.number().int().nonnegative(),
+  lastPushAt: z.string().nullable(),
+  total: z.number().int().nonnegative(),
+  daily: z.array(z.object({ date: z.string(), count: z.number().int().nonnegative() })),
+});
+export type GitActivity = z.infer<typeof GitActivitySchema>;

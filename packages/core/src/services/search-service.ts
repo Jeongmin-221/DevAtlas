@@ -31,7 +31,11 @@ export class SearchService {
       .run(projectId, entityType, entityId);
   }
 
-  public replaceCodeNodesIndex(projectId: string, nodes: CodeNode[]): void {
+  public replaceCodeNodesIndex(
+    projectId: string,
+    nodes: CodeNode[],
+    descriptionsByKey?: Map<string, string>,
+  ): void {
     this.database.transaction(() => {
       this.database.db
         .prepare(`DELETE FROM fts_search WHERE project_id = ? AND entity_type = 'code_node'`)
@@ -43,7 +47,8 @@ export class SearchService {
       );
 
       for (const node of nodes) {
-        const body = [node.canonicalKey, node.filePath ?? '', node.signature ?? '', node.categoryKey]
+        const desc = descriptionsByKey?.get(node.canonicalKey) ?? '';
+        const body = [node.canonicalKey, node.filePath ?? '', node.signature ?? '', node.categoryKey, desc]
           .filter(Boolean)
           .join(' ');
         const tags = [node.kind, node.language ?? ''].filter(Boolean).join(' ');

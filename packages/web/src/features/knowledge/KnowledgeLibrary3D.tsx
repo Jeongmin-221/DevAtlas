@@ -3,6 +3,11 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { X } from 'lucide-react';
 import { relativeTime } from '../../components/space/primitives';
+import {
+  isEditableEventTarget,
+  isPlainEscapeEvent,
+  resolveLibrary3DEscapeAction,
+} from '../../components/space/escape-navigation';
 import { typeMeta } from './knowledge-meta';
 import type { KnowledgeItem } from '@devatlas/shared';
 import { loadLibraryAssetPack, type LibraryAssetPack } from './library-assets';
@@ -32,6 +37,10 @@ interface KnowledgeLibrary3DProps {
   footer?: React.ReactNode;
   /** 모바일: 서가 패널을 하단 시트로 */
   compact?: boolean;
+  /** 전체 보기 상태에서 Esc로 이전 공간 복귀 */
+  onBack?: () => void;
+  /** 문서 시트·프로젝트 메뉴 등 상위 오버레이가 열려 있을 때 Esc 처리 중지 */
+  escapeDisabled?: boolean;
 }
 
 /** CSS 변수 유형 색 → 3D용 hex (다크 테마 기준) */
@@ -94,6 +103,8 @@ export const KnowledgeLibrary3D: React.FC<KnowledgeLibrary3DProps> = ({
   projectOf,
   footer,
   compact = false,
+  onBack,
+  escapeDisabled = false,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const floors = useMemo(() => populateKnowledgeLibrary(items), [items]);
@@ -553,6 +564,27 @@ export const KnowledgeLibrary3D: React.FC<KnowledgeLibrary3DProps> = ({
     setSelectedFloorNum(null);
     setSelectedWingId(null);
   };
+
+  useEffect(() => {
+    if (escapeDisabled) return;
+    const onEscape = (event: KeyboardEvent) => {
+      if (!isPlainEscapeEvent(event) || isEditableEventTarget(event.target)) return;
+      const action = resolveLibrary3DEscapeAction({
+        hasSelectedFloor: selectedFloorNum !== null,
+        canGoBack: Boolean(onBack),
+      });
+      if (action === 'none') return;
+      event.preventDefault();
+      if (action === 'close-floor') {
+        setSelectedFloorNum(null);
+        setSelectedWingId(null);
+      } else {
+        onBack?.();
+      }
+    };
+    window.addEventListener('keydown', onEscape);
+    return () => window.removeEventListener('keydown', onEscape);
+  }, [escapeDisabled, onBack, selectedFloorNum]);
 
   const hoverItem = hoverBook ? itemsById.get(hoverBook.id) ?? null : null;
   const hoverProj = hoverItem ? projectOf?.(hoverItem) : undefined;
