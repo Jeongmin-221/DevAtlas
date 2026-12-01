@@ -6,8 +6,7 @@ import { WORKSHOP_MODELS, type MapAssetPack, type PropName } from './map-assets'
 /**
  * 분석 모드: 세계지도 대륙의 도시를 그대로 키워 코드베이스 도시로 쓴다.
  * - 도시 사이 빈 평지에는 짧은 연결 도로만 놓는다.
- * - 최상위 폴더 = 구역(수도를 중심으로 부채꼴), 파일 = 건물(한 칸에 세 채),
- *   건물 모양: 큰 파일은 오피스 타워, 중간은 상가, 작은 파일은 주택, 보조 파일은 작업동.
+ * - 최상위 폴더는 구역으로, 파일과 파일 묶음은 건물로 보여 준다.
  * - 구역마다 도서관 한 채 (누르면 그 프로젝트 도서관).
  */
 
@@ -42,16 +41,16 @@ export interface CodeDistrict {
   key: string;
   name: string;
   color: string;
-  fileCount: number;
-  /** 칸이 모자라 세우지 못한 파일 수 */
-  hidden: number;
+  files: PersistedBuilding[];
   cells: Array<{ x: number; z: number; top: number }>;
-  labelPos: THREE.Vector3;
+  labelPos: THREE.Vector3 | null;
 }
 
-export interface CodeBuildingSpot {
-  kind: 'file';
-  building: PersistedBuilding;
+type BuildingContents =
+  | { kind: 'file'; building: PersistedBuilding }
+  | { kind: 'group'; name: string; files: PersistedBuilding[] };
+
+export type CodeBuildingSpot = BuildingContents & {
   districtKey: string;
   model: PropName;
   x: number;
@@ -62,7 +61,7 @@ export interface CodeBuildingSpot {
   width: number;
   /** 모델 원래 높이 대비 추가 배율 (줄 수가 많을수록 높게) */
   heightMul: number;
-}
+};
 
 export interface CodeLibrarySpot {
   kind: 'library';
@@ -164,6 +163,42 @@ function modelFor(file: PersistedBuilding, i: number): PropName {
   return i % 2 === 0 ? 'suburban/building-type-a' : 'suburban/building-type-f';
 }
 
+// Keep a small district readable even when generated files share the same numbered name.
+const MAX_INDIVIDUAL_FILES = 6;
+const filePathOrder = new Intl.Collator(undefined, { numeric: true });
+
+function groupBuildings(name: string, files: PersistedBuilding[]): BuildingContents[] {
+  const series = new Map<string, PersistedBuilding[]>();
+  const patternOf = (filePath: string) => {
+    const match = filePath.match(/^(.+[-_])\d+(\.[^/]+)$/);
+    return match ? `${match[1]}*${match[2]}` : null;
+  };
+  for (const file of files) {
+    const pattern = patternOf(file.filePath);
+    if (!pattern) continue;
+    const matching = series.get(pattern) ?? [];
+    matching.push(file);
+    series.set(pattern, matching);
+  }
+  const units: BuildingContents[] = [];
+  const grouped = new Set<string>();
+  for (const file of files) {
+    const pattern = patternOf(file.filePath);
+    const matching = pattern && series.get(pattern);
+    if (pattern && matching && matching.length >= 3) {
+      if (!grouped.has(pattern)) {
+        grouped.add(pattern);
+        units.push({ kind: 'group', name: pattern, files: [...matching].sort((a, b) => filePathOrder.compare(a.filePath, b.filePath)) });
+      }
+    } else {
+      units.push({ kind: 'file', building: file });
+    }
+  }
+  return units.length > MAX_INDIVIDUAL_FILES ? [{
+    kind: 'group', name, files: [...files].sort((a, b) => filePathOrder.compare(a.filePath, b.filePath)),
+  }] : units;
+}
+
 export function buildCodeCityLayout(continent: ContinentModel, world: PersistedCodeWorld): CodeCityLayout | null {
   const tiles = new Map(continent.land.map((t) => [key(t.q, t.r), t]));
   const top = (t: PlacedTile) => (t.elevation ?? 0) + LAND_TILE_HEIGHT;
@@ -173,13 +208,13 @@ export function buildCodeCityLayout(continent: ContinentModel, world: PersistedC
     .map((country) => {
       const files = Object.values(country.cities).flatMap((city) => Object.values(city.buildings));
       files.sort((a, b) => Number(a.isAuxiliary) - Number(b.isAuxiliary) || b.lineCount - a.lineCount);
-      return { key: country.key, name: country.name, files };
+      return { key: country.key, name: country.name, files, units: groupBuildings(country.name, files) };
     })
     .filter((c) => c.files.length > 0)
     .sort((a, b) => b.files.length - a.files.length);
   if (countries.length === 0) return null;
   // Each category has a library occupying a full lot, in addition to its file lots.
-  const requiredLots = countries.map(({ files }) => 1 + Math.ceil(files.length / SLOTS.length));
+  const requiredLots = countries.map(({ units }) => 1 + Math.ceil(units.length / SLOTS.length));
 
   // Grow compact neighborhoods from separate seeds. A tile adjacent to a
   // different neighborhood is kept open as a visible green belt or hillside.
@@ -255,8 +290,11 @@ export function buildCodeCityLayout(continent: ContinentModel, world: PersistedC
   const libraries: CodeLibrarySpot[] = [];
   countries.forEach((country, i) => {
     const region = regions[i] ?? [];
-    if (!region.length) return;
     const color = DISTRICT_COLORS[i % DISTRICT_COLORS.length]!;
+    if (!region.length) {
+      districts.push({ key: country.key, name: country.name, color, files: country.files, cells: [], labelPos: null });
+      return;
+    }
     const cx = region.reduce((s, c) => s + c.x, 0) / region.length;
     const cz = region.reduce((s, c) => s + c.z, 0) / region.length;
     const ordered = [...region].sort((a, b) => Math.hypot(a.x - cx, a.z - cz) - Math.hypot(b.x - cx, b.z - cz));
@@ -270,17 +308,16 @@ export function buildCodeCityLayout(continent: ContinentModel, world: PersistedC
     const libTile = i === 0 ? region[0]! : ordered[0]!;
     libraries.push({ kind: 'library', districtKey: country.key, districtName: country.name, ...place(libTile, [0, 0]) });
     const spots = ordered.filter((tile) => tile !== libTile).flatMap((tile) => SLOTS.map((slot) => ({ tile, slot })));
-    const shown = country.files.slice(0, spots.length);
-    shown.forEach((file, k) => {
+    country.units.slice(0, spots.length).forEach((unit, k) => {
       const { tile, slot } = spots[k]!;
+      const file = unit.kind === 'file' ? unit.building : null;
       buildings.push({
-        kind: 'file',
-        building: file,
+        ...unit,
         districtKey: country.key,
-        model: modelFor(file, k),
+        model: file ? modelFor(file, k) : 'commercial/building-k',
         ...place(tile, slot),
-        width: file.level === 3 ? 0.3 : 0.34,
-        heightMul: THREE.MathUtils.clamp(0.75 + Math.log2(file.lineCount + 1) * 0.06, 0.8, 1.5),
+        width: file?.level === 3 ? 0.3 : 0.34,
+        heightMul: file ? THREE.MathUtils.clamp(0.75 + Math.log2(file.lineCount + 1) * 0.06, 0.8, 1.5) : 1.15,
       });
     });
     const labelTop = Math.max(...region.map(top));
@@ -288,8 +325,7 @@ export function buildCodeCityLayout(continent: ContinentModel, world: PersistedC
       key: country.key,
       name: country.name,
       color,
-      fileCount: country.files.length,
-      hidden: country.files.length - shown.length,
+      files: country.files,
       cells: region.map((c) => ({ x: c.x, z: c.z, top: top(c) })),
       labelPos: new THREE.Vector3(cx, labelTop + 1.7, cz),
     });

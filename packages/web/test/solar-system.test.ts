@@ -60,21 +60,22 @@ function makePlanet(services: ExternalService[]): SolarPlanetSummary {
 }
 
 describe('Solar System & External Service Satellites model', () => {
-  it('keeps a library and the full file set in each code-city category', () => {
-    const sizes = [10, 4, 3, 2, 1];
+  it('groups numbered files and large code-city categories while keeping every file browsable', () => {
+    const sizes = [28, 7, 4, 2, 1];
     const timestamp = '2026-12-01T00:00:00Z';
     const center = { x: 0, z: 0 };
-    const planet = { ...makePlanet([]), fileCount: 20, countryCount: sizes.length };
+    const planet = { ...makePlanet([]), fileCount: sizes.reduce((sum, count) => sum + count, 0), countryCount: sizes.length };
     const world: PersistedCodeWorld = {
       version: 1, projectId: planet.projectId, worldSeed: 1, lastSnapshotId: 'snapshot',
       generationCount: 1, growthLog: [], createdAt: timestamp, updatedAt: timestamp,
       countries: Object.fromEntries(sizes.map((size, i) => {
         const key = `category:${i}`;
         const files = Array.from({ length: size }, (_, n): PersistedBuilding => {
-          const filePath = `${i}/${n}.ts`;
+          const name = i === 0 ? `page-${n + 100}.json` : `unit-${String.fromCharCode(97 + n)}.ts`;
+          const filePath = `${i}/${name}`;
           return {
-            id: filePath, canonicalKey: `file:${filePath}`, filePath, name: `${n}.ts`,
-            language: 'typescript', contentHash: null, isAuxiliary: i === 0, tile: center,
+            id: filePath, canonicalKey: `file:${filePath}`, filePath, name,
+            language: 'typescript', contentHash: null, isAuxiliary: i === 2, tile: center,
             entranceRoad: center, zone: 'residential', level: 1, variant: 0,
             symbolCount: 1, lineCount: 2, createdSnapshotId: 'snapshot', updatedSnapshotId: 'snapshot',
           };
@@ -91,14 +92,23 @@ describe('Solar System & External Service Satellites model', () => {
     const models = buildSolarSystemRenderModels({ satelliteGroupThreshold: 4, planets: [planet] });
     const [island] = buildWorldMapLayout(models).continents;
     const city = buildCodeCityLayout(island!, world);
-    expect(city?.districts.map(({ fileCount, hidden }) => [fileCount, hidden])).toEqual(sizes.map((size) => [size, 0]));
+    expect(city?.districts.map(({ files }) => files.length)).toEqual(sizes);
     expect(city?.libraries).toHaveLength(sizes.length);
-    expect(city?.buildings).toHaveLength(20);
-    const auxiliary = city!.buildings.filter(({ building }) => building.isAuxiliary);
-    expect(auxiliary).toHaveLength(10);
-    expect(auxiliary.slice(0, 4).map(({ model }) => model)).toEqual([
+    expect(city?.buildings).toHaveLength(9);
+    const groups = city!.buildings.filter(({ kind }) => kind === 'group');
+    expect(groups.map(({ name, files }) => [name, files.length])).toEqual([['0/page-*.json', 28], ['category:1', 7]]);
+    expect(groups[0]?.files.at(-1)?.filePath).toBe('0/page-127.json');
+    const auxiliary = city!.buildings.filter((spot) => spot.kind === 'file' && spot.building.isAuxiliary);
+    expect(auxiliary.map(({ model }) => model)).toEqual([
       'industrial/building-h', 'industrial/building-j', 'industrial/building-k', 'industrial/building-h',
     ]);
+    const allRepresented = city!.buildings.flatMap((spot) => spot.kind === 'group' ? spot.files : [spot.building]);
+    expect(new Set(allRepresented.map((file) => file.id))).toEqual(new Set(city!.districts.flatMap(({ files }) => files.map(({ id }) => id))));
+    const constrained = buildCodeCityLayout({ ...island!, land: island!.land.filter(({ q, r }) =>
+      q === island!.port.city.q && r === island!.port.city.r,
+    ) }, world);
+    expect(constrained?.buildings).toHaveLength(0);
+    expect(constrained?.districts.map(({ files }) => files.length)).toEqual(sizes);
     const separation = new Map(city!.districts.flatMap((district) => district.cells.map(({ x, z }) => {
       const { q, r } = worldToHex(x, z);
       return [`${q},${r}`, district.key] as const;

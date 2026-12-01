@@ -20,7 +20,7 @@ import {
 } from 'lucide-react';
 import { BottomSheet, LibraryIcon, Logo, useIsMobile } from '../../components/space/primitives';
 import { isFindShortcut } from '../../components/space/find-shortcut';
-import type { ExternalService, ExternalServiceCategory } from '@devatlas/shared';
+import type { ExternalService, ExternalServiceCategory, PersistedBuilding } from '@devatlas/shared';
 import { api } from '../../api/client';
 import { useWorkspaceStore } from '../../stores/workspace';
 import {
@@ -36,7 +36,7 @@ import { buildWorldMapLayout, hexToWorld, type WorldMapLayout, mapAspectBucket }
 import { buildWorldMapScene, type WorldMapScene } from './map-scene';
 import { createHqLayer, HQ_POSITION, type HqLayer } from './hq-layer';
 import { createSceneLighting } from './scene-lighting';
-import { buildCodeCityLayout, buildCodeCityScene, type CodeCityScene, type CodePick } from './code-city';
+import { buildCodeCityLayout, buildCodeCityScene, type CodeCityScene, type CodeDistrict, type CodePick } from './code-city';
 import { buildStreetMesh } from './map-scene';
 import { readStoredTimeOfDayMode, TIME_OF_DAY_STORAGE_KEY, type TimeOfDayMode } from '../code-world/world-environment';
 
@@ -945,12 +945,12 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
     const city = buildCodeCityScene(codeLayout, mapPack, buildStreetMesh);
     refs.scene.add(city.root);
     refs.codeCity = city;
-    refs.districtAnchors = codeLayout.districts.map((d) => ({
+    refs.districtAnchors = codeLayout.districts.flatMap((d) => d.labelPos ? [{
       key: d.key,
-      name: `${d.name} · ${d.fileCount}${d.hidden ? ` (+${d.hidden})` : ''}`,
+      name: `${d.name} · ${d.files.length}`,
       color: d.color,
       pos: d.labelPos,
-    }));
+    }] : []);
     if (handle) {
       handle.city.visible = false;
       handle.flag.visible = false;
@@ -1530,7 +1530,7 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
                       background: d.color,
                       opacity: focusDistrict && focusDistrict !== d.key ? 0.45 : 0.95,
                     }}
-                    onClick={() => setFocusDistrict((k) => (k === d.key ? null : d.key))}
+                    onClick={() => { setCodePick(null); setFocusDistrict((k) => (k === d.key ? null : d.key)); }}
                   >
                     {d.name}
                   </button>
@@ -1541,6 +1541,7 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
                 <button type="button" className="btn ic" aria-label="코드 도시 축소" title="코드 도시 축소" onClick={() => zoomAnalysis(1.38)}><Minus size={17} /></button>
               </div>
               <AnalysisPanel
+                key={analysisPlanet.summary.projectId}
                 planet={analysisPlanet}
                 mobile={isMobile}
                 loading={codeWorldLoading}
@@ -1550,7 +1551,7 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
                 hasWorld={Boolean(codeWorldData?.world)}
                 pick={codePick}
                 focusDistrict={focusDistrict}
-                onFocusDistrict={setFocusDistrict}
+                onFocusDistrict={(key) => { setCodePick(null); setFocusDistrict(key); }}
                 onClearPick={() => setCodePick(null)}
                 analyzing={analyzeMutation.isPending}
                 onAnalyze={() => analyzeMutation.mutate(analysisPlanet.summary.project.slug)}
@@ -1832,7 +1833,7 @@ const AnalysisPanel: React.FC<{
   planet: SolarPlanetRenderModel;
   mobile: boolean;
   loading: boolean;
-  districts: Array<{ key: string; name: string; color: string; fileCount: number; hidden: number }>;
+  districts: CodeDistrict[];
   buildingCount: number;
   libraryCount: number;
   hasWorld: boolean;
@@ -1848,15 +1849,24 @@ const AnalysisPanel: React.FC<{
 }> = ({ planet, mobile, loading, districts, buildingCount, libraryCount, hasWorld, pick, onOpenLibrary, focusDistrict, onFocusDistrict, onClearPick, analyzing, onAnalyze, onOpenInCodeWorld, onClose }) => {
   const slug = planet.summary.project.slug;
   const [showPreview, setShowPreview] = useState(false);
-  const file = pick?.kind === 'file' ? pick : null;
-  useEffect(() => setShowPreview(false), [file?.building.id]);
+  const [inspected, setInspected] = useState<{ scope: CodePick | string; file: PersistedBuilding } | null>(null);
+  const selectedDistrict = districts.find((d) => d.key === focusDistrict);
+  const scope = pick ?? selectedDistrict?.key ?? null;
+  const listedFile = inspected && inspected.scope === scope ? inspected.file : null;
+  const file = pick?.kind === 'file' ? pick.building : listedFile;
+  useEffect(() => setShowPreview(false), [file?.id]);
+  const group = pick?.kind === 'group' ? pick : pick ? null : selectedDistrict;
+  const clearFile = () => {
+    setInspected(null);
+    if (pick?.kind === 'file') onClearPick();
+  };
   const preview = useQuery({
-    queryKey: ['file-preview', slug, file?.building.filePath],
-    queryFn: () => api.projects.previewFile(slug, file!.building.filePath),
+    queryKey: ['file-preview', slug, file?.filePath],
+    queryFn: () => api.projects.previewFile(slug, file!.filePath),
     enabled: Boolean(file && showPreview),
   });
-  const total = districts.reduce((s, d) => s + d.fileCount, 0);
-  const district = pick ? districts.find((d) => d.key === pick.districtKey) : null;
+  const total = districts.reduce((s, d) => s + d.files.length, 0);
+  const district = pick ? districts.find((d) => d.key === pick.districtKey) : selectedDistrict;
 
   return (
     <aside
@@ -1880,7 +1890,7 @@ const AnalysisPanel: React.FC<{
         <p className="dim m-0 text-[12.5px]">코드 도시를 세우는 중…</p>
       ) : !hasWorld ? (
         <div className="flex flex-col gap-2 text-[12.5px]">
-          <p className="dim m-0">아직 이 프로젝트의 분석 결과가 없어요. 분석을 실행하면 폴더는 구역, 파일은 건물로 세워져요.</p>
+          <p className="dim m-0">아직 이 프로젝트의 분석 결과가 없어요. 분석을 실행하면 폴더가 구역으로 표시돼요.</p>
           <button type="button" className="btn pri justify-center" disabled={analyzing} onClick={onAnalyze}>
             <RefreshCw className={`h-3.5 w-3.5 ${analyzing ? 'animate-spin' : ''}`} /> {analyzing ? '분석 중…' : '분석 실행'}
           </button>
@@ -1889,7 +1899,7 @@ const AnalysisPanel: React.FC<{
         <>
           <div className="dim text-[12px]">
             구역(폴더) {districts.length} · 파일 {total} · 도서관 {libraryCount}
-            {buildingCount < total ? ` · 건물로 세운 파일 ${buildingCount}` : ''}
+            {buildingCount > 0 ? ` · 건물 ${buildingCount}` : ''}
           </div>
 
           {pick?.kind === 'library' ? (
@@ -1913,33 +1923,33 @@ const AnalysisPanel: React.FC<{
               <div className="flex items-start gap-2">
                 <span className="mt-1 h-2 w-2 shrink-0 rounded-full" style={{ background: district?.color ?? '#94a3b8' }} />
                 <div className="min-w-0 flex-1">
-                  <div className="truncate text-[13.5px] font-semibold">{file.building.name}</div>
-                  <div className="dim break-all text-[11.5px]">{file.building.filePath}</div>
+                  <div className="truncate text-[13.5px] font-semibold">{file.name}</div>
+                  <div className="dim break-all text-[11.5px]">{file.filePath}</div>
                 </div>
-                <button type="button" className="btn ghost ic" onClick={onClearPick} aria-label="파일 선택 해제">
+                <button type="button" className="btn ghost ic" onClick={clearFile} aria-label="파일 선택 해제">
                   <X className="h-3.5 w-3.5" />
                 </button>
               </div>
               <div className="grid grid-cols-3 gap-1.5 text-center text-[11.5px]">
                 <div className="rounded-md bg-[var(--bg-2)] py-1">
-                  <div className="font-semibold">{file.building.lineCount}</div>
+                  <div className="font-semibold">{file.lineCount}</div>
                   <div className="dim">줄</div>
                 </div>
                 <div className="rounded-md bg-[var(--bg-2)] py-1">
-                  <div className="font-semibold">{file.building.symbolCount}</div>
+                  <div className="font-semibold">{file.symbolCount}</div>
                   <div className="dim">심볼</div>
                 </div>
                 <div className="rounded-md bg-[var(--bg-2)] py-1">
-                  <div className="font-semibold">{file.building.language}</div>
+                  <div className="font-semibold">{file.language}</div>
                   <div className="dim">언어</div>
                 </div>
               </div>
-              {file.building.isAuxiliary && <div className="dim text-[11.5px]">보조 파일 (테스트 · 설정 등)</div>}
+              {file.isAuxiliary && <div className="dim text-[11.5px]">보조 파일 (테스트 · 설정 등)</div>}
               <div className="flex gap-1.5">
                 <button type="button" className="btn flex-1 justify-center" onClick={() => setShowPreview((v) => !v)}>
                   {showPreview ? '미리보기 닫기' : '파일 미리보기'}
                 </button>
-                <button type="button" className="btn flex-1 justify-center" onClick={() => onOpenInCodeWorld(file.building.canonicalKey)}>
+                <button type="button" className="btn flex-1 justify-center" onClick={() => onOpenInCodeWorld(file.canonicalKey)}>
                   <ExternalLink className="h-3.5 w-3.5" /> 관계 보기
                 </button>
               </div>
@@ -1953,8 +1963,23 @@ const AnalysisPanel: React.FC<{
                 </pre>
               )}
             </div>
-          ) : (
-            <p className="dim m-0 text-[12px]">건물을 누르면 그 파일을 볼 수 있어요. 오피스 타워는 큰 파일, 상가는 중간, 주택은 작은 파일, 작업동은 보조 파일(테스트 · 설정)이에요. 구역마다 도서관이 있어요.</p>
+          ) : !group ? (
+            <p className="dim m-0 text-[12px]">건물이나 구역을 눌러 파일을 볼 수 있어요.</p>
+          ) : null}
+          {group && scope && (
+            <div hidden={Boolean(file)}>
+              <GroupedFileList
+                key={typeof scope === 'string' ? scope : `${scope.districtKey}:${group.name}`}
+                name={group.name}
+                files={group.files}
+                onSelect={(file) => setInspected({ scope, file })}
+                onClose={() => {
+                  setInspected(null);
+                  if (pick) onClearPick();
+                  else onFocusDistrict(null);
+                }}
+              />
+            </div>
           )}
 
           <div className="flex flex-col gap-1">
@@ -1964,13 +1989,12 @@ const AnalysisPanel: React.FC<{
                 key={d.key}
                 type="button"
                 className={`ni flex items-center gap-2 text-left ${focusDistrict === d.key ? 'on' : ''}`}
-                onClick={() => onFocusDistrict(focusDistrict === d.key ? null : d.key)}
+                onClick={() => { setInspected(null); onFocusDistrict(focusDistrict === d.key ? null : d.key); }}
               >
                 <span className="h-2.5 w-2.5 shrink-0 rounded-sm" style={{ background: d.color }} />
                 <span className="min-w-0 flex-1 truncate text-[12.5px]">{d.name}</span>
                 <span className="dim text-[11.5px] tabular-nums">
-                  {d.fileCount}
-                  {d.hidden ? ` (+${d.hidden})` : ''}
+                  {d.files.length}
                 </span>
               </button>
             ))}
@@ -1980,3 +2004,34 @@ const AnalysisPanel: React.FC<{
     </aside>
   );
 };
+
+
+function GroupedFileList({ name, files, onSelect, onClose }: {
+  name: string;
+  files: PersistedBuilding[];
+  onSelect: (file: PersistedBuilding) => void;
+  onClose: () => void;
+}) {
+  const [query, setQuery] = useState('');
+  const [limit, setLimit] = useState(25);
+  const term = query.trim().toLowerCase();
+  const matching = term ? files.filter((file) => file.filePath.toLowerCase().includes(term)) : files;
+  return (
+    <section aria-label="구역 파일 목록" className="flex flex-col gap-2 rounded-lg border border-[var(--line)] p-2.5">
+      <div className="flex items-center gap-2">
+        <h3 className="m-0 min-w-0 flex-1 break-all text-[13.5px] font-semibold">{name} · {files.length}개 파일</h3>
+        <button type="button" className="btn ghost ic" onClick={onClose} aria-label="파일 목록 닫기"><X size={14} /></button>
+      </div>
+      {files.length > 8 && (
+        <input className="field" aria-label="파일 목록 검색" placeholder="파일 이름 또는 경로" value={query} onChange={(event) => { setQuery(event.target.value); setLimit(25); }} />
+      )}
+      {matching.slice(0, limit).map((file) => (
+        <button key={file.id} type="button" className="ni w-full break-all text-left" onClick={() => onSelect(file)}>{file.filePath}</button>
+      ))}
+      {matching.length === 0 && <p className="dim m-0 text-[12px]">일치하는 파일이 없습니다.</p>}
+      {matching.length > limit && (
+        <button type="button" className="btn ghost" onClick={() => setLimit((n) => n + 25)}>파일 더 보기 ({limit}/{matching.length})</button>
+      )}
+    </section>
+  );
+}
