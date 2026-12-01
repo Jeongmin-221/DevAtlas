@@ -140,7 +140,7 @@ export function buildStreetMesh(segments: ReadonlyArray<{ from: StreetEnd; to: S
 }
 
 function placeCityBuildings(pack: MapAssetPack, c: ContinentModel, inst: HexInstancer): void {
-  const incoming = new Map(c.streets.map(({ from, to }) => [`${to.q},${to.r}`, from]));
+  const incoming = new Map([...c.streets, ...c.harborRoads].map(({ from, to }) => [`${to.q},${to.r}`, from]));
   const bounds = new Map<PropName, THREE.Box3>();
   let index = 0;
   for (const tile of c.land) {
@@ -180,9 +180,8 @@ function buildContinent(pack: MapAssetPack, c: ContinentModel): { handle: Contin
   const group = new THREE.Group();
   group.userData = { pickType: 'planet', projectId: c.projectId };
   const inst = new HexInstancer();
-  const harborTiles = new Set(c.harbors.map((h) => `${h.x.toFixed(3)},${h.z.toFixed(3)}`));
   for (const t of c.land) {
-    if (harborTiles.has(`${t.x.toFixed(3)},${t.z.toFixed(3)}`)) continue;
+    if (t.asset === 'building-port') continue;
     placeLandTile(pack, inst, t);
   }
   for (const t of c.shallows) inst.add(pack.hex.get('water'), tileMatrix(t));
@@ -192,10 +191,11 @@ function buildContinent(pack: MapAssetPack, c: ContinentModel): { handle: Contin
   const cityInst = new HexInstancer();
   placeCityBuildings(pack, c, cityInst);
   city.add(cityInst.build());
+  const streets = buildStreetMesh(c.streets);
+  if (streets) city.add(streets);
   group.add(city);
-  // 도로는 분석 모드에서도 그대로 (코드 도시가 같은 도로망 위에 선다)
-  const streets = buildStreetMesh([...c.streets, ...c.harborRoads]);
-  if (streets) group.add(streets);
+  const portRoad = buildStreetMesh(c.harborRoads);
+  if (portRoad) group.add(portRoad);
 
   const flag = makeFlag(c.model.biome.land);
   flag.position.set(c.capital.x + 0.18, LAND_TILE_HEIGHT + c.capital.elevation + 0.35, c.capital.z - 0.12);
@@ -206,43 +206,36 @@ function buildContinent(pack: MapAssetPack, c: ContinentModel): { handle: Contin
   ring.position.z = c.centerZ;
   ring.scale.setScalar(c.radius + 0.75);
 
-  // 항구: 항구 타일 + 바다 쪽 부표 깃발(서비스 분류 색)
+  // The port is a single permanent tile; service markers share its docks.
+  const portAsset = pack.hex.get('building-port') ?? pack.hex.get('building-dock');
+  if (portAsset) {
+    const tile = portAsset.clone(true);
+    tile.traverse((node) => (node.userData.sharedAsset = true));
+    tile.position.set(c.port.x, 0, c.port.z);
+    tile.rotation.y = Math.round((-c.port.facing - Math.PI / 2) / ROT_STEP) * ROT_STEP;
+    group.add(tile);
+  }
   const harbors: HarborHandle[] = [];
-  for (const h of c.harbors) {
+  for (const [index, h] of c.harbors.entries()) {
     const sat = c.model.satellites.find((s) => s.id === h.satId);
     const holder = new THREE.Group();
     holder.userData = { pickType: 'satellite', projectId: c.projectId, satId: h.satId };
-    const tile = pack.hex.get('building-port') ?? pack.hex.get('building-dock');
-    if (tile) {
-      const t = tile.clone(true);
-      t.traverse((o) => (o.userData.sharedAsset = true));
-      t.position.set(h.x, 0, h.z);
-      // 항구 건물이 바다를 보게 (타일 기본 방향 -z 기준)
-      t.rotation.y = Math.round((-h.facing - Math.PI / 2) / ROT_STEP) * ROT_STEP;
-      holder.add(t);
-    }
-    const buoyName: PropName = 'watercraft/buoy-flag';
-    const buoy = cloneProp(pack, buoyName);
-    if (buoy) {
-      const box = new THREE.Box3().setFromObject(buoy);
-      const s = 0.32 / Math.max(0.001, box.getSize(new THREE.Vector3()).y);
-      buoy.scale.setScalar(s);
-      buoy.position.set(h.seaX, SEA_LEVEL, h.seaZ);
-      holder.add(buoy);
-    }
+    const offset = (index - (c.harbors.length - 1) / 2) * 0.28;
+    const x = h.x - Math.sin(h.facing) * offset;
+    const z = h.z + Math.cos(h.facing) * offset;
     // 서비스 분류 색 표식 (항구 위 작은 원반)
     const marker = new THREE.Mesh(
       new THREE.CylinderGeometry(0.16, 0.16, 0.05, 20),
       new THREE.MeshStandardMaterial({ color: sat?.color ?? '#94a3b8', emissive: sat?.color ?? '#94a3b8', emissiveIntensity: 0.35, roughness: 0.4 }),
     );
-    marker.position.set(h.x, LAND_TILE_HEIGHT + 0.85, h.z);
+    marker.position.set(x, LAND_TILE_HEIGHT + 0.85, z);
     holder.add(marker);
     group.add(holder);
     harbors.push({
       satId: h.satId,
       projectId: c.projectId,
       object: holder,
-      labelPos: new THREE.Vector3(h.x, LAND_TILE_HEIGHT + 1.05, h.z),
+      labelPos: new THREE.Vector3(x, LAND_TILE_HEIGHT + 1.05, z),
       marker,
     });
   }
@@ -301,7 +294,7 @@ function buildServiceBoats(pack: MapAssetPack, layout: WorldMapLayout, continent
   layout.continents.forEach((c, ci) => {
     const group = continents[ci]?.group;
     if (!group) return;
-    for (const h of c.harbors) {
+    for (const [serviceIndex, h] of c.harbors.entries()) {
       if (h.route.length < 3) continue;
       const sat = c.model.satellites.find((s) => s.id === h.satId);
       const color = sat?.color ?? '#94a3b8';
@@ -332,7 +325,7 @@ function buildServiceBoats(pack: MapAssetPack, layout: WorldMapLayout, continent
         obj.add(inner);
         obj.userData = { pickType: 'satellite', projectId: c.projectId, satId: h.satId };
         group.add(obj);
-        boats.push({ obj, pts, cum, length, phase: k * 0.5 + (h.x * 0.13) % 0.25 });
+        boats.push({ obj, pts, cum, length, phase: (k + serviceIndex * 2) / (c.harbors.length * 2) + (h.x * 0.13) % 0.25 });
       }
     }
   });
@@ -413,26 +406,6 @@ export function buildWorldMapScene(
   // 외부 서비스 = 항구를 드나드는 배: 항구마다 두 척이 먼바다 ↔ 항구를 번갈아 오간다
   const serviceBoats = buildServiceBoats(pack, layout, continents);
 
-  // 바다를 오가는 작은 배경 배 (장식, 클릭 불가)
-  const decoShips: Array<{ obj: THREE.Object3D; r: number; speed: number; phase: number }> = [];
-  const decoNames: PropName[] = ['watercraft/boat-fishing-small', 'watercraft/boat-sail-a', 'pirate/ship-small'];
-  for (let i = 0; i < Math.min(5, 1 + Math.floor(layout.extent / 8)); i += 1) {
-    const o = cloneProp(pack, decoNames[i % decoNames.length]!);
-    if (!o) continue;
-    const box = new THREE.Box3().setFromObject(o);
-    const size = box.getSize(new THREE.Vector3());
-    const holder = new THREE.Group();
-    o.scale.setScalar(0.55 / Math.max(size.x, size.z, 0.001));
-    o.position.y = -box.min.y * o.scale.x;
-    if (size.x > size.z) o.rotation.y = Math.PI / 2;
-    holder.add(o);
-    root.add(holder);
-    decoShips.push({ obj: holder, r: 1 + (i % 2) * 0.06, speed: 0.018 + i * 0.004, phase: i * 1.9 });
-  }
-
-  // 배경 배는 테두리 땅 바깥 먼바다를 돈다
-  const rx = Math.max(-layout.bounds.minX, layout.bounds.maxX) + 17.5;
-  const rz = Math.max(-layout.bounds.minZ, layout.bounds.maxZ) + 17.5;
   const update = (elapsed: number, camera: THREE.Camera, light: TimeOfDayState) => {
     serviceBoats.update(elapsed);
     ocean.update(elapsed, camera, light);
@@ -440,16 +413,7 @@ export function buildWorldMapScene(
       const banner = c.flag.userData.banner as THREE.Mesh | undefined;
       if (banner) banner.rotation.y = Math.sin(elapsed * 1.6 + c.center.x) * 0.3;
     }
-    for (const s of decoShips) {
-      const dir = s.r > 1.03 ? -1 : 1;
-      const a = s.phase + elapsed * s.speed * dir;
-      const x = Math.cos(a) * rx * s.r;
-      const z = Math.sin(a) * rz * s.r;
-      const nx = Math.cos(a + 0.01 * dir) * rx * s.r;
-      const nz = Math.sin(a + 0.01 * dir) * rz * s.r;
-      s.obj.position.set(x, SEA_LEVEL + Math.sin(elapsed * 2 + s.phase) * 0.01, z);
-      s.obj.rotation.y = Math.atan2(nx - x, nz - z);
-    }
+
   };
 
   return { root, continents, harbors, pickables: [...pickables], update };

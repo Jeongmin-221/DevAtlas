@@ -891,7 +891,12 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
     }
     refs.labelAnchors = labelAnchors;
     // 작업 배는 대륙마다 미리 찾아 둔 물길로 다닌다 (육지를 가로지르지 않게)
-    refs.station.setRoutes(new Map(layout.continents.map((c) => [c.projectId, c.hqRoute])));
+    const routes = new Map<string, Array<{ x: number; z: number }>>();
+    for (const continent of layout.continents) {
+      routes.set(continent.projectId, continent.hqRoute);
+      for (const member of continent.model.group?.members ?? []) routes.set(member.projectId, continent.hqRoute);
+    }
+    refs.station.setRoutes(routes);
 
     // 그림자 범위를 지도 크기에 맞춘다
     const span = layout.extent + 6;

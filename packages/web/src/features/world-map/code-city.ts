@@ -112,62 +112,78 @@ export function buildCodeCityLayout(continent: ContinentModel, world: PersistedC
   // Each category has a library occupying a full lot, in addition to its file lots.
   const requiredLots = countries.map(({ files }) => 1 + Math.ceil(files.length / SLOTS.length));
 
-  // 1) 바탕: 전체 지도 도시의 구역 칸 (수도에서 가까운 순) + 그 칸으로 들어오는 도로 방향
-  const cap = continent.capital;
-  const dist = (t: { x: number; z: number }) => Math.hypot(t.x - cap.x, t.z - cap.z);
+  // Grow compact neighborhoods from separate seeds. A tile adjacent to a
+  // different neighborhood is kept open as a visible green belt or hillside.
+  const candidates = continent.land.filter((tile) => !TALL.has(tile.asset));
+  const occupied = new Map<string, number>();
+  const regions: PlacedTile[][] = countries.map(() => []);
   const facing = new Map<string, number>();
-  for (const { from, to } of continent.streets) facing.set(key(to.q, to.r), Math.atan2(from.x - to.x, from.z - to.z));
-  const lots: PlacedTile[] = continent.land.filter((t) => t.district).sort((a, b) => dist(a) - dist(b));
-  const lotSet = new Set(lots.map((t) => key(t.q, t.r)));
-
-  // 2) 모자라면 넓힌다: 도시 가장자리의 평지 칸을 수도에 가까운 것부터 붙이고 도로를 잇는다
-  const needLots = requiredLots.reduce((sum, count) => sum + count, 0);
+  const lots: PlacedTile[] = [];
   const extraStreets: CodeCityLayout['extraStreets'] = [];
-  while (lots.length < needLots) {
-    let best: { tile: PlacedTile; from: PlacedTile } | null = null;
-    let bestD = Infinity;
-    for (const lot of lots) {
-      for (const [dq, dr] of DIRS) {
-        const n = tiles.get(key(lot.q + dq, lot.r + dr));
-        if (!n || lotSet.has(key(n.q, n.r)) || TALL.has(n.asset)) continue;
-        const rise = Math.abs((n.elevation ?? 0) - (lot.elevation ?? 0));
-        if (rise > 0.64) continue;
-        const d = dist(n) + rise * 4;
-        if (d < bestD) {
-          bestD = d;
-          best = { tile: n, from: lot };
-        }
+  const canBuild = (tile: PlacedTile, i: number) => !occupied.has(key(tile.q, tile.r)) &&
+    DIRS.every(([dq, dr]) => {
+      const owner = occupied.get(key(tile.q + dq, tile.r + dr));
+      return owner === undefined || owner === i;
+    });
+  const placeLot = (tile: PlacedTile, i: number) => {
+    regions[i]!.push(tile);
+    lots.push(tile);
+    occupied.set(key(tile.q, tile.r), i);
+  };
+  const portCity = tiles.get(key(continent.port.city.q, continent.port.city.r));
+  const seeds: Array<{ tile: PlacedTile; i: number }> = [];
+  for (let i = 0; i < countries.length; i += 1) {
+    let seed = i === 0 ? portCity : undefined;
+    if (!seed) {
+      let bestScore = -Infinity;
+      for (const tile of candidates) {
+        if (!canBuild(tile, i)) continue;
+        const spread = seeds.length ? Math.min(...seeds.map(({ tile: other, i: j }) => {
+          const distance = Math.hypot(other.x - tile.x, other.z - tile.z);
+          return distance / (2 + Math.sqrt(requiredLots[j]!) * 0.45);
+        })) : 0;
+        const neighbors = DIRS.filter(([dq, dr]) => {
+          const next = tiles.get(key(tile.q + dq, tile.r + dr));
+          return next && !TALL.has(next.asset) && canBuild(next, i);
+        }).length;
+        const score = spread + neighbors * 0.18 - (tile.elevation ?? 0) * 0.25;
+        if (score > bestScore) { seed = tile; bestScore = score; }
       }
     }
-    if (!best) break;
-    lots.push(best.tile);
-    lotSet.add(key(best.tile.q, best.tile.r));
-    facing.set(key(best.tile.q, best.tile.r), Math.atan2(best.from.x - best.tile.x, best.from.z - best.tile.z));
+    if (!seed) continue;
+    placeLot(seed, i);
+    seeds.push({ tile: seed, i });
+  }
+  const growing = new Set(seeds.map(({ i }) => i));
+  while (growing.size) {
+    let i = -1;
+    for (const j of growing) {
+      if (i < 0 || regions[j]!.length / requiredLots[j]! < regions[i]!.length / requiredLots[i]!) i = j;
+    }
+    const region = regions[i]!;
+    if (region.length >= requiredLots[i]!) { growing.delete(i); continue; }
+    const seed = region[0]!;
+    let best: { tile: PlacedTile; from: PlacedTile } | null = null;
+    let bestScore = Infinity;
+    for (const from of region) {
+      for (const [dq, dr] of DIRS) {
+        const tile = tiles.get(key(from.q + dq, from.r + dr));
+        if (!tile || TALL.has(tile.asset) || !canBuild(tile, i)) continue;
+        const rise = Math.abs((tile.elevation ?? 0) - (from.elevation ?? 0));
+        const score = Math.hypot(tile.x - seed.x, tile.z - seed.z) + rise * 4;
+        if (score < bestScore) { best = { tile, from }; bestScore = score; }
+      }
+    }
+    if (!best) { growing.delete(i); continue; }
+    const { tile, from } = best;
+    placeLot(tile, i);
+    facing.set(key(tile.q, tile.r), Math.atan2(from.x - tile.x, from.z - tile.z));
     extraStreets.push({
-      from: { x: best.from.x, z: best.from.z, elevation: best.from.elevation ?? 0 },
-      to: { x: best.tile.x, z: best.tile.z, elevation: best.tile.elevation ?? 0 },
+      from: { x: from.x, z: from.z, elevation: from.elevation ?? 0 },
+      to: { x: tile.x, z: tile.z, elevation: tile.elevation ?? 0 },
     });
   }
-  if (lots.length === 0) return null;
-
-  // 3) Allocate connected angular slices, reserving a library and whole file lots per category.
-  const byAngle = [...lots].sort((a, b) => Math.atan2(a.z - cap.z, a.x - cap.x) - Math.atan2(b.z - cap.z, b.x - cap.x));
-  const shares = requiredLots.map((_, i) => (i < lots.length ? 1 : 0));
-  for (let remaining = lots.length - Math.min(lots.length, countries.length); remaining > 0; remaining -= 1) {
-    let next = -1;
-    for (let i = 0; i < requiredLots.length; i += 1) {
-      if (shares[i]! >= requiredLots[i]!) continue;
-      if (next < 0 || shares[i]! / requiredLots[i]! < shares[next]! / requiredLots[next]!) next = i;
-    }
-    if (next < 0) break;
-    shares[next]! += 1;
-  }
-  const regions: PlacedTile[][] = [];
-  let cursor = 0;
-  shares.forEach((share) => {
-    regions.push(byAngle.slice(cursor, cursor + share));
-    cursor += share;
-  });
+  if (!lots.length) return null;
 
   // 4) 구역마다: 가운데 칸에 도서관, 나머지 자리에 파일 건물
   const districts: CodeDistrict[] = [];

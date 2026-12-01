@@ -94,6 +94,19 @@ describe('Solar System & External Service Satellites model', () => {
     expect(city?.districts.map(({ fileCount, hidden }) => [fileCount, hidden])).toEqual(sizes.map((size) => [size, 0]));
     expect(city?.libraries).toHaveLength(sizes.length);
     expect(city?.buildings).toHaveLength(20);
+    const separation = new Map(city!.districts.flatMap((district) => district.cells.map(({ x, z }) => {
+      const { q, r } = worldToHex(x, z);
+      return [`${q},${r}`, district.key] as const;
+    })));
+    const neighbors = [[1, 0], [1, -1], [0, -1], [-1, 0], [-1, 1], [0, 1]];
+    for (const [cell, district] of separation) {
+      const [q, r] = cell.split(',').map(Number) as [number, number];
+      for (const [dq, dr] of neighbors as Array<[number, number]>) {
+        const other = separation.get(`${q + dq},${r + dr}`);
+        if (other) expect(other).toBe(district);
+      }
+    }
+    expect(separation.has(`${island!.port.city.q},${island!.port.city.r}`)).toBe(true);
   });
 
   it('caps scenery clusters without applying the limit to plain biome surfaces', () => {
@@ -214,22 +227,38 @@ describe('Solar System & External Service Satellites model', () => {
   it('connects every developed city block to the plaza on a common terrace', () => {
     const models = buildSolarSystemRenderModels({
       satelliteGroupThreshold: 4,
-      planets: [{ ...makePlanet([makeService('port', 'Test port', 'data')]), fileCount: 700 }],
+      planets: [{ ...makePlanet([makeService('port', 'Test port', 'data'), makeService('auth', 'Test auth', 'auth')]), fileCount: 700 }],
     });
     const [continent] = buildWorldMapLayout(models).continents;
     const lots = continent!.land.filter((tile) => tile.district);
     expect(lots.length).toBeGreaterThan(10);
     expect(new Set(lots.map((tile) => tile.district))).toEqual(new Set(['plaza', 'commercial', 'residential', 'industrial']));
     const location = ({ x, z }: { x: number; z: number }) => `${x},${z}`;
-    const reached = new Set([location(continent!.capital)]);
-    for (const { from, to } of continent!.streets) {
-      expect(reached.has(location(from))).toBe(true);
+    const roads = [...continent!.streets, ...continent!.harborRoads];
+    for (const { from, to } of roads) {
       expect(Math.hypot(from.x - to.x, from.z - to.z)).toBeCloseTo(1);
-      reached.add(location(to));
     }
-    expect(reached).toEqual(new Set(lots.map(location)));
+    const reached = new Set([location(continent!.capital)]);
+    for (const node of reached) {
+      for (const { from, to } of roads) {
+        if (location(from) === node) reached.add(location(to));
+        if (location(to) === node) reached.add(location(from));
+      }
+    }
+    expect(lots.every((lot) => reached.has(location(lot)))).toBe(true);
     expect(lots.every((lot) => lot.elevation === continent!.capital.elevation)).toBe(true);
-    expect(continent!.harbors).toHaveLength(1);
+    const { port, hqRoute } = continent!;
+    expect(continent!.land.filter((tile) => tile.asset === 'building-port')).toHaveLength(1);
+    expect(lots.some((tile) => location(tile) === location(port.city))).toBe(true);
+    expect(Math.hypot(port.x - port.city.x, port.z - port.city.z)).toBeCloseTo(1);
+    expect(reached.has(location(port))).toBe(true);
+    const berth = { x: port.seaX, z: port.seaZ };
+    expect(hqRoute.at(-1)).toEqual(berth);
+    expect(continent!.harbors).toHaveLength(2);
+    for (const harbor of continent!.harbors) {
+      expect(harbor.route[0]).toEqual(berth);
+      expect(harbor.route.every((point) => !continent!.land.some((tile) => location(tile) === location(point)))).toBe(true);
+    }
   });
 
   it('keeps hidden projects out of the solar render model while retaining the project data', () => {
