@@ -185,18 +185,38 @@ interface Ship {
   displayScale: number;
 }
 
-function bezier(p0: THREE.Vector3, p1: THREE.Vector3, p2: THREE.Vector3, p3: THREE.Vector3, t: number, out: THREE.Vector3) {
-  const u = 1 - t;
-  return out
-    .copy(p0)
-    .multiplyScalar(u * u * u)
-    .addScaledVector(p1, 3 * u * u * t)
-    .addScaledVector(p2, 3 * u * t * t)
-    .addScaledVector(p3, t * t * t);
-}
 const ease = (t: number) => (t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2);
 
-export function createHqLayer(hqDock: { x: number; z: number }): StationLayer {
+interface Route {
+  pts: THREE.Vector3[];
+  cum: number[];
+  length: number;
+}
+
+function makeRoute(pts: THREE.Vector3[]): Route {
+  const cum = [0];
+  for (let i = 1; i < pts.length; i += 1) cum.push(cum[i - 1]! + pts[i]!.distanceTo(pts[i - 1]!));
+  return { pts, cum, length: cum[cum.length - 1]! };
+}
+
+/** 항로 위 거리 s 지점 (꺾이는 곳은 앞뒤 구간을 섞어 부드럽게) */
+function pointOnRoute(route: Route, s: number, out: THREE.Vector3): THREE.Vector3 {
+  const d = THREE.MathUtils.clamp(s, 0, route.length);
+  let i = 1;
+  while (i < route.cum.length - 1 && route.cum[i]! < d) i += 1;
+  const a = route.pts[i - 1]!;
+  const b = route.pts[i]!;
+  const seg = Math.max(1e-6, route.cum[i]! - route.cum[i - 1]!);
+  out.copy(a).lerp(b, (d - route.cum[i - 1]!) / seg);
+  return out;
+}
+
+export interface HqLayer extends StationLayer {
+  /** 대륙(프로젝트)별 본부 → 정박지 물길 항로 */
+  setRoutes: (routes: Map<string, Array<{ x: number; z: number }>>) => void;
+}
+
+export function createHqLayer(hqDock: { x: number; z: number }): HqLayer {
   const root = new THREE.Group();
   root.name = 'world-map-hq-layer';
   const hqHolder = new THREE.Group();
@@ -215,6 +235,28 @@ export function createHqLayer(hqDock: { x: number; z: number }): StationLayer {
   const ships = new Map<string, Ship>();
   let pendingRuns: Record<string, StationRun> = {};
   const launchQueue: StationRun[] = [];
+
+  // 대륙별 작업 배 항로 (지도 배치가 정해지면 setRoutes로 받는다)
+  const routes = new Map<string, Route>();
+  const fallback = new Map<string, Route>();
+  const routeFor = (projectId: string, land: THREE.Vector3): Route => {
+    const r = routes.get(projectId);
+    if (r) return r;
+    let f = fallback.get(projectId);
+    if (!f) {
+      f = makeRoute([dockPoint.clone(), new THREE.Vector3(land.x, WATER_Y, land.z)]);
+      fallback.set(projectId, f);
+    }
+    return f;
+  };
+  const setRoutes = (next: Map<string, Array<{ x: number; z: number }>>) => {
+    routes.clear();
+    fallback.clear();
+    for (const [projectId, pts] of next) {
+      if (pts.length < 2) continue;
+      routes.set(projectId, makeRoute([dockPoint.clone(), ...pts.map((p) => new THREE.Vector3(p.x, WATER_Y, p.z))]));
+    }
+  };
 
   void loadMapAssets().then((p) => {
     if (disposed) return;
@@ -340,9 +382,6 @@ export function createHqLayer(hqDock: { x: number; z: number }): StationLayer {
   }
 
   const tmp = new THREE.Vector3();
-  const c1 = new THREE.Vector3();
-  const c2 = new THREE.Vector3();
-  const end = new THREE.Vector3();
   const prevPos = new THREE.Vector3();
 
   const update = (dt: number, elapsed: number, ctx: StationLayerContext) => {
@@ -356,7 +395,6 @@ export function createHqLayer(hqDock: { x: number; z: number }): StationLayer {
     for (const ship of [...ships.values()]) {
       const land = ctx.planetPosition(ship.run.projectId);
       const lr = ctx.planetRadius(ship.run.projectId);
-      const orbitR = lr + 0.75;
       prevPos.copy(ship.root.position);
 
       // 멀리서도 배가 보이게 최소 화면 크기
@@ -370,46 +408,47 @@ export function createHqLayer(hqDock: { x: number; z: number }): StationLayer {
         ship.finished = true;
         ship.phase = 'return';
         ship.t = 0;
-        ship.from.copy(ship.root.position);
         ship.duration = 4;
       }
 
-      if (ship.phase === 'transit' && land) {
-        if (ship.t === 0) {
-          ship.from.copy(dockPoint);
-          // 대륙의 본부 쪽 해안으로 진입
-          ship.orbitAngle = Math.atan2(dockPoint.z - land.z, dockPoint.x - land.x);
-          ship.duration = THREE.MathUtils.clamp(ship.from.distanceTo(land) / 5, 3, 10);
-        }
+      // 이 대륙까지 물길 항로 (없으면 본부 부두 → 대륙 중심 직선)
+      const route = land ? routeFor(ship.run.projectId, land) : null;
+      const anchorAt = (out: THREE.Vector3) => {
+        if (!route) return out.copy(ship.root.position);
+        pointOnRoute(route, route.length, out);
+        // 정박지에서 작은 원을 그리며 떠 있는다
+        out.x += Math.cos(ship.orbitAngle) * 0.3;
+        out.z += Math.sin(ship.orbitAngle) * 0.3;
+        return out;
+      };
+
+      if (ship.phase === 'transit' && route) {
+        if (ship.t === 0) ship.duration = THREE.MathUtils.clamp(route.length / 3.2, 2.5, 14);
         ship.t = Math.min(1, ship.t + dt / ship.duration);
-        end.set(land.x + Math.cos(ship.orbitAngle) * orbitR, WATER_Y, land.z + Math.sin(ship.orbitAngle) * orbitR);
-        // 수평 베지어 (중앙 섬을 비켜 바다로 돌아간다)
-        const side = tmp.set(end.z - ship.from.z, 0, -(end.x - ship.from.x)).normalize().multiplyScalar(2.2);
-        c1.copy(ship.from).lerp(end, 0.3).add(side);
-        c2.copy(ship.from).lerp(end, 0.75).add(side);
-        bezier(ship.from, c1, c2, end, ease(ship.t), ship.root.position);
+        pointOnRoute(route, ease(ship.t) * route.length, ship.root.position);
         ship.root.position.y = WATER_Y;
         if (ship.t >= 1) {
           ship.phase = 'work';
           ship.t = 0;
         }
-      } else if (ship.phase === 'work' && land) {
-        ship.orbitAngle += dt * (ship.run.status === 'queued' ? 0.12 : 0.28);
-        ship.root.position.set(land.x + Math.cos(ship.orbitAngle) * orbitR, WATER_Y, land.z + Math.sin(ship.orbitAngle) * orbitR);
+      } else if (ship.phase === 'work' && route) {
+        ship.orbitAngle += dt * (ship.run.status === 'queued' ? 0.4 : 0.9);
+        anchorAt(ship.root.position);
+        ship.root.position.y = WATER_Y;
         if (ship.finished) {
           ship.t = 0;
           if (isActiveRunStatus(ship.run.status)) {
             ship.phase = 'return';
-            ship.from.copy(ship.root.position);
-            ship.duration = THREE.MathUtils.clamp(ship.from.distanceTo(dockPoint) / 5, 3, 9);
+            ship.duration = THREE.MathUtils.clamp(route.length / 3.6, 2.5, 12);
           } else {
             ship.phase = 'signal';
           }
         }
-      } else if (ship.phase === 'signal' && land) {
+      } else if (ship.phase === 'signal' && route && land) {
         ship.t += dt;
-        ship.orbitAngle += dt * 0.1;
-        ship.root.position.set(land.x + Math.cos(ship.orbitAngle) * orbitR, WATER_Y, land.z + Math.sin(ship.orbitAngle) * orbitR);
+        ship.orbitAngle += dt * 0.3;
+        anchorAt(ship.root.position);
+        ship.root.position.y = WATER_Y;
         // 완료/실패 신호: 대륙 둘레로 퍼지는 물결 고리 2회
         const k = (ship.t % 1.2) / 1.2;
         ship.pulse.visible = true;
@@ -422,15 +461,16 @@ export function createHqLayer(hqDock: { x: number; z: number }): StationLayer {
           ship.pulse.visible = false;
           ship.phase = 'return';
           ship.t = 0;
-          ship.from.copy(ship.root.position);
-          ship.duration = THREE.MathUtils.clamp(ship.from.distanceTo(dockPoint) / 5, 3, 9);
+          ship.duration = THREE.MathUtils.clamp(route.length / 3.6, 2.5, 12);
         }
       } else if (ship.phase === 'return') {
         ship.t = Math.min(1, ship.t + dt / ship.duration);
-        const side = tmp.set(dockPoint.z - ship.from.z, 0, -(dockPoint.x - ship.from.x)).normalize().multiplyScalar(-2.2);
-        c1.copy(ship.from).lerp(dockPoint, 0.25).add(side);
-        c2.copy(ship.from).lerp(dockPoint, 0.7).add(side);
-        bezier(ship.from, c1, c2, dockPoint, ease(ship.t), ship.root.position);
+        if (route) {
+          // 같은 물길을 거꾸로
+          pointOnRoute(route, (1 - ease(ship.t)) * route.length, ship.root.position);
+        } else {
+          ship.root.position.lerp(dockPoint, Math.min(1, dt * 1.5));
+        }
         ship.root.position.y = WATER_Y;
         if (ship.t >= 1) {
           removeShip(ship);
@@ -467,6 +507,7 @@ export function createHqLayer(hqDock: { x: number; z: number }): StationLayer {
   return {
     root,
     stationPosition: HQ_POSITION,
+    setRoutes,
     pickables: () => [hqHolder, ...[...ships.values()].map((s) => s.root)],
     syncRuns,
     update,
