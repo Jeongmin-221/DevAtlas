@@ -109,7 +109,8 @@ export function buildCodeCityLayout(continent: ContinentModel, world: PersistedC
     .filter((c) => c.files.length > 0)
     .sort((a, b) => b.files.length - a.files.length);
   if (countries.length === 0) return null;
-  const totalFiles = countries.reduce((s, c) => s + c.files.length, 0);
+  // Each category has a library occupying a full lot, in addition to its file lots.
+  const requiredLots = countries.map(({ files }) => 1 + Math.ceil(files.length / SLOTS.length));
 
   // 1) 바탕: 전체 지도 도시의 구역 칸 (수도에서 가까운 순) + 그 칸으로 들어오는 도로 방향
   const cap = continent.capital;
@@ -120,7 +121,7 @@ export function buildCodeCityLayout(continent: ContinentModel, world: PersistedC
   const lotSet = new Set(lots.map((t) => key(t.q, t.r)));
 
   // 2) 모자라면 넓힌다: 도시 가장자리의 평지 칸을 수도에 가까운 것부터 붙이고 도로를 잇는다
-  const needLots = Math.ceil((totalFiles + countries.length) / SLOTS.length);
+  const needLots = requiredLots.reduce((sum, count) => sum + count, 0);
   const extraStreets: CodeCityLayout['extraStreets'] = [];
   while (lots.length < needLots) {
     let best: { tile: PlacedTile; from: PlacedTile } | null = null;
@@ -129,8 +130,9 @@ export function buildCodeCityLayout(continent: ContinentModel, world: PersistedC
       for (const [dq, dr] of DIRS) {
         const n = tiles.get(key(lot.q + dq, lot.r + dr));
         if (!n || lotSet.has(key(n.q, n.r)) || TALL.has(n.asset)) continue;
-        if (Math.abs((n.elevation ?? 0) - (lot.elevation ?? 0)) > 0.33) continue;
-        const d = dist(n);
+        const rise = Math.abs((n.elevation ?? 0) - (lot.elevation ?? 0));
+        if (rise > 0.64) continue;
+        const d = dist(n) + rise * 4;
         if (d < bestD) {
           bestD = d;
           best = { tile: n, from: lot };
@@ -148,17 +150,21 @@ export function buildCodeCityLayout(continent: ContinentModel, world: PersistedC
   }
   if (lots.length === 0) return null;
 
-  // 3) 구역 나누기: 수도를 중심으로 각도 순으로 돌며 (파일 + 도서관) 비율만큼 부채꼴로 자른다
+  // 3) Allocate connected angular slices, reserving a library and whole file lots per category.
   const byAngle = [...lots].sort((a, b) => Math.atan2(a.z - cap.z, a.x - cap.x) - Math.atan2(b.z - cap.z, b.x - cap.x));
-  const weightTotal = totalFiles + countries.length;
+  const shares = requiredLots.map((_, i) => (i < lots.length ? 1 : 0));
+  for (let remaining = lots.length - Math.min(lots.length, countries.length); remaining > 0; remaining -= 1) {
+    let next = -1;
+    for (let i = 0; i < requiredLots.length; i += 1) {
+      if (shares[i]! >= requiredLots[i]!) continue;
+      if (next < 0 || shares[i]! / requiredLots[i]! < shares[next]! / requiredLots[next]!) next = i;
+    }
+    if (next < 0) break;
+    shares[next]! += 1;
+  }
   const regions: PlacedTile[][] = [];
   let cursor = 0;
-  countries.forEach((country, i) => {
-    const left = countries.length - i - 1;
-    const share =
-      i === countries.length - 1
-        ? byAngle.length - cursor
-        : Math.max(1, Math.min(byAngle.length - cursor - left, Math.round(((country.files.length + 1) / weightTotal) * byAngle.length)));
+  shares.forEach((share) => {
     regions.push(byAngle.slice(cursor, cursor + share));
     cursor += share;
   });

@@ -637,6 +637,8 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
     let stationClock = 0;
     let prevTime = performance.now();
     const tmpProj = new THREE.Vector3();
+    const panAnchor = new THREE.Vector2();
+    let panEdge: 'near' | 'far' | null = null;
 
     const animate = () => {
       if (isDisposed || document.hidden) {
@@ -651,6 +653,7 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
       const refs = sceneRefs.current;
       if (!refs) return;
 
+      const framing = Boolean(refs.camTargetGoal || refs.camPosGoal);
       if (refs.camTargetGoal) {
         controls.target.lerp(refs.camTargetGoal, 0.08);
         if (controls.target.distanceTo(refs.camTargetGoal) < 0.05) refs.camTargetGoal = null;
@@ -659,18 +662,28 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
         camera.position.lerp(refs.camPosGoal, 0.07);
         if (camera.position.distanceTo(refs.camPosGoal) < 0.1) refs.camPosGoal = null;
       }
-      // 지도 밖으로 끌고 나가지 않게: 시점 중심을 지도 범위 안에 묶는다 (카메라도 같이 옮겨 각도 유지)
+      controls.update();
+      // At either zoom limit, keep incidental dragging close to the framed point.
       if (refs.panBounds && !stateRef.current.analysisId) {
         const b = refs.panBounds;
         const t = controls.target;
-        const nx = THREE.MathUtils.clamp(t.x, b.minX, b.maxX);
-        const nz = THREE.MathUtils.clamp(t.z, b.minZ, b.maxZ);
+        const distance = controls.getDistance();
+        const edge = distance <= controls.minDistance * 1.35 ? 'near' : distance >= controls.maxDistance * 0.98 ? 'far' : null;
+        if (framing || edge !== panEdge) panAnchor.set(t.x, t.z);
+        panEdge = edge;
+        const radius = edge === 'near' ? 0.6 : edge === 'far' ? 1.1 : Infinity;
+        const x = THREE.MathUtils.clamp(panAnchor.x, b.minX, b.maxX);
+        const z = THREE.MathUtils.clamp(panAnchor.y, b.minZ, b.maxZ);
+        const nx = THREE.MathUtils.clamp(t.x, Math.max(b.minX, x - radius), Math.min(b.maxX, x + radius));
+        const nz = THREE.MathUtils.clamp(t.z, Math.max(b.minZ, z - radius), Math.min(b.maxZ, z + radius));
         if (nx !== t.x || nz !== t.z) {
           camera.position.x += nx - t.x;
           camera.position.z += nz - t.z;
           t.x = nx;
           t.z = nz;
         }
+      } else {
+        panEdge = null;
       }
       if (refs.lockPolarPending && !refs.camPosGoal && !refs.camTargetGoal) {
         const polar = controls.getPolarAngle();
@@ -727,7 +740,6 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
           stateRef.current.planets.find((p) => p.summary.projectId === projectId)?.biome.land ?? '#9fb4d8',
       });
 
-      controls.update();
       renderer.render(scene, camera);
 
       // 4프레임마다 라벨 투영: 우선순위(선택 > 호버 > 가까움) 순으로 겹침 없이 배치
@@ -1144,7 +1156,7 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
 
   const projectFinder = (
     <>
-      <div className="flex items-center gap-2 border-b border-[var(--line)] px-3 py-2">
+      <div className={`flex items-center gap-2 px-3 py-2 ${isMobile ? 'border-b border-[var(--line)]' : ''}`}>
         <Search className="h-4 w-4 shrink-0 opacity-60" aria-hidden="true" />
         <input
           ref={finderInput}
@@ -1387,7 +1399,8 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
           {!isMobile && !stationMode && !analysisId && (
             <nav
               aria-label="프로젝트 목록"
-              className="panel map-project-sidebar absolute left-3 top-[58px] z-30 flex w-56 flex-col overflow-hidden"
+              data-selected={selectedPlanet ? '' : undefined}
+              className="panel map-project-sidebar absolute left-3 top-1/2 z-30 flex w-56 -translate-y-1/2 flex-col overflow-hidden"
               style={{ maxHeight: 'calc(100% - 115px)' }}
             >
               {projectFinder}

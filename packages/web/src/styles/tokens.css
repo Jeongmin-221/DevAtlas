@@ -322,17 +322,36 @@ body,
     border-radius: 8px;
   }
   .map-project-sidebar {
+    background: transparent;
+    border-color: transparent;
+    color: var(--fg);
+    transition: background-color 160ms ease, border-color 160ms ease;
+  }
+  .map-project-sidebar[data-selected] {
     background: color-mix(in srgb, var(--bg-1) 58%, transparent);
     border-color: color-mix(in srgb, var(--line-2) 60%, transparent);
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16);
-    color: var(--fg);
+  }
+  .map-project-sidebar > div {
+    opacity: 0.42;
+    transition: opacity 160ms ease;
+  }
+  .map-project-sidebar:is(:hover, :has(input:focus, :focus-visible)) > div {
+    opacity: 1;
+  }
+  @media (pointer: coarse) {
+    .map-project-sidebar > div {
+      opacity: 1;
+    }
   }
   .map-project-sidebar .ni {
     color: var(--fg);
     text-shadow: 0 1px 3px color-mix(in srgb, var(--bg-1) 88%, transparent);
   }
   .map-project-sidebar .ni:hover,
-  .map-project-sidebar .ni:focus-visible,
+  .map-project-sidebar .ni:focus-visible {
+    background: transparent;
+    color: var(--fg);
+  }
   .map-project-sidebar .ni.on {
     background: color-mix(in srgb, var(--bg-3) 76%, transparent);
   }

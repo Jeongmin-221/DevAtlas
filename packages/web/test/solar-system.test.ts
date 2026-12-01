@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { ExternalService, SolarPlanetSummary, SolarSystemOverview } from '@devatlas/shared';
+import type { ExternalService, PersistedBuilding, PersistedCodeWorld, SolarPlanetSummary, SolarSystemOverview } from '@devatlas/shared';
 import {
   buildPlanetSatellites,
   buildSolarSystemRenderModels,
@@ -8,6 +8,7 @@ import {
 import { buildWorldMapLayout, TERRAIN_DECORATIONS, worldToHex, type PlacedTile } from '../src/features/world-map/map-layout.js';
 import { createTerrainClusterLimiter, SQUARE_NEIGHBORS } from '../src/features/terrain-clusters.js';
 import { buildContinentHorizon } from '../src/features/code-world/continent-horizon.js';
+import { buildCodeCityLayout } from '../src/features/world-map/code-city.js';
 
 function makeService(id: string, name: string, category: ExternalService['category']): ExternalService {
   return {
@@ -59,6 +60,42 @@ function makePlanet(services: ExternalService[]): SolarPlanetSummary {
 }
 
 describe('Solar System & External Service Satellites model', () => {
+  it('keeps a library and the full file set in each code-city category', () => {
+    const sizes = [10, 4, 3, 2, 1];
+    const timestamp = '2026-12-01T00:00:00Z';
+    const center = { x: 0, z: 0 };
+    const planet = { ...makePlanet([]), fileCount: 20, countryCount: sizes.length };
+    const world: PersistedCodeWorld = {
+      version: 1, projectId: planet.projectId, worldSeed: 1, lastSnapshotId: 'snapshot',
+      generationCount: 1, growthLog: [], createdAt: timestamp, updatedAt: timestamp,
+      countries: Object.fromEntries(sizes.map((size, i) => {
+        const key = `category:${i}`;
+        const files = Array.from({ length: size }, (_, n): PersistedBuilding => {
+          const filePath = `${i}/${n}.ts`;
+          return {
+            id: filePath, canonicalKey: `file:${filePath}`, filePath, name: `${n}.ts`,
+            language: 'typescript', contentHash: null, isAuxiliary: false, tile: center,
+            entranceRoad: center, zone: 'residential', level: 1, variant: 0,
+            symbolCount: 1, lineCount: 2, createdSnapshotId: 'snapshot', updatedSnapshotId: 'snapshot',
+          };
+        });
+        return [key, { key, name: key, seed: i, center, radius: 5, biomeIndex: 0, cities: {
+          town: {
+            id: 'town', name: 'town', countryKey: key, seed: i, stage: 'town', center,
+            gridRadius: 5, libraryTile: center, roads: {}, decorations: {},
+            buildings: Object.fromEntries(files.map((file) => [file.id, file])),
+          },
+        } }];
+      })),
+    };
+    const models = buildSolarSystemRenderModels({ satelliteGroupThreshold: 4, planets: [planet] });
+    const [island] = buildWorldMapLayout(models).continents;
+    const city = buildCodeCityLayout(island!, world);
+    expect(city?.districts.map(({ fileCount, hidden }) => [fileCount, hidden])).toEqual(sizes.map((size) => [size, 0]));
+    expect(city?.libraries).toHaveLength(sizes.length);
+    expect(city?.buildings).toHaveLength(20);
+  });
+
   it('caps scenery clusters without applying the limit to plain biome surfaces', () => {
     const planet = { ...makePlanet([]), fileCount: 910 };
     const layout = buildWorldMapLayout(buildSolarSystemRenderModels({ satelliteGroupThreshold: 4, planets: [planet] }));
