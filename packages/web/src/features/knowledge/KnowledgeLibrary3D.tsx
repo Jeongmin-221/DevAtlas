@@ -36,7 +36,7 @@ interface KnowledgeLibrary3DProps {
   projectOf?: (item: KnowledgeItem) => { name: string; color: string } | undefined;
   /** 서가 패널 하단 버튼 영역 */
   footer?: React.ReactNode;
-  /** 모바일: 서가 패널을 하단 시트로 */
+  /** 모바일 조작과 카메라 프레이밍 */
   compact?: boolean;
   /** 전체 보기 상태에서 Esc로 이전 공간 복귀 */
   onBack?: () => void;
@@ -545,19 +545,9 @@ export const KnowledgeLibrary3D: React.FC<KnowledgeLibrary3DProps> = ({
     if (selectedFloorNum) {
       // 위층·지붕을 숨긴 단면을 정면 위(약 36°)에서 내려다본다 — 책장(뒷벽)과 가구가 한눈에
       const y0 = floorY(selectedFloorNum - 1);
-      const el = refs.renderer.domElement;
-      const cw = el.clientWidth || 1280;
-      const panelPx = compact ? 0 : 384; // 데스크톱 우측 서가 패널
-      const navPx = compact ? 0 : 232; // 좌측 층 안내 (모바일은 시트에서 층 전환)
-      const freeAspect = ((cw - panelPx - navPx) / cw) * cam.aspect;
-      const hHalfFree = Math.atan(Math.tan(vHalf) * freeAspect);
       const elev = 0.63;
-      // 모바일 세로 화면은 양옆(측벽·계단)을 조금 잘라내고 서가를 크게
-      const dist = Math.max((compact ? 6.2 : 8.6) / Math.tan(hHalfFree), (compact ? 4.4 : 5.6) / Math.tan(vHalf));
-      const visibleW = 2 * dist * Math.tan(hHalf);
-      // 좌우 UI 사이 빈 영역의 중앙에 층이 오도록 화면 x 오프셋을 월드 단위로 환산
-      const target = new THREE.Vector3(((panelPx - navPx) / 2 / cw) * visibleW - 0.2, y0 + 0.7, -0.9);
-      if (compact) target.y -= dist * Math.tan(vHalf) * 0.5; // 하단 시트(50%) 위쪽 절반에 층이 오도록
+      const dist = Math.max((compact ? 6.2 : 8.6) / Math.tan(hHalf), (compact ? 4.4 : 5.6) / Math.tan(vHalf));
+      const target = new THREE.Vector3(0, y0 + 0.7, -0.9);
       refs.camTargetGoal = target;
       refs.camPosGoal = target.clone().add(new THREE.Vector3(dist * 0.1, dist * Math.sin(elev), dist * Math.cos(elev)));
     } else {
@@ -608,11 +598,9 @@ export const KnowledgeLibrary3D: React.FC<KnowledgeLibrary3DProps> = ({
           </span>
           <span className="flex-1 text-[15px] font-semibold">{activeFloor.title}</span>
           <span className="dim text-[12.5px] tabular-nums">{activeFloor.totalCount}건</span>
-          {!compact && (
-            <button type="button" className="btn ghost ic" aria-label="서가 닫기" onClick={closeFloor}>
-              <X className="h-4 w-4" />
-            </button>
-          )}
+          <button type="button" className="btn ghost ic h-9 w-9 shrink-0" aria-label="서가 닫기" onClick={closeFloor}>
+            <X className="h-4 w-4" />
+          </button>
         </div>
         {compact && (
           <div className="seg self-start" role="group" aria-label="층 이동">
@@ -650,9 +638,7 @@ export const KnowledgeLibrary3D: React.FC<KnowledgeLibrary3DProps> = ({
       <div className="min-h-0 flex-1 overflow-y-auto">
         {activeWing && activeWing.items.length === 0 && (
           <p className="dim m-0 px-4 py-5 text-[13px] leading-relaxed">
-            이 서가에는 아직 꽂힌 자료가 없습니다.
-            <br />
-            새 지식을 기록하면 이 구획의 책장에 책으로 꽂힙니다.
+            이 서가에는 아직 자료가 없습니다.
           </p>
         )}
         {activeWing?.items.map((item) => {
@@ -668,9 +654,10 @@ export const KnowledgeLibrary3D: React.FC<KnowledgeLibrary3DProps> = ({
             >
               <span className="h-7 w-1.5 shrink-0 rounded-sm" style={{ background: proj?.color ?? TYPE_HEX[meta.color] ?? meta.color }} />
               <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                <span className="truncate text-[var(--fg)]" style={{ fontSize: compact ? 15 : 13.5, fontWeight: 500 }}>
+                <span className="line-clamp-2 break-words text-[15px] font-semibold text-[var(--fg)]">
                   {item.title}
                 </span>
+                {item.summary && <span className="muted line-clamp-2 break-words text-[13px]">{item.summary}</span>}
                 <span className="dim flex flex-wrap gap-2 text-[12px]">
                   {proj && <span>{proj.name}</span>}
                   <span>{meta.label}</span>
@@ -758,31 +745,17 @@ export const KnowledgeLibrary3D: React.FC<KnowledgeLibrary3DProps> = ({
         </div>
       )}
 
-      {/* 서가 패널 — 층을 골랐을 때만 (데스크톱 360 · 모바일 하단 시트) */}
-      {activeFloor &&
-        (compact ? (
+      {activeFloor && (
+        <div className="pointer-events-none absolute inset-0 z-[32] grid place-items-center px-3 py-6">
           <section
             aria-label="서가"
-            className="anim-sheet absolute inset-x-0 bottom-0 z-30 flex flex-col overflow-hidden border-t border-[var(--line)] bg-[var(--bg-1)]"
-            style={{ height: '50%', borderRadius: '16px 16px 0 0', boxShadow: '0 -8px 30px rgba(0,0,0,.35)', paddingBottom: 'env(safe-area-inset-bottom)' }}
-          >
-            <div className="flex items-center px-2 pt-1">
-              <div className="sheet-grab mx-auto" />
-              <button type="button" className="btn ghost ic absolute right-2 top-1.5" style={{ width: 40, height: 40 }} aria-label="서가 닫기" onClick={closeFloor}>
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-            {shelfList}
-          </section>
-        ) : (
-          <aside
-            aria-label="서가"
-            className="panel anim-card absolute bottom-[76px] right-3.5 top-[60px] z-20 flex w-[360px] flex-col overflow-hidden"
+            className="panel anim-card pointer-events-auto flex max-h-[min(75dvh,720px)] w-full max-w-2xl flex-col overflow-hidden bg-[var(--bg-1)]"
             style={{ boxShadow: 'var(--shadow)' }}
           >
             {shelfList}
-          </aside>
-        ))}
+          </section>
+        </div>
+      )}
     </div>
   );
 };
