@@ -89,3 +89,74 @@ describe('manual workspace execution', () => {
     }
   });
 });
+
+describe('private workspace conversations', () => {
+  it('streams protected drafts, preserves tool and history across turns, and keeps legacy job routes private', async () => {
+    const f = await fixture(true);
+    await f.app.close();
+    const tools = ['Codex', 'Claude Code'] as const;
+    const calls: Array<{ prompt: string; tool?: string; previous?: WorkspaceResult }> = [];
+    let finish!: (value: WorkspaceResult) => void;
+    const app = await createServerApp(f.core, {
+      workspaceRunner: {
+        token: f.headers['x-devatlas-execution-token'],
+        roots: new Set([f.root]),
+        tools,
+        run: (_root, prompt, turn) => {
+          calls.push({ prompt, tool: turn?.tool, previous: turn?.previous });
+          turn?.onUpdate?.('중간 응답');
+          return new Promise((resolve) => { finish = resolve; });
+        },
+      },
+    });
+    const root = `/api/v1/projects/${f.project.id}/workspace-chats`;
+    const other = `/api/v1/projects/${f.other.id}/workspace-chats`;
+    try {
+      expect((await app.inject(root)).statusCode).toBe(403);
+      const create = await app.inject({ method: 'POST', url: root, headers: f.headers, payload: { name: '대화', tool: 'Claude Code' } });
+      expect(create.statusCode).toBe(201);
+      const { id } = create.json().chat;
+      const turns = root + '/' + id + '/turns';
+      const send = (message: string, requestId: string) =>
+        app.inject({ method: 'POST', url: turns, headers: f.headers, payload: { message, requestId } });
+      const first = await send('첫 작업', '39da7996-f7fd-447f-bc32-8c16169da532');
+      expect(first.statusCode).toBe(202);
+      const jobId = first.json().id;
+      expect((await send('첫 작업', '39da7996-f7fd-447f-bc32-8c16169da532')).json().id).toBe(jobId);
+      expect((await send('아직 실행 중', '89415a06-8434-41eb-a3ec-1a75ba91ad91')).statusCode).toBe(409);
+      expect((await app.inject(turns)).statusCode).toBe(403);
+      expect((await app.inject({ url: other + '/' + id + '/turns', headers: f.headers })).statusCode).toBe(404);
+      expect((await app.inject({ url: turns, headers: f.headers })).json().turns).toMatchObject([
+        { id: jobId, message: '첫 작업', answer: '중간 응답', status: 'running' },
+      ]);
+      expect(await app.inject(`/api/v1/jobs/${jobId}`).then((r) => r.statusCode)).toBe(404);
+      finish(f.result);
+      await vi.waitFor(() => expect(f.core.jobs.getById(jobId)?.status).toBe('completed'));
+      expect((await app.inject({ url: turns + '/' + jobId + '/patch', headers: f.headers })).json()).toEqual({
+        patch: f.result.patch, baseCommit: f.result.baseCommit,
+      });
+      expect((await app.inject(turns + '/' + jobId + '/patch')).statusCode).toBe(403);
+      const next = await send('앞 작업의 다음 단계', '1c6ba500-8089-4aaf-947f-c2afd96bc8d2');
+      expect(next.statusCode).toBe(202);
+      expect(calls[1]).toMatchObject({ tool: 'Claude Code', previous: f.result });
+      expect(calls[1]?.prompt).toContain('첫 작업');
+      expect(calls[1]?.prompt).toContain('앞 작업의 다음 단계');
+      finish({ ...f.result, summary: '다음 답변' });
+      await vi.waitFor(() => expect(f.core.jobs.getById(next.json().id)?.status).toBe('completed'));
+      await app.close();
+
+      const reopened = await createServerApp(f.core, {
+        workspaceRunner: { token: f.headers['x-devatlas-execution-token'], roots: new Set([f.root]), tools, run: f.run },
+      });
+      try {
+        const after = await reopened.inject({ url: turns, headers: f.headers });
+        expect(after.json().turns.map((turn: { answer: string }) => turn.answer)).toEqual(['Test result', '다음 답변']);
+      } finally {
+        await reopened.close();
+      }
+    } finally {
+      await app.close();
+      await f.close();
+    }
+  });
+});

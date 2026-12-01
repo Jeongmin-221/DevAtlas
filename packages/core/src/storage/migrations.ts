@@ -338,4 +338,20 @@ export const MIGRATIONS: Migration[] = [
       CREATE INDEX idx_wiki_parent ON wiki_pages(project_id, parent_id);
     `,
   },
+  {
+    version: 11,
+    name: 'workspace_conversations',
+    sql: `
+      CREATE TABLE workspace_conversations (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        root_path TEXT NOT NULL,
+        tool TEXT NOT NULL CHECK(tool IN ('Codex', 'Claude Code')),
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX workspace_chat_jobs ON jobs(project_id, json_extract(payload_json, '$.chatId'))
+        WHERE type = 'workspace.codex' AND json_valid(payload_json);
+    `,
+  },
 ];

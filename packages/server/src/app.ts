@@ -77,6 +77,10 @@ export async function createServerApp(
       wildcard: false,
     });
 
+    if (fs.existsSync(path.join(webDistDir, 'mobile', 'index.html'))) {
+      app.get('/mobile', async (_req, reply) => reply.redirect('/mobile/'));
+    }
+
     app.setNotFoundHandler((req, reply) => {
       if (req.url.startsWith('/api/') || req.url.startsWith('/mcp')) {
         return reply.code(404).send({ error: 'Not found' });

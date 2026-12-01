@@ -5,6 +5,7 @@ import { parseWorkspaceOrder } from '@devatlas/shared';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { requireScope } from '../auth-middleware.js';
+import { registerWorkspaceChatRoutes, makeChatHandler } from './workspace-chat.js';
 import { WORKSPACE_JOB_TYPE, type WorkspaceRunner } from '../workspace-runner.js';
 
 const revisionSchema = z.object({ expectedRevision: z.number().int().positive() });
@@ -17,7 +18,7 @@ export function registerWorkspaceRoutes(app: FastifyInstance, core: CoreContext,
   const ownerOnly = async (req: FastifyRequest, reply: FastifyReply) => {
     reply.header('Cache-Control', 'no-store');
     if (!runner) {
-      reply.code(503).send({ error: '홈서버에서 Codex 실행을 활성화해야 합니다.' });
+      reply.code(503).send({ error: '홈서버에서 작업공간 실행을 활성화해야 합니다.' });
       return;
     }
     const token = req.headers['x-devatlas-execution-token'];
@@ -40,11 +41,14 @@ export function registerWorkspaceRoutes(app: FastifyInstance, core: CoreContext,
     }
   };
 
+  const drafts = new Map<string, string>();
   if (runner) {
+    const runChat = makeChatHandler(core, runner, drafts);
     core.jobs.registerHandler(WORKSPACE_JOB_TYPE, async (job) => {
       const project = core.projects.getById(job.projectId);
       const rootPath = project && allowedRoot(project.rootPath);
       if (!rootPath || rootPath !== job.payload.rootPath) throw new Error('실행을 허용한 프로젝트 경로가 변경되었습니다.');
+      if (typeof job.payload.chatId === 'string') return runChat(job, rootPath);
       const { prompt } = job.payload;
       if (typeof prompt !== 'string') throw new Error('작업 지시를 읽지 못했습니다.');
       return { ...await runner.run(rootPath, prompt) };
@@ -52,8 +56,10 @@ export function registerWorkspaceRoutes(app: FastifyInstance, core: CoreContext,
   }
 
   app.get('/api/v1/workspace/capabilities', { preHandler: requireScope(core, 'read') }, async () => ({
-    tools: runner ? ['Codex'] : [],
+    tools: runner ? runner.tools ?? ['Codex'] : [],
   }));
+
+  registerWorkspaceChatRoutes(app, core, runner, ownerOnly, allowedRoot, drafts);
 
   app.get<{ Params: Params }>(root, { preHandler: [requireScope(core, 'read'), ownerOnly] }, async (req, reply) => {
     const target = resolve(req.params);
@@ -79,6 +85,7 @@ export function registerWorkspaceRoutes(app: FastifyInstance, core: CoreContext,
       }
       const rootPath = allowedRoot(project.rootPath);
       if (!rootPath) return { code: 403, error: '홈서버에서 실행을 허용한 프로젝트가 아닙니다.' };
+      if (runner?.tools && !runner.tools.includes('Codex')) return { code: 503, error: 'Codex가 준비되지 않았습니다.' };
       if (core.database.db.prepare("SELECT 1 FROM jobs WHERE type = ? AND status IN ('queued', 'running') LIMIT 1").get(WORKSPACE_JOB_TYPE)) {
         return { code: 409, error: '실행 중인 작업이 있습니다.' };
       }
