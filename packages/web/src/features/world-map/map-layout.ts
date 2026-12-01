@@ -238,6 +238,41 @@ const TERRAIN_FEATURES: Partial<Record<HexTileName, string>> = {
   'stone-rocks': 'rocks', 'sand-rocks': 'rocks', 'grass-hill': 'hills',
 };
 
+const FLAT_LAND_ASSETS = ['grass', 'dirt', 'sand', 'stone'] as const;
+type FlatLandAsset = typeof FLAT_LAND_ASSETS[number];
+
+export function terrainFamily(asset: HexAssetName): string {
+  if (asset === 'grass-hill') return 'grass';
+  if (asset === 'sand-desert') return 'sand';
+  return TERRAIN_FEATURES[asset as HexTileName] ?? asset;
+}
+
+export function terrainFoundation(asset: HexAssetName): FlatLandAsset {
+  if (asset === 'dirt-lumber') return 'dirt';
+  if (asset === 'sand-rocks') return 'sand';
+  const family = terrainFamily(asset);
+  if (family === 'rocks') return 'stone';
+  if (family === 'dirt' || family === 'sand') return family;
+  return 'grass';
+}
+
+function limitFinalTerrainClusters(land: ReadonlyArray<Pick<PlacedTile, 'q' | 'r' | 'asset'>>) {
+  const reserve = createTerrainClusterLimiter(DIRS);
+  const ordered = [...land].sort((a, b) => a.r - b.r || a.q - b.q);
+  for (const tile of ordered) {
+    if (reserve(tile.q, tile.r, terrainFamily(tile.asset))) continue;
+    const seed = hashString(key(tile.q, tile.r)) % FLAT_LAND_ASSETS.length;
+    // A row-ordered hex has at most three processed neighbors, so four flat
+    // materials always leave at least one valid choice.
+    for (let i = 0; i < FLAT_LAND_ASSETS.length; i += 1) {
+      const fallback = FLAT_LAND_ASSETS[(seed + i) % FLAT_LAND_ASSETS.length]!;
+      if (!reserve(tile.q, tile.r, terrainFamily(fallback))) continue;
+      tile.asset = fallback;
+      break;
+    }
+  }
+}
+
 type LocalTile = Omit<PlacedTile, 'x' | 'z' | 'elevation'> & { elevation: number };
 
 function buildCity(land: Map<string, LocalTile>, depth: Map<string, number>, lotCount: number) {
@@ -433,7 +468,9 @@ function buildContinentLocal(model: SolarPlanetRenderModel, cells: Array<{ q: nu
     maxR = Math.max(maxR, Math.hypot(w.x, w.z));
   }
 
-  return { land: [...land.values()], shallow: [...shallow.values()], capital, streets, harborRoads, harbors, radius: maxR + 0.6, landSet };
+  const finalLand = [...land.values()];
+  limitFinalTerrainClusters(finalLand);
+  return { land: finalLand, shallow: [...shallow.values()], capital, streets, harborRoads, harbors, radius: maxR + 0.6, landSet };
 }
 
 /**
@@ -497,6 +534,7 @@ export function buildWorldMapLayout(planets: SolarPlanetRenderModel[], screenAsp
     asset: i === 6 ? 'sand' : 'grass',
     rot: i % 6,
   }));
+  limitFinalTerrainClusters(hqLand);
 
   // 지도 사각형 (월드 좌표, 원점 중심)
   const targets = ranked.map((m) => continentTargetCells(m.summary.fileCount));
@@ -748,6 +786,7 @@ export function buildWorldMapLayout(planets: SolarPlanetRenderModel[], screenAsp
       }
     }
   }
+  limitFinalTerrainClusters(borderLand);
   for (const k of borderSet) allLand.add(k);
   const borderShallowMap = new Map<string, { q: number; r: number }>();
   for (const t of borderLand) {

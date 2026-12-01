@@ -5,7 +5,7 @@ import {
   buildSolarSystemRenderModels,
   computePlanetRadius,
 } from '../src/features/solar-system/solar-model.js';
-import { buildWorldMapLayout, worldToHex } from '../src/features/world-map/map-layout.js';
+import { buildWorldMapLayout, terrainFamily, worldToHex, type PlacedTile } from '../src/features/world-map/map-layout.js';
 import { createTerrainClusterLimiter, SQUARE_NEIGHBORS } from '../src/features/terrain-clusters.js';
 import { buildContinentHorizon } from '../src/features/code-world/continent-horizon.js';
 
@@ -59,6 +59,32 @@ function makePlanet(services: ExternalService[]): SolarPlanetSummary {
 }
 
 describe('Solar System & External Service Satellites model', () => {
+  it('limits connected final terrain, including plain ground and the outer coastline', () => {
+    const planet = { ...makePlanet([makeService('port', 'Test port', 'data')]), fileCount: 910 };
+    const layout = buildWorldMapLayout(buildSolarSystemRenderModels({ satelliteGroupThreshold: 4, planets: [planet] }));
+    const offsets = [[1, 0], [1, -1], [0, -1], [-1, 0], [-1, 1], [0, 1]] as const;
+    const keyOf = ({ q, r }: PlacedTile) => `${q},${r}`;
+    for (const tiles of [layout.continents[0]!.land, layout.hqLand, layout.borderLand]) {
+      const byCell = new Map(tiles.map((tile) => [keyOf(tile), tile]));
+      while (byCell.size) {
+        const start = byCell.values().next().value!;
+        const family = terrainFamily(start.asset);
+        const connected = [start];
+        byCell.delete(keyOf(start));
+        for (const { q, r } of connected) {
+          for (const [dq, dr] of offsets) {
+            const neighbor = byCell.get(`${q + dq},${r + dr}`);
+            if (!neighbor || terrainFamily(neighbor.asset) !== family) continue;
+            connected.push(neighbor);
+            byCell.delete(keyOf(neighbor));
+          }
+        }
+        expect(connected.length).toBeLessThanOrEqual(3);
+      }
+    }
+    expect(layout.continents[0]!.harborRoads.length).toBeGreaterThan(0);
+  });
+
   it('keeps four sea cells between neighboring project islands on a portrait map', () => {
     const base = makePlanet([]);
     const planets = Array.from({ length: 12 }, (_, index) => {
