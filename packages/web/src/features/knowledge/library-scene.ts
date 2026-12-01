@@ -808,3 +808,154 @@ function buildWing(
     }
   }
 }
+
+// ─────────────────────────────── 하늘 · 원경 (정적 + 구름만 움직임) ───────────────────────────────
+export interface LibrarySkyHandle {
+  group: THREE.Group;
+  update: (dt: number) => void;
+}
+
+/** 도서관 장면의 태양 방향 (KnowledgeLibrary3D의 DirectionalLight와 동일) */
+export const LIBRARY_SUN_DIR = new THREE.Vector3(-20, 34, 26).normalize();
+
+/**
+ * 따뜻한 오후 하늘: 맑은 하늘색 천정 → 복숭앗빛 지평선 그라데이션, 고층 권운, 태양 광륜.
+ * 원경에는 안개에 녹아드는 로우폴리 언덕 띠와 천천히 흐르는 뭉게구름.
+ */
+export function buildLibrarySky(quality: GraphicsQuality): LibrarySkyHandle {
+  const group = new THREE.Group();
+  const uniforms = { uTime: { value: 0 }, uSunDir: { value: LIBRARY_SUN_DIR.clone() } };
+  const skyMat = new THREE.ShaderMaterial({
+    uniforms,
+    vertexShader: /* glsl */ `
+      varying vec3 vDir;
+      void main() {
+        vDir = normalize(position);
+        gl_Position = projectionMatrix * viewMatrix * modelMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      uniform vec3 uSunDir;
+      varying vec3 vDir;
+      float hash2(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+      float vnoise(vec2 p) {
+        vec2 i = floor(p);
+        vec2 f = fract(p);
+        vec2 u = f * f * (3.0 - 2.0 * f);
+        return mix(mix(hash2(i), hash2(i + vec2(1.0, 0.0)), u.x), mix(hash2(i + vec2(0.0, 1.0)), hash2(i + vec2(1.0, 1.0)), u.x), u.y);
+      }
+      float fbm(vec2 p) {
+        float v = 0.0;
+        float a = 0.5;
+        for (int i = 0; i < 4; i++) { v += a * vnoise(p); p = p * 2.05 + vec2(1.3, -0.7); a *= 0.5; }
+        return v;
+      }
+      void main() {
+        vec3 d = normalize(vDir);
+        float h = clamp(d.y, 0.0, 1.0);
+        // 톤매핑 후에도 맑은 하늘색이 남도록 채도를 넉넉히: 복숭앗빛 지평선 띠 → 하늘색 → 깊은 파랑
+        // (선형 색공간 값) 지평선 #ffd9b8 · 중간 #6eb2ea · 천정 #3474c8
+        vec3 horizon = vec3(1.0, 0.69, 0.48);
+        vec3 mid = vec3(0.155, 0.445, 0.82);
+        vec3 zenith = vec3(0.034, 0.178, 0.578);
+        vec3 col = mix(horizon, mid, smoothstep(0.0, 0.09, h));
+        col = mix(col, zenith, smoothstep(0.07, 0.55, h));
+        // 태양 쪽 지평선은 더 따뜻하게
+        vec3 sunD = normalize(uSunDir);
+        float sunDot = max(dot(d, sunD), 0.0);
+        col += vec3(1.0, 0.72, 0.42) * pow(sunDot, 5.0) * 0.32;
+        col += vec3(1.0, 0.9, 0.7) * pow(sunDot, 60.0) * 0.55;
+        col = mix(col, vec3(1.0, 0.98, 0.9), smoothstep(0.9978, 0.9992, sunDot));
+        // 고층 권운
+        vec2 cp = d.xz / max(d.y + 0.15, 0.06) * 1.2 + vec2(uTime * 0.006, uTime * 0.002);
+        float cl = fbm(cp * 1.3) * 0.7 + fbm(cp * 3.4 + 2.0) * 0.3;
+        float cloud = smoothstep(0.52, 0.8, cl) * smoothstep(0.05, 0.35, d.y);
+        col = mix(col, vec3(1.0, 0.98, 0.95), cloud * 0.5);
+        // 지평선 아래는 안개색
+        col = mix(col, vec3(0.86, 0.9, 0.86), smoothstep(0.03, -0.06, d.y));
+        gl_FragColor = vec4(col, 1.0);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }
+    `,
+    side: THREE.BackSide,
+    depthWrite: false,
+    fog: false,
+  });
+  const dome = new THREE.Mesh(new THREE.SphereGeometry(420, 40, 20), skyMat);
+  dome.renderOrder = -10;
+  group.add(dome);
+
+  // 바깥 초원 (정원 원판 너머 지평선까지)
+  const meadow = new THREE.Mesh(new THREE.CircleGeometry(300, 48).rotateX(-Math.PI / 2), stdMat('#88b86f', 0.95));
+  meadow.position.y = -0.62;
+  meadow.receiveShadow = false;
+  group.add(meadow);
+
+  // 원경 언덕 띠: 안개에 녹아드는 로우폴리 봉우리
+  const r = rng(77);
+  const hillCount = quality === 'mobile' ? 26 : 42;
+  const hillGeos: THREE.BufferGeometry[] = [];
+  for (let i = 0; i < hillCount; i += 1) {
+    const ang = (i / hillCount) * Math.PI * 2 + r() * 0.12;
+    const dist = 185 + r() * 60;
+    const height = 9 + r() * 16;
+    const rad = 34 + r() * 22;
+    const g = new THREE.ConeGeometry(rad, height, 6 + Math.floor(r() * 3), 1).toNonIndexed();
+    g.rotateY(r() * Math.PI);
+    g.translate(Math.cos(ang) * dist, height / 2 - 1.5, Math.sin(ang) * dist);
+    hillGeos.push(g);
+  }
+  const hillsGeo = mergeGeometries(hillGeos.map((g) => { g.deleteAttribute('uv'); return g; }), false);
+  hillGeos.forEach((g) => g.dispose());
+  if (hillsGeo) {
+    hillsGeo.computeVertexNormals();
+    const hills = new THREE.Mesh(hillsGeo, stdMat('#93b58c', 0.95, { flatShading: true }));
+    group.add(hills);
+  }
+
+  // 뭉게구름: 납작한 로우폴리 퍼프 묶음, 천천히 원을 그리며 이동
+  const cloudMat = new THREE.MeshLambertMaterial({
+    color: '#ffffff',
+    emissive: new THREE.Color('#fbe6d0'),
+    emissiveIntensity: 0.45,
+    flatShading: true,
+    fog: false,
+  });
+  const puffGeo = new THREE.IcosahedronGeometry(1, 1);
+  const clouds: Array<{ g: THREE.Group; ang: number; dist: number; y: number; speed: number }> = [];
+  const cloudCount = quality === 'mobile' ? 6 : 10;
+  for (let i = 0; i < cloudCount; i += 1) {
+    const g = new THREE.Group();
+    const puffs = 3 + Math.floor(r() * 3);
+    for (let p = 0; p < puffs; p += 1) {
+      const m = new THREE.Mesh(puffGeo, cloudMat);
+      const sz = 3.6 + r() * 2.6;
+      m.scale.set(sz * 1.3, sz * 0.62, sz);
+      m.position.set((p - (puffs - 1) / 2) * 4.4, r() * 1.6, (r() - 0.5) * 3);
+      g.add(m);
+    }
+    const ang = (i / cloudCount) * Math.PI * 2 + r() * 0.5;
+    const dist = 70 + r() * 55;
+    const y = 34 + r() * 22;
+    g.position.set(Math.cos(ang) * dist, y, Math.sin(ang) * dist);
+    g.rotation.y = -ang;
+    group.add(g);
+    clouds.push({ g, ang, dist, y, speed: 0.006 + r() * 0.006 });
+  }
+
+  let t = 0;
+  return {
+    group,
+    update: (dt: number) => {
+      t += dt;
+      uniforms.uTime.value = t;
+      for (const c of clouds) {
+        c.ang += dt * c.speed;
+        c.g.position.set(Math.cos(c.ang) * c.dist, c.y, Math.sin(c.ang) * c.dist);
+        c.g.rotation.y = -c.ang;
+      }
+    },
+  };
+}

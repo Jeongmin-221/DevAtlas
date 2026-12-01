@@ -9,6 +9,7 @@ import { loadLibraryAssetPack, type LibraryAssetPack } from './library-assets';
 import {
   buildLibraryInterior,
   buildLibraryShell,
+  buildLibrarySky,
   disposeLibraryGroup,
   floorY,
   type GraphicsQuality,
@@ -169,14 +170,16 @@ export const KnowledgeLibrary3D: React.FC<KnowledgeLibrary3DProps> = ({
     const container = containerRef.current;
     if (!container) return;
 
-    const sky = new THREE.Color('#cfe6ee');
+    // 하늘 돔이 배경을 그리고, 안개는 원경 언덕을 지평선의 따뜻한 대기색으로 녹인다
     const scene = new THREE.Scene();
-    scene.background = sky;
-    scene.fog = new THREE.Fog(sky, 85, 190);
+    scene.background = new THREE.Color('#e9e5d6');
+    scene.fog = new THREE.Fog('#dfe6e0', 90, 300);
+    const skyHandle = buildLibrarySky(quality);
+    scene.add(skyHandle.group);
 
     const w = container.clientWidth || 640;
     const h = container.clientHeight || 480;
-    const camera = new THREE.PerspectiveCamera(40, w / h, 0.3, 320);
+    const camera = new THREE.PerspectiveCamera(40, w / h, 0.3, 900);
     camera.position.set(22, 20, 52);
 
     let renderer: THREE.WebGLRenderer;
@@ -344,6 +347,7 @@ export const KnowledgeLibrary3D: React.FC<KnowledgeLibrary3DProps> = ({
     let rafId = 0;
     let frame = 0;
     let disposed = false;
+    let prevTime = performance.now();
     const tmp = new THREE.Vector3();
     const animate = () => {
       if (disposed || document.hidden) {
@@ -351,6 +355,9 @@ export const KnowledgeLibrary3D: React.FC<KnowledgeLibrary3DProps> = ({
         return;
       }
       rafId = requestAnimationFrame(animate);
+      const now = performance.now();
+      skyHandle.update(Math.min(0.05, (now - prevTime) / 1000));
+      prevTime = now;
       const refs = sceneRefs.current;
       if (!refs) return;
       if (refs.camTargetGoal) {
@@ -408,6 +415,7 @@ export const KnowledgeLibrary3D: React.FC<KnowledgeLibrary3DProps> = ({
       const refs = sceneRefs.current;
       if (refs?.shell) disposeLibraryGroup(refs.shell);
       if (refs?.interior) disposeLibraryGroup(refs.interior.group);
+      disposeLibraryGroup(skyHandle.group);
       glow.geometry.dispose();
       (glow.material as THREE.Material).dispose();
       controls.dispose();

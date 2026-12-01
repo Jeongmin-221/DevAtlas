@@ -30,8 +30,12 @@ import {
 } from './world-model';
 import type { PlanetBiomePalette } from '../solar-system/solar-model';
 import {
+  advanceDayPhase,
+  computeTimeOfDay,
   createDaytimeSkySystem,
   createShimmeringOcean,
+  TIME_OF_DAY_PRESETS,
+  type TimeOfDayMode,
   resolveWorldBiomeTheme,
   SUN_DIRECTION,
   type OceanHandle,
@@ -60,6 +64,7 @@ import {
   createKenneyYardPropInstance,
   GlbInstancer,
   loadKenneyCityPack,
+  setCityWindowGlow,
   type KenneyCityPack,
 } from './glb-city-assets';
 
@@ -83,6 +88,8 @@ interface CodeWorldCanvasProps {
   onStartNewWiki: (canonicalKey: string) => void;
   onBackToSolarSystem?: () => void;
   animateTraffic?: boolean;
+  /** 낮과 밤: auto = 약 5분 주기로 흐름, 나머지는 해당 시간대로 고정 */
+  timeOfDay?: TimeOfDayMode;
   /** 선택 요소(건물·국가)의 화면 좌표 — 선택 카드를 요소 옆에 붙이기 위함 */
   onSelectionAnchor?: (pos: { x: number; y: number } | null) => void;
   /** 하단 도크 오른쪽 여백 등 공간 크롬이 차지하는 영역 */
@@ -239,6 +246,7 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
   onStartNewWiki,
   onBackToSolarSystem,
   animateTraffic: animateTrafficProp,
+  timeOfDay = 'auto',
   onSelectionAnchor,
   hideChrome = false,
 }) => {
@@ -336,6 +344,7 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
     activeCityId,
     selectedNodeKey,
     animateTraffic,
+    timeOfDay,
     onSelectNode,
     onSelectionAnchor,
   });
@@ -345,6 +354,7 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
     activeCityId,
     selectedNodeKey,
     animateTraffic,
+    timeOfDay,
     onSelectNode,
     onSelectionAnchor,
   };
@@ -404,7 +414,8 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
     controls.maxDistance = 620;
 
     // 반구광(하늘/지면 바운스) + 낮은 고도의 따뜻한 태양 → 부드러운 그림자와 지형 굴곡 강조
-    scene.add(new THREE.HemisphereLight(biomeTheme.hemiSky, biomeTheme.hemiGround, biomeTheme.hemiIntensity));
+    const hemi = new THREE.HemisphereLight(biomeTheme.hemiSky, biomeTheme.hemiGround, biomeTheme.hemiIntensity);
+    scene.add(hemi);
     const sun = new THREE.DirectionalLight(biomeTheme.sunColor, biomeTheme.sunIntensity);
     sun.castShadow = true;
     const shadowRes = quality === 'high' ? 2048 : 1024;
@@ -560,6 +571,11 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
     let shadowDirty = true;
     const tmpPos = new THREE.Vector3();
     const tmpNext = new THREE.Vector3();
+    // 낮과 밤: 시작은 오전, 고정 모드로 바꾸면 해당 위상까지 부드럽게 흘러간다
+    let dayPhase = stateRef.current.timeOfDay === 'auto' ? 0.12 : TIME_OF_DAY_PRESETS[stateRef.current.timeOfDay];
+    const lastKeyDir = new THREE.Vector3();
+    const fogColor = (scene.fog as THREE.FogExp2).color;
+    const bgColor = scene.background as THREE.Color;
     const tmpProj = new THREE.Vector3();
 
     const animate = () => {
@@ -573,8 +589,31 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
       prevTime = now;
       elapsedSec += dt;
 
-      skySystem.update(dt, camera.position);
-      ocean.update(elapsedSec);
+      const todMode = stateRef.current.timeOfDay;
+      if (todMode === 'auto') {
+        dayPhase = advanceDayPhase(dayPhase, dt);
+      } else {
+        const goal = TIME_OF_DAY_PRESETS[todMode];
+        let delta = goal - dayPhase;
+        delta -= Math.round(delta); // 원형 최단 경로
+        dayPhase = Math.abs(delta) < 0.0005 ? goal : (dayPhase + delta * Math.min(1, dt * 2.2) + 1) % 1;
+      }
+      const tod = computeTimeOfDay(dayPhase, biomeTheme);
+      hemi.color.copy(tod.hemiSky);
+      hemi.groundColor.copy(tod.hemiGround);
+      hemi.intensity = tod.hemiIntensity;
+      sun.color.copy(tod.keyColor);
+      sun.intensity = tod.keyIntensity;
+      fogColor.copy(tod.fogColor);
+      bgColor.copy(tod.fogColor);
+      setCityWindowGlow(tod.windowGlow * 1.6);
+      skySystem.update(dt, camera.position, tod);
+      ocean.update(elapsedSec, tod);
+      // 광원 방향이 약 0.6° 이상 바뀌면 정적 그림자 맵을 다시 그린다
+      if (lastKeyDir.angleTo(tod.keyDir) > (quality === 'high' ? 0.01 : 0.03)) {
+        lastKeyDir.copy(tod.keyDir);
+        shadowDirty = true;
+      }
 
       const refs = sceneRefs.current;
       if (!refs) return;
@@ -613,7 +652,7 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
       const tz = Math.round(controls.target.z / texel) * texel;
       if (tx !== sun.target.position.x || tz !== sun.target.position.z || shadowDirty) {
         sun.target.position.set(tx, 0, tz);
-        sun.position.set(tx, 0, tz).addScaledVector(SUN_DIRECTION, 420);
+        sun.position.set(tx, 0, tz).addScaledVector(lastKeyDir.lengthSq() > 0 ? lastKeyDir : SUN_DIRECTION, 420);
         sun.target.updateMatrixWorld();
         renderer.shadowMap.needsUpdate = true;
         shadowDirty = false;
