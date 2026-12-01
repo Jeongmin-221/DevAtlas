@@ -261,7 +261,7 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
   onOpenWikiPage,
   onStartNewWiki,
   onBackToSolarSystem,
-  backLabel = '태양계',
+  backLabel = '세계지도',
   animateTraffic: animateTrafficProp,
   timeOfDay = 'auto',
   onSelectionAnchor,

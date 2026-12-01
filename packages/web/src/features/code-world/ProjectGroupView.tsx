@@ -65,7 +65,7 @@ export function ProjectGroupView({ group, onOpenProject, onBack }: ProjectGroupV
   }, [loading, onBack]);
 
   return (
-    <section aria-label="통합 행성" className="relative h-full overflow-hidden">
+    <section aria-label="통합 대륙" className="relative h-full overflow-hidden">
       {loading ? (
         <div className="flex h-full items-center justify-center bg-[var(--bg)] text-[var(--fg-2)]">도시 배치를 불러오는 중…</div>
       ) : <CodeWorldCanvas

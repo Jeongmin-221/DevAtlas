@@ -10,8 +10,9 @@ import { Logo } from './components/space/primitives';
 import { GraphView } from './features/graph/GraphView';
 import { ProjectGroupView } from './features/code-world/ProjectGroupView';
 import { LibrarySpace } from './features/knowledge/LibrarySpace';
-import { SolarSystemView } from './features/solar-system/SolarSystemView';
 import { getSolarProjectGroups } from './features/solar-system/solar-model';
+import { WorldMapView } from './features/world-map/WorldMapView';
+import { OfficeView } from './features/workspace/OfficeView';
 import { WorkspaceHome } from './features/workspace/WorkspaceHome';
 import { useStationStore } from './features/workspace/station-store';
 import { WikiSheet } from './features/wiki/WikiView';
@@ -20,7 +21,7 @@ import { applyTheme, spaceOf, useWorkspaceStore } from './stores/workspace';
 /**
  * v3 공간형 앱 셸.
  * 상시 UI는 상단 바(SpaceNav)뿐이고, 그 아래는 항상 전체 화면 공간이다.
- * 태양계(행성 → Code World → 중앙정부 위키 시트) · 도서관 · 작업공간으로 이동한다.
+ * 세계지도(대륙 → Code World → 중앙정부 위키 시트) · 도서관 · 작업공간으로 이동한다.
  */
 export const App: React.FC = () => {
   const selectedProjectSlug = useWorkspaceStore((s) => s.selectedProjectSlug);
@@ -70,7 +71,7 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('keydown', onEscape, true);
   }, [authenticated]);
 
-  // Code World/위키는 프로젝트가 필요한 하위 상태 — 프로젝트가 없으면 태양계로
+  // Code World/위키는 프로젝트가 필요한 하위 상태 — 프로젝트가 없으면 세계지도로
   useEffect(() => {
     if ((activeView === 'graph' || activeView === 'wiki') && !selectedProjectSlug) setActiveView('solar');
   }, [activeView, selectedProjectSlug, setActiveView]);
@@ -92,12 +93,20 @@ export const App: React.FC = () => {
 
   return (
     <div className="relative h-full overflow-hidden bg-[var(--bg)] text-[var(--fg)]">
-      {/* 태양계와 작업공간은 같은 우주 장면을 공유한다: 작업공간으로 가면 카메라가 정거장으로 이동 */}
-      <div key={inWorld ? `world:${selectedProjectSlug}` : inGroup ? `group:${inGroup.anchor.project.slug}` : space === 'library' ? 'library' : 'cosmos'} className="anim-fade absolute inset-0">
+      {/* 세계지도 · 작업 본부(사무실 내부) · 도서관 · Code World */}
+      <div
+        key={inWorld ? `world:${selectedProjectSlug}` : inGroup ? `group:${inGroup.anchor.project.slug}` : space === 'library' ? 'library' : space === 'workspace' ? 'office' : 'map'}
+        className="anim-fade absolute inset-0"
+      >
         {space === 'library' ? (
           <LibrarySpace />
         ) : inGroup ? (
           <ProjectGroupView group={inGroup} onOpenProject={enterProjectCodeWorld} onBack={() => setActiveView('solar')} />
+        ) : space === 'workspace' ? (
+          <>
+            <OfficeView />
+            <WorkspaceHome />
+          </>
         ) : inWorld ? (
           <>
             <GraphView projectSlug={selectedProjectSlug} groupAnchor={projectGroup?.anchor.project.slug} />
@@ -105,13 +114,12 @@ export const App: React.FC = () => {
           </>
         ) : (
           <>
-            <SolarSystemView
+            <WorldMapView
               isAdmin={isAdmin}
               onOpenNewProject={() => setNewProjectOpen(true)}
               onEnterCodeWorld={(slug) => groups.has(slug) ? openProjectGroup(slug) : enterProjectCodeWorld(slug)}
               onJumpToProjectNode={jumpToProjectCodeNode}
               onOpenProjectLibrary={openProjectLibrary}
-              stationMode={space === 'workspace'}
               onOpenStation={() => goSpace('workspace')}
               onPickProject={(projectId) => pickStation(projectId)}
               onPickRun={(sessionId, projectId) => {
@@ -119,7 +127,6 @@ export const App: React.FC = () => {
                 goSpace('workspace');
               }}
             />
-            {space === 'workspace' && <WorkspaceHome />}
           </>
         )}
       </div>

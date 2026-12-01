@@ -33,7 +33,7 @@ const WIKI_ORDER = ['overview', 'architecture', 'feature', 'module', 'decision',
 const NODE_CARD_WIDTH = 300;
 
 /**
- * Code World — 행성 내부 공간.
+ * Code World — 프로젝트 내부 공간.
  * 상시 크롬: 브레드크럼(캔버스) · 하단 도크(보기 전환·관계 필터·공간 내 검색·재분석) · 줌.
  * 선택했을 때만 SelectionCard가 요소 옆에 나타난다.
  */
@@ -192,7 +192,7 @@ export const GraphView: React.FC<GraphViewProps> = ({ projectSlug, groupAnchor }
             {analyzeMutation.isPending ? '정적 코드 분석 중…' : '정적 코드 분석 시작'}
           </button>
           <button type="button" className="btn ghost" onClick={goBack}>
-            {groupAnchor ? '통합 행성으로 돌아가기' : '태양계로 돌아가기'}
+            {groupAnchor ? '통합 대륙으로 돌아가기' : '세계지도로 돌아가기'}
           </button>
         </div>
       </div>
@@ -375,7 +375,7 @@ export const GraphView: React.FC<GraphViewProps> = ({ projectSlug, groupAnchor }
           onOpenWikiPage={jumpToWikiPage}
           onStartNewWiki={startWikiForNode}
           onBackToSolarSystem={goBack}
-          backLabel={groupAnchor ? '통합 행성' : undefined}
+          backLabel={groupAnchor ? '통합 대륙' : undefined}
           animateTraffic={animateTraffic}
           timeOfDay={timeOfDay}
           onSelectionAnchor={mobile ? undefined : positionSelectionCard}
@@ -386,7 +386,7 @@ export const GraphView: React.FC<GraphViewProps> = ({ projectSlug, groupAnchor }
         <div className="h-full overflow-y-auto bg-[var(--bg)] px-4 pb-28" style={{ paddingTop: mobile ? 110 : 100 }}>
           <div className="mx-auto flex max-w-4xl flex-col gap-2">
             <div className="flex items-center gap-2">
-              {groupAnchor && <button type="button" className="btn ghost" onClick={goBack}>통합 행성</button>}
+              {groupAnchor && <button type="button" className="btn ghost" onClick={goBack}>통합 대륙</button>}
               <span className="sec flex-1">
                 {projectName} · 구조 트리 — 국가 {categories.length}
               </span>

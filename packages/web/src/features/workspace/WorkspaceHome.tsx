@@ -15,7 +15,7 @@ const active = (run: WorkspaceRun | null) => run?.status === 'queued' || run?.st
 
 export function WorkspaceHome() {
   const previousProject = useWorkspaceStore((state) => state.selectedProjectSlug);
-  // 장면(행성 · 셔틀)에서 고른 프로젝트와 같은 상태를 쓴다
+  // 지도(대륙 · 배)에서 고른 프로젝트와 같은 상태를 쓴다
   const projectChoice = useStationStore((state) => state.pickedProjectId) ?? '';
   const pick = useStationStore((state) => state.pick);
   const mobile = useIsMobile();
@@ -26,7 +26,7 @@ export function WorkspaceHome() {
 
   return (
     <aside
-      aria-label="작업 정거장"
+      aria-label="작업 본부"
       className="anim-sheet absolute z-30 overflow-y-auto border border-[var(--line)] bg-[var(--bg-1)]"
       style={
         mobile
@@ -37,13 +37,13 @@ export function WorkspaceHome() {
       <div className="grid gap-4 p-4">
         <div>
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h1 className="text-lg font-semibold">작업 정거장</h1>
+            <h1 className="text-lg font-semibold">작업 본부</h1>
             <div className="flex flex-wrap gap-1">
               <a className="btn ghost text-sm" href="/mobile/">모바일 대화</a>
               <a className="btn ghost text-sm" href="https://claude.ai/code" target="_blank" rel="noreferrer">Claude 구독으로 열기</a>
             </div>
           </div>
-          <p className="text-[12.5px] text-[var(--fg-2)]">작업을 실행하면 셔틀이 프로젝트 행성으로 출동해 작업하고, 끝나면 돌아옵니다. 행성을 눌러 프로젝트를 고를 수 있습니다.</p>
+          <p className="text-[12.5px] text-[var(--fg-2)]">작업을 실행하면 로봇 작업자가 사무실 책상에 앉아 일하고, 세계지도에서는 배가 그 프로젝트 대륙으로 출항합니다. 책상을 누르면 그 작업을 볼 수 있습니다.</p>
         </div>
         <label className="grid gap-1.5 text-sm">
           프로젝트
@@ -144,7 +144,7 @@ function OrderDetail({ projectId, session, enabled }: { projectId: string; sessi
   const polling = active(run);
   const upsertRun = useStationStore((state) => state.upsertRun);
 
-  // 실행 상태를 정거장 장면에 알린다 (셔틀 출동 · 귀환)
+  // 실행 상태를 작업 본부와 지도에 알린다 (배 출항 · 귀환)
   useEffect(() => {
     if (!run || !order) return;
     upsertRun({ sessionId: session.id, projectId, title: session.name, tool: order.tool, status: run.status });

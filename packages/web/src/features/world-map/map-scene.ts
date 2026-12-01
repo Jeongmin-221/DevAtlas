@@ -1,0 +1,222 @@
+import * as THREE from 'three';
+import { buildOceanScene } from './ocean-scene';
+import { cloneProp, HexInstancer, type MapAssetPack, type PropName } from './map-assets';
+import { LAND_TILE_HEIGHT, SEA_LEVEL, type ContinentModel, type PlacedTile, type WorldMapLayout } from './map-layout';
+
+/**
+ * 테이블 위 세계지도 장면 조립.
+ *   나무 테이블 → 깊은 바다 판 → 대륙별 육각 타일(InstancedMesh) → 항구·깃발·바다 장식
+ * 대륙 그룹은 pickType 'planet', 항구는 pickType 'satellite'로 기존 선택 흐름을 그대로 쓴다.
+ */
+
+export interface ContinentHandle {
+  projectId: string;
+  group: THREE.Group;
+  center: THREE.Vector3;
+  radius: number;
+  /** 호버·선택 표시용 물 위 고리 */
+  ring: THREE.Mesh;
+  flag: THREE.Mesh;
+}
+
+export interface HarborHandle {
+  satId: string;
+  projectId: string;
+  object: THREE.Object3D;
+  /** 라벨 기준점 */
+  labelPos: THREE.Vector3;
+  marker: THREE.Mesh;
+}
+
+export interface WorldMapScene {
+  root: THREE.Group;
+  continents: ContinentHandle[];
+  harbors: HarborHandle[];
+  pickables: THREE.Object3D[];
+  /** 바다 물결 · 깃발 흔들림 (하늘은 카메라를 따라간다) */
+  update: (elapsed: number, camera: THREE.Camera) => void;
+}
+
+const ROT_STEP = Math.PI / 3;
+
+function tileMatrix(t: PlacedTile, y = 0, scale = 1): THREE.Matrix4 {
+  return new THREE.Matrix4().compose(
+    new THREE.Vector3(t.x, y, t.z),
+    new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), t.rot * ROT_STEP),
+    new THREE.Vector3(scale, 1, scale),
+  );
+}
+
+/** 수도 위 프로젝트 색 깃발 */
+function makeFlag(color: string): THREE.Mesh {
+  const pole = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.025, 0.025, 1.1, 6),
+    new THREE.MeshStandardMaterial({ color: '#efe6d2', roughness: 0.7 }),
+  );
+  pole.position.y = 0.55;
+  const geom = new THREE.PlaneGeometry(0.55, 0.32, 6, 1);
+  geom.translate(0.275, 0, 0);
+  const banner = new THREE.Mesh(geom, new THREE.MeshStandardMaterial({ color, roughness: 0.6, side: THREE.DoubleSide }));
+  banner.position.y = 0.92;
+  banner.castShadow = true;
+  pole.add(banner);
+  pole.userData.banner = banner;
+  pole.castShadow = true;
+  return pole;
+}
+
+function makeRing(): THREE.Mesh {
+  const ring = new THREE.Mesh(
+    new THREE.RingGeometry(0.965, 1, 96),
+    new THREE.MeshBasicMaterial({ color: '#fff6d8', transparent: true, opacity: 0, depthWrite: false }),
+  );
+  ring.rotation.x = -Math.PI / 2;
+  ring.position.y = SEA_LEVEL + 0.08;
+  ring.renderOrder = 3;
+  return ring;
+}
+
+function buildContinent(pack: MapAssetPack, c: ContinentModel): { handle: ContinentHandle; harbors: HarborHandle[] } {
+  const group = new THREE.Group();
+  group.userData = { pickType: 'planet', projectId: c.projectId };
+  const inst = new HexInstancer();
+  const harborTiles = new Set(c.harbors.map((h) => `${h.x.toFixed(3)},${h.z.toFixed(3)}`));
+  for (const t of c.land) {
+    if (harborTiles.has(`${t.x.toFixed(3)},${t.z.toFixed(3)}`)) continue;
+    inst.add(pack.hex.get(t.asset) ?? pack.hex.get('grass'), tileMatrix(t));
+  }
+  for (const t of c.shallows) inst.add(pack.hex.get('water'), tileMatrix(t));
+  group.add(inst.build());
+
+  const flag = makeFlag(c.model.biome.land);
+  flag.position.set(c.capital.x + 0.18, LAND_TILE_HEIGHT + 0.35, c.capital.z - 0.12);
+  group.add(flag);
+
+  const ring = makeRing();
+  ring.position.x = c.centerX;
+  ring.position.z = c.centerZ;
+  ring.scale.setScalar(c.radius + 0.75);
+
+  // 항구: 항구 타일 + 바다 쪽 부표 깃발(서비스 분류 색)
+  const harbors: HarborHandle[] = [];
+  for (const h of c.harbors) {
+    const sat = c.model.satellites.find((s) => s.id === h.satId);
+    const holder = new THREE.Group();
+    holder.userData = { pickType: 'satellite', projectId: c.projectId, satId: h.satId };
+    const tile = pack.hex.get('building-port') ?? pack.hex.get('building-dock');
+    if (tile) {
+      const t = tile.clone(true);
+      t.traverse((o) => (o.userData.sharedAsset = true));
+      t.position.set(h.x, 0, h.z);
+      // 항구 건물이 바다를 보게 (타일 기본 방향 -z 기준)
+      t.rotation.y = Math.round((-h.facing - Math.PI / 2) / ROT_STEP) * ROT_STEP;
+      holder.add(t);
+    }
+    const buoyName: PropName = 'watercraft/buoy-flag';
+    const buoy = cloneProp(pack, buoyName);
+    if (buoy) {
+      const box = new THREE.Box3().setFromObject(buoy);
+      const s = 0.32 / Math.max(0.001, box.getSize(new THREE.Vector3()).y);
+      buoy.scale.setScalar(s);
+      buoy.position.set(h.seaX, SEA_LEVEL, h.seaZ);
+      holder.add(buoy);
+    }
+    // 서비스 분류 색 표식 (항구 위 작은 원반)
+    const marker = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.16, 0.16, 0.05, 20),
+      new THREE.MeshStandardMaterial({ color: sat?.color ?? '#94a3b8', emissive: sat?.color ?? '#94a3b8', emissiveIntensity: 0.35, roughness: 0.4 }),
+    );
+    marker.position.set(h.x, LAND_TILE_HEIGHT + 0.85, h.z);
+    holder.add(marker);
+    group.add(holder);
+    harbors.push({
+      satId: h.satId,
+      projectId: c.projectId,
+      object: holder,
+      labelPos: new THREE.Vector3(h.x, LAND_TILE_HEIGHT + 1.05, h.z),
+      marker,
+    });
+  }
+
+  return {
+    handle: {
+      projectId: c.projectId,
+      group,
+      center: new THREE.Vector3(c.centerX, LAND_TILE_HEIGHT, c.centerZ),
+      radius: c.radius,
+      ring,
+      flag,
+    },
+    harbors,
+  };
+}
+
+export function buildWorldMapScene(
+  pack: MapAssetPack,
+  layout: WorldMapLayout,
+  quality: 'high' | 'mobile' = 'high',
+): WorldMapScene {
+  const root = new THREE.Group();
+  root.name = 'world-map';
+  // 수평선까지 이어지는 열린 바다 + 하늘
+  const ocean = buildOceanScene(layout.extent, quality);
+  root.add(ocean.root);
+
+  // 본부 섬 + 열린 바다 장식
+  const shared = new HexInstancer();
+  for (const t of layout.hqLand) shared.add(pack.hex.get(t.asset), tileMatrix(t));
+  for (const t of layout.hqShallows) shared.add(pack.hex.get('water'), tileMatrix(t));
+  for (const t of layout.seaDecor) shared.add(pack.hex.get(t.asset), tileMatrix(t));
+  root.add(shared.build());
+
+  const continents: ContinentHandle[] = [];
+  const harbors: HarborHandle[] = [];
+  const pickables: THREE.Object3D[] = [];
+  for (const c of layout.continents) {
+    const built = buildContinent(pack, c);
+    root.add(built.handle.group);
+    root.add(built.handle.ring);
+    continents.push(built.handle);
+    harbors.push(...built.harbors);
+    pickables.push(built.handle.group);
+  }
+
+  // 바다를 오가는 작은 배경 배 (장식, 클릭 불가)
+  const decoShips: Array<{ obj: THREE.Object3D; r: number; speed: number; phase: number }> = [];
+  const decoNames: PropName[] = ['watercraft/boat-fishing-small', 'watercraft/boat-sail-a', 'pirate/ship-small'];
+  for (let i = 0; i < Math.min(5, 1 + Math.floor(layout.extent / 8)); i += 1) {
+    const o = cloneProp(pack, decoNames[i % decoNames.length]!);
+    if (!o) continue;
+    const box = new THREE.Box3().setFromObject(o);
+    const size = box.getSize(new THREE.Vector3());
+    const holder = new THREE.Group();
+    o.scale.setScalar(0.55 / Math.max(size.x, size.z, 0.001));
+    o.position.y = -box.min.y * o.scale.x;
+    if (size.x > size.z) o.rotation.y = Math.PI / 2;
+    holder.add(o);
+    root.add(holder);
+    decoShips.push({ obj: holder, r: 1 + (i % 2) * 0.06, speed: 0.018 + i * 0.004, phase: i * 1.9 });
+  }
+
+  const rx = Math.max(-layout.bounds.minX, layout.bounds.maxX) + 1.6;
+  const rz = Math.max(-layout.bounds.minZ, layout.bounds.maxZ) + 1.6;
+  const update = (elapsed: number, camera: THREE.Camera) => {
+    ocean.update(elapsed, camera);
+    for (const c of continents) {
+      const banner = c.flag.userData.banner as THREE.Mesh | undefined;
+      if (banner) banner.rotation.y = Math.sin(elapsed * 1.6 + c.center.x) * 0.3;
+    }
+    for (const s of decoShips) {
+      const dir = s.r > 1.03 ? -1 : 1;
+      const a = s.phase + elapsed * s.speed * dir;
+      const x = Math.cos(a) * rx * s.r;
+      const z = Math.sin(a) * rz * s.r;
+      const nx = Math.cos(a + 0.01 * dir) * rx * s.r;
+      const nz = Math.sin(a + 0.01 * dir) * rz * s.r;
+      s.obj.position.set(x, SEA_LEVEL + Math.sin(elapsed * 2 + s.phase) * 0.01, z);
+      s.obj.rotation.y = Math.atan2(nx - x, nz - z);
+    }
+  };
+
+  return { root, continents, harbors, pickables: [...pickables], update };
+}
