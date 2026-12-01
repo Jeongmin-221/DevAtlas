@@ -64,7 +64,10 @@ export interface ContinentModel {
   shallows: PlacedTile[];
   capital: { x: number; z: number; elevation: number };
   maxElevation: number;
-  streets: Array<{ from: HexCell; to: HexCell }>;
+  /** 도시 도로: 수도에서 뻗어 나가는 나무 모양 (끝점마다 타일 높이) */
+  streets: Array<{ from: HexCell & { elevation: number }; to: HexCell & { elevation: number } }>;
+  /** 항구 ↔ 도시 연결 도로 (도시 쪽에서 항구 쪽으로) */
+  harborRoads: Array<{ from: HexCell & { elevation: number }; to: HexCell & { elevation: number } }>;
   harbors: HarborModel[];
   /** 본부 배가 들어오는 기본 정박 지점 (본부 쪽 해안 바깥) */
   dock: { x: number; z: number };
@@ -83,6 +86,10 @@ export interface WorldMapLayout {
   hqDock: { x: number; z: number };
   /** 열린 바다 장식 타일 (작은 섬·암초) */
   seaDecor: PlacedTile[];
+  /** 지도 바깥 테두리 땅 (먼 해안선 — 군데군데 바다 물길이 뚫려 있다, 클릭 불가) */
+  borderLand: PlacedTile[];
+  /** 테두리 땅 둘레 얕은 바다 */
+  borderShallows: PlacedTile[];
   /** 모든 육지를 감싸는 반경 (카메라 맞춤) */
   extent: number;
   /** 모든 타일을 감싸는 사각 범위 (테이블 크기) */
@@ -367,13 +374,66 @@ function buildContinentLocal(model: SolarPlanetRenderModel, cells: Array<{ q: nu
     land.get(key(best.q, best.r))!.asset = 'building-port';
   });
 
+  // 항구 ↔ 도시 도로: 항구 칸에서 육지만 밟아 가장 가까운 도시 구역까지 (산은 되도록 비켜 간다)
+  const FLAT_OF: Partial<Record<HexAssetName, HexAssetName>> = {
+    'grass-forest': 'grass',
+    'grass-hill': 'grass',
+    'dirt-lumber': 'dirt',
+    'sand-desert': 'sand',
+    'sand-rocks': 'sand',
+    'stone-rocks': 'stone',
+    'stone-hill': 'stone',
+  };
+  const roadTiles = new Set<string>();
+  const harborRoads: Array<{ from: LocalTile; to: LocalTile }> = [];
+  for (const h of harbors) {
+    for (const avoidMountains of [true, false]) {
+      const startKey = key(h.q, h.r);
+      const prev = new Map<string, string | null>([[startKey, null]]);
+      const queue = [startKey];
+      let goal: string | null = null;
+      while (queue.length && !goal) {
+        const k = queue.shift()!;
+        const t = land.get(k)!;
+        for (const [dq, dr] of DIRS) {
+          const nk = key(t.q + dq, t.r + dr);
+          const n = land.get(nk);
+          if (!n || prev.has(nk)) continue;
+          if (avoidMountains && n.asset === 'stone-mountain') continue;
+          prev.set(nk, k);
+          if (n.district || roadTiles.has(nk)) {
+            goal = nk;
+            break;
+          }
+          queue.push(nk);
+        }
+      }
+      if (!goal) continue;
+      let k: string | null = goal;
+      while (k && prev.get(k) !== undefined) {
+        const parent: string | null = prev.get(k) ?? null;
+        if (!parent) break;
+        const a = land.get(parent)!;
+        const b = land.get(k)!;
+        harborRoads.push({ from: b, to: a });
+        if (!a.district && a.asset !== 'building-port') {
+          a.asset = FLAT_OF[a.asset as HexTileName] ?? a.asset;
+          if (a.asset === 'stone-mountain') a.asset = 'stone';
+          roadTiles.add(parent);
+        }
+        k = parent;
+      }
+      break;
+    }
+  }
+
   let maxR = 0;
   for (const c of cells) {
     const w = hexToWorld(c.q, c.r);
     maxR = Math.max(maxR, Math.hypot(w.x, w.z));
   }
 
-  return { land: [...land.values()], shallow: [...shallow.values()], capital, streets, harbors, radius: maxR + 0.6, landSet };
+  return { land: [...land.values()], shallow: [...shallow.values()], capital, streets, harborRoads, harbors, radius: maxR + 0.6, landSet };
 }
 
 /**
@@ -614,12 +674,69 @@ export function buildWorldMapLayout(planets: SolarPlanetRenderModel[], screenAsp
       shallows: [],
       capital: { x: cap.x, z: cap.z, elevation: local.capital.elevation },
       maxElevation,
-      streets: local.streets.map(({ from, to }) => ({ from: toWorld(from.q, from.r), to: toWorld(to.q, to.r) })),
+      streets: local.streets.map(({ from, to }) => ({
+        from: { ...toWorld(from.q, from.r), elevation: from.elevation },
+        to: { ...toWorld(to.q, to.r), elevation: to.elevation },
+      })),
+      harborRoads: local.harborRoads.map(({ from, to }) => ({
+        from: { ...toWorld(from.q, from.r), elevation: from.elevation },
+        to: { ...toWorld(to.q, to.r), elevation: to.elevation },
+      })),
       harbors,
       dock,
       hqRoute: [],
     });
   });
+  // 지도 바깥 테두리: 먼 해안선 띠. 군데군데(약 10곳) 바다 물길을 남겨 배가 드나든다
+  const BORDER = 5;
+  const borderRand = mulberry32(hashString(ranked.map((m) => m.summary.projectId).join('|')) ^ 0x51ed2701);
+  const ph = [borderRand() * 6.28, borderRand() * 6.28, borderRand() * 6.28];
+  const borderLand: PlacedTile[] = [];
+  const borderSet = new Set<string>();
+  const channelCount = 10;
+  const channelPhase = borderRand() * ((Math.PI * 2) / channelCount);
+  {
+    const reach = Math.ceil(Math.max(halfW, halfH) + BORDER + 3);
+    for (let r = -Math.ceil((halfH + BORDER + 2) / SQRT3_2); r <= Math.ceil((halfH + BORDER + 2) / SQRT3_2); r += 1) {
+      for (let q = -reach - Math.abs(r); q <= reach + Math.abs(r); q += 1) {
+        const w = hexToWorld(q, r);
+        const ox = Math.abs(w.x) - halfW;
+        const oz = Math.abs(w.z) - halfH;
+        const out = Math.max(ox, oz);
+        if (out < 1.2 || ox > BORDER + 1.2 || oz > BORDER + 1.2) continue;
+        // 물길: 지도 가운데에서 본 각도로 일정 간격마다 틈
+        const ang = Math.atan2(w.z / halfH, w.x / halfW) + Math.PI;
+        const slot = ((ang - channelPhase + Math.PI * 4) % ((Math.PI * 2) / channelCount)) / ((Math.PI * 2) / channelCount);
+        if (slot < 0.2) continue;
+        // 해안선 잡음: 안쪽 가장자리는 들쭉날쭉, 바깥으로 갈수록 땅
+        const n = 0.5 + 0.25 * Math.sin(w.x * 0.45 + ph[0]!) * Math.cos(w.z * 0.5 + ph[1]!) + 0.25 * Math.sin((w.x + w.z) * 0.8 + ph[2]!);
+        if (n + (out - 1.2) * 0.22 < 0.62) continue;
+        // 대륙 · 본부 근처 2칸은 비워 둔다
+        let near = false;
+        for (let dq = -2; dq <= 2 && !near; dq += 1) {
+          for (let dr = -2; dr <= 2 && !near; dr += 1) {
+            if (Math.abs(dq + dr) > 2) continue;
+            if (allLand.has(key(q + dq, r + dr))) near = true;
+          }
+        }
+        if (near) continue;
+        const depthIn = out - 1.2;
+        const asset: HexTileName = depthIn < 0.9 ? 'sand' : n > 0.78 && depthIn > 2 ? 'stone-mountain' : n > 0.6 ? 'grass-forest' : 'grass';
+        const elevation = asset === 'sand' ? 0 : asset === 'stone-mountain' ? 0.32 : depthIn > 2.5 ? 0.16 : 0;
+        borderLand.push({ q, r, x: w.x, z: w.z, asset, rot: Math.floor(borderRand() * 6), elevation });
+        borderSet.add(key(q, r));
+      }
+    }
+  }
+  for (const k of borderSet) allLand.add(k);
+  const borderShallowMap = new Map<string, { q: number; r: number }>();
+  for (const t of borderLand) {
+    for (const [dq, dr] of DIRS) {
+      const k = key(t.q + dq, t.r + dr);
+      if (!allLand.has(k)) borderShallowMap.set(k, { q: t.q + dq, r: t.r + dr });
+    }
+  }
+
   // 작업 배 항로: 본부 부두 앞바다에서 한 번의 너비 우선 탐색으로 모든 대륙 해안까지
   {
     const start = { q: 0, r: 2 };
@@ -685,13 +802,14 @@ export function buildWorldMapLayout(planets: SolarPlanetRenderModel[], screenAsp
   }
 
   // 항구 뱃길: 항구 앞바다 칸에서 육지를 피해 지도 밖까지 너비 우선 탐색
+  // 목표: 테두리 땅 너머 먼바다 (물길을 지나야 닿는다)
   const outside = (q: number, r: number) => {
     const w = hexToWorld(q, r);
-    return Math.abs(w.x) > halfW + 2.5 || Math.abs(w.z) > halfH + 2.5;
+    return Math.abs(w.x) > halfW + BORDER + 1.6 || Math.abs(w.z) > halfH + BORDER + 1.6;
   };
   const tooFar = (q: number, r: number) => {
     const w = hexToWorld(q, r);
-    return Math.abs(w.x) > halfW + 4 || Math.abs(w.z) > halfH + 4;
+    return Math.abs(w.x) > halfW + BORDER + 3.5 || Math.abs(w.z) > halfH + BORDER + 3.5;
   };
   for (const c of continents) {
     for (const h of c.harbors) {
@@ -747,7 +865,7 @@ export function buildWorldMapLayout(planets: SolarPlanetRenderModel[], screenAsp
   }
 
   // 남은 바다에 드문드문 작은 섬 · 암초
-  const occupied = new Set<string>([...allLand, ...shallowAll.keys(), ...hqShallowMap.keys()]);
+  const occupied = new Set<string>([...allLand, ...shallowAll.keys(), ...hqShallowMap.keys(), ...borderShallowMap.keys()]);
   const seaDecor: PlacedTile[] = [];
   for (let i = 0; i < Math.round(Math.sqrt(totalLand) * 1.2); i += 1) {
     const x = (layoutRand() * 2 - 1) * (halfW - 1);
@@ -770,6 +888,10 @@ export function buildWorldMapLayout(planets: SolarPlanetRenderModel[], screenAsp
     hqShallows: [...hqShallowMap.values()].map((c) => ({ ...c, ...hexToWorld(c.q, c.r), asset: 'water', rot: 0 })),
     hqDock: { x: hqDockCell.x, z: hqDockCell.z + 0.3 },
     seaDecor,
+    borderLand,
+    borderShallows: [...borderShallowMap.entries()]
+      .filter(([k]) => !shallowAll.has(k) && !hqShallowMap.has(k))
+      .map(([, c]) => ({ ...c, ...hexToWorld(c.q, c.r), asset: 'water' as const, rot: 0 })),
     extent,
     bounds,
   };

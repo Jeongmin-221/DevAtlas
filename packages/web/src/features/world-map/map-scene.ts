@@ -18,6 +18,8 @@ export interface ContinentHandle {
   /** 호버·선택 표시용 물 위 고리 */
   ring: THREE.Mesh;
   flag: THREE.Mesh;
+  /** 장식용 도시(건물 · 도로) — 분석 모드에서는 숨기고 코드 도시를 대신 세운다 */
+  city: THREE.Group;
 }
 
 export interface HarborHandle {
@@ -82,20 +84,25 @@ function makeRing(): THREE.Mesh {
   return ring;
 }
 
-function buildCityStreets(c: ContinentModel): THREE.Mesh | null {
-  if (!c.streets.length) return null;
+type StreetEnd = { x: number; z: number; elevation: number };
+
+/** 도로 띠 메시 (도시 도로 · 항구 연결 도로 · 분석 모드 확장 도로가 같은 모양) */
+export function buildStreetMesh(segments: ReadonlyArray<{ from: StreetEnd; to: StreetEnd }>): THREE.Mesh | null {
+  if (!segments.length) return null;
   const vertices: number[] = [];
-  const y = c.capital.elevation + LAND_TILE_HEIGHT + 0.008;
-  for (const { from, to } of c.streets) {
+  for (const { from, to } of segments) {
+    // 끝점마다 그 타일 윗면 높이 (계단식 지형을 오르내리는 경사로)
+    const y0 = from.elevation + LAND_TILE_HEIGHT + 0.008;
+    const y1 = to.elevation + LAND_TILE_HEIGHT + 0.008;
     const dx = to.x - from.x;
     const dz = to.z - from.z;
     const halfWidth = 0.06;
     const x = dz * halfWidth;
     const z = -dx * halfWidth;
-    const a = [from.x + x - dx * halfWidth, y, from.z + z - dz * halfWidth];
-    const b = [from.x - x - dx * halfWidth, y, from.z - z - dz * halfWidth];
-    const d = [to.x + x + dx * halfWidth, y, to.z + z + dz * halfWidth];
-    const e = [to.x - x + dx * halfWidth, y, to.z - z + dz * halfWidth];
+    const a = [from.x + x - dx * halfWidth, y0, from.z + z - dz * halfWidth];
+    const b = [from.x - x - dx * halfWidth, y0, from.z - z - dz * halfWidth];
+    const d = [to.x + x + dx * halfWidth, y1, to.z + z + dz * halfWidth];
+    const e = [to.x - x + dx * halfWidth, y1, to.z - z + dz * halfWidth];
     vertices.push(...a, ...b, ...d, ...b, ...e, ...d);
   }
   const geometry = new THREE.BufferGeometry();
@@ -155,9 +162,15 @@ function buildContinent(pack: MapAssetPack, c: ContinentModel): { handle: Contin
     inst.add(pack.hex.get(t.asset) ?? pack.hex.get('grass'), tileMatrix(t, t.elevation ?? 0, TILE_HEIGHT_SCALE[t.asset] ?? 1));
   }
   for (const t of c.shallows) inst.add(pack.hex.get('water'), tileMatrix(t));
-  placeCityBuildings(pack, c, inst);
   group.add(inst.build());
-  const streets = buildCityStreets(c);
+  const city = new THREE.Group();
+  city.name = 'decor-city';
+  const cityInst = new HexInstancer();
+  placeCityBuildings(pack, c, cityInst);
+  city.add(cityInst.build());
+  group.add(city);
+  // 도로는 분석 모드에서도 그대로 (코드 도시가 같은 도로망 위에 선다)
+  const streets = buildStreetMesh([...c.streets, ...c.harborRoads]);
   if (streets) group.add(streets);
 
   const flag = makeFlag(c.model.biome.land);
@@ -218,6 +231,7 @@ function buildContinent(pack: MapAssetPack, c: ContinentModel): { handle: Contin
       radius: c.radius,
       ring,
       flag,
+      city,
     },
     harbors,
   };
@@ -355,6 +369,13 @@ export function buildWorldMapScene(
   for (const t of layout.hqShallows) shared.add(pack.hex.get('water'), tileMatrix(t));
   for (const t of layout.sharedShallows) shared.add(pack.hex.get('water'), tileMatrix(t));
   for (const t of layout.seaDecor) shared.add(pack.hex.get(t.asset), tileMatrix(t));
+  // 지도 바깥 먼 해안선 (높은 칸은 돌 기둥 위에)
+  const borderFoundation = pack.hex.get('stone') ?? pack.hex.get('dirt');
+  for (const t of layout.borderLand) {
+    if (t.elevation) shared.add(borderFoundation, tileMatrix(t, 0, t.elevation / LAND_TILE_HEIGHT));
+    shared.add(pack.hex.get(t.asset) ?? pack.hex.get('grass'), tileMatrix(t));
+  }
+  for (const t of layout.borderShallows) shared.add(pack.hex.get('water'), tileMatrix(t));
   root.add(shared.build());
 
   const continents: ContinentHandle[] = [];
@@ -389,8 +410,9 @@ export function buildWorldMapScene(
     decoShips.push({ obj: holder, r: 1 + (i % 2) * 0.06, speed: 0.018 + i * 0.004, phase: i * 1.9 });
   }
 
-  const rx = Math.max(-layout.bounds.minX, layout.bounds.maxX) + 1.6;
-  const rz = Math.max(-layout.bounds.minZ, layout.bounds.maxZ) + 1.6;
+  // 배경 배는 테두리 땅 바깥 먼바다를 돈다
+  const rx = Math.max(-layout.bounds.minX, layout.bounds.maxX) + 8.5;
+  const rz = Math.max(-layout.bounds.minZ, layout.bounds.maxZ) + 8.5;
   const update = (elapsed: number, camera: THREE.Camera, light: TimeOfDayState) => {
     serviceBoats.update(elapsed);
     ocean.update(elapsed, camera, light);

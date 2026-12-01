@@ -60,6 +60,7 @@ const PROP_FILES = {
   'watercraft/cargo-container-a': 1,
   'commercial/building-skyscraper-a': 1,
   'commercial/building-c': 1,
+  'commercial/building-m': 1,
   'commercial/building-k': 1,
   'commercial/detail-parasol-a': 1,
   'commercial/detail-parasol-b': 1,
