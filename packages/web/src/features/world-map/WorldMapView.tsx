@@ -750,7 +750,7 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
       const portrait = Math.min(2.1, Math.max(1, 1.15 / Math.max(0.35, cam.aspect)));
       const dist = Math.max(8.5, continent.radius * 3.7) * portrait;
       const elev = 0.92;
-      const target = new THREE.Vector3(continent.centerX, 0, continent.centerZ);
+      const target = new THREE.Vector3(continent.centerX, continent.maxElevation * 0.5, continent.centerZ);
       const pos = target.clone().add(new THREE.Vector3(0, dist * Math.sin(elev), dist * Math.cos(elev)));
       // 상세 카드(데스크톱: 우측, 모바일: 하단 시트)에 가리지 않도록 대륙을 화면 좌측/상단으로 비켜 둔다
       const offset = isMobile ? new THREE.Vector3(0, 0, dist * 0.22) : new THREE.Vector3(dist * 0.24, 0, 0);
@@ -798,6 +798,7 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
       ] as Array<[number, number]>) {
         corners.push(new THREE.Vector3(c.centerX + dx, 0.6, c.centerZ + dz));
       }
+      corners.push(new THREE.Vector3(c.capital.x, c.capital.elevation + 1.6, c.capital.z));
     }
     const probe = cam.clone();
     const ndc = new THREE.Vector3();

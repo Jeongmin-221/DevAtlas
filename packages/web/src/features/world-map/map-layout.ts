@@ -32,6 +32,7 @@ export interface HexCell {
 
 export interface PlacedTile extends HexCell {
   asset: HexAssetName;
+  elevation?: number;
   /** 60° 단위 회전 (0~5) */
   rot: number;
 }
@@ -59,7 +60,8 @@ export interface ContinentModel {
   radius: number;
   land: PlacedTile[];
   shallows: PlacedTile[];
-  capital: { x: number; z: number };
+  capital: { x: number; z: number; elevation: number };
+  maxElevation: number;
   harbors: HarborModel[];
   /** 본부 배가 들어오는 기본 정박 지점 (본부 쪽 해안 바깥) */
   dock: { x: number; z: number };
@@ -195,6 +197,31 @@ function pickWeighted<T>(items: Array<[T, number]>, rand: () => number): T {
   return items[items.length - 1]![0];
 }
 
+function createTerrainField(seed: number, count: number) {
+  const rand = mulberry32(seed ^ 0xa45b7c31);
+  const pattern = Math.floor(rand() * 4);
+  const angle = rand() * Math.PI * 2;
+  const sin = Math.sin(angle);
+  const cos = Math.cos(angle);
+  const phase = rand() * Math.PI * 2;
+  const scale = Math.max(1.8, Math.sqrt(count) * 0.24);
+  return (q: number, r: number) => {
+    const { x, z } = hexToWorld(q, r);
+    const along = (x * cos + z * sin) / scale;
+    const across = (-x * sin + z * cos) / scale;
+    const folds = Math.sin(along * 1.8 + phase);
+    const belt = Math.sin(across * 2.3 + 0.7 * folds + phase);
+    const patch = 0.5 + 0.5 * Math.sin(along * 2.6 - across * 1.3 + phase) * Math.cos(across * 1.9);
+    const relief = [
+      0.5 + 0.32 * belt + 0.16 * folds,
+      0.16 + 0.79 * Math.pow(1 - Math.abs(belt), 2),
+      0.18 + 0.75 * (1 - Math.exp(-0.8 * (along * along + across * across))),
+      0.18 + 0.75 * patch,
+    ][pattern]!;
+    return { relief, patch };
+  };
+}
+
 const TOWN_BUILDINGS: Array<[HexBuildingName, number]> = [
   ['building-village', 5],
   ['building-house', 4],
@@ -215,6 +242,7 @@ function buildContinentLocal(model: SolarPlanetRenderModel, cells: Array<{ q: nu
   const count = cells.length;
   const depth = depthMap(cells);
   const tiles = BIOME_TILES[model.biome.archetype];
+  const field = createTerrainField(seed, count);
 
   // 도시 수: 문명 단계 + 도시(코드 폴더) 수, 대륙 크기에 비례해 상한
   const tier = model.civilizationTier;
@@ -223,11 +251,16 @@ function buildContinentLocal(model: SolarPlanetRenderModel, cells: Array<{ q: nu
     tier === 0 ? 1 : 2 + tier * 3 + Math.round(Math.log2(model.summary.cityCount + 1) * 2) + Math.floor(count / 40),
   );
 
-  const land = new Map<string, { q: number; r: number; asset: HexAssetName; rot: number }>();
+  const land = new Map<string, { q: number; r: number; asset: HexAssetName; rot: number; elevation: number }>();
   for (const c of cells) {
     const d = depth.get(key(c.q, c.r)) ?? 0;
-    const band = d === 0 ? 0 : d === 1 || count < 20 ? 1 : 2;
-    land.set(key(c.q, c.r), { q: c.q, r: c.r, asset: pickWeighted(tiles[band], rand), rot: Math.floor(rand() * 6) });
+    const { relief, patch } = field(c.q, c.r);
+    const heightLimit = Math.min(d * 0.4, 1.6);
+    const elevation = Math.round(heightLimit * relief / 0.16) * 0.16;
+    const band = d === 0 ? 0 : elevation >= 0.64 || (d >= 2 && patch > 0.6) ? 2 : 1;
+    // A shared terrain field makes forest, rock and sand appear in patches.
+    const asset = pickWeighted(tiles[band], () => 0.82 * patch + 0.18 * rand());
+    land.set(key(c.q, c.r), { ...c, asset, elevation, rot: Math.floor(rand() * 6) });
   }
 
   // 수도: 가장 깊은 칸 중 중심에 가까운 곳
@@ -512,7 +545,7 @@ export function buildWorldMapLayout(planets: SolarPlanetRenderModel[], screenAsp
       cellsOf[i]!.map((c) => ({ q: c.q - seed.q, r: c.r - seed.r })),
     );
     const toWorld = (q: number, r: number) => ({ q: q + seed.q, r: r + seed.r, ...hexToWorld(q + seed.q, r + seed.r) });
-    const land: PlacedTile[] = local.land.map((t) => ({ ...toWorld(t.q, t.r), asset: t.asset, rot: t.rot }));
+    const land: PlacedTile[] = local.land.map((t) => ({ ...t, ...toWorld(t.q, t.r) }));
     for (const t of local.shallow) {
       const w = toWorld(t.q, t.r);
       if (!allLand.has(key(w.q, w.r))) shallowAll.set(key(w.q, w.r), { q: w.q, r: w.r });
@@ -527,6 +560,8 @@ export function buildWorldMapLayout(planets: SolarPlanetRenderModel[], screenAsp
     cx /= Math.max(1, land.length);
     cz /= Math.max(1, land.length);
     let radius = 0;
+    let maxElevation = 0;
+    for (const t of local.land) maxElevation = Math.max(maxElevation, t.elevation);
     for (const t of land) radius = Math.max(radius, Math.hypot(t.x - cx, t.z - cz));
     radius += 0.6;
     const cap = toWorld(local.capitalCell.q, local.capitalCell.r);
@@ -546,7 +581,8 @@ export function buildWorldMapLayout(planets: SolarPlanetRenderModel[], screenAsp
       radius,
       land,
       shallows: [],
-      capital: { x: cap.x, z: cap.z },
+      capital: { x: cap.x, z: cap.z, elevation: local.land.find((t) => t.q === local.capitalCell.q && t.r === local.capitalCell.r)!.elevation },
+      maxElevation,
       harbors,
       dock,
       hqRoute: [],
