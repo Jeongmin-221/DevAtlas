@@ -321,6 +321,25 @@ body,
     border: 1px solid var(--line);
     border-radius: 8px;
   }
+  .map-project-sidebar {
+    background: color-mix(in srgb, var(--bg-1) 58%, transparent);
+    border-color: color-mix(in srgb, var(--line-2) 60%, transparent);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16);
+    color: var(--fg);
+  }
+  .map-project-sidebar .ni {
+    color: var(--fg);
+    text-shadow: 0 1px 3px color-mix(in srgb, var(--bg-1) 88%, transparent);
+  }
+  .map-project-sidebar .ni:hover,
+  .map-project-sidebar .ni:focus-visible,
+  .map-project-sidebar .ni.on {
+    background: color-mix(in srgb, var(--bg-3) 76%, transparent);
+  }
+  .map-project-sidebar input::placeholder {
+    color: var(--fg);
+    opacity: 0.84;
+  }
   .row {
     display: flex;
     align-items: center;

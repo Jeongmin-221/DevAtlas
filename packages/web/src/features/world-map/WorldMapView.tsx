@@ -1353,8 +1353,8 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
           {!isMobile && !stationMode && !analysisId && (
             <nav
               aria-label="프로젝트 목록"
-              className="panel absolute left-3 top-[58px] z-30 flex w-56 flex-col overflow-hidden"
-              style={{ maxHeight: 'calc(100% - 115px)', boxShadow: 'var(--shadow)' }}
+              className="panel map-project-sidebar absolute left-3 top-[58px] z-30 flex w-56 flex-col overflow-hidden"
+              style={{ maxHeight: 'calc(100% - 115px)' }}
             >
               {projectFinder}
             </nav>
