@@ -1,3 +1,4 @@
+import { WORKSPACE_JOB_TYPE } from '../workspace-runner.js';
 import type { FastifyInstance } from 'fastify';
 import type { CodeEdgeKind } from '@devatlas/shared';
 import type { CoreContext } from '@devatlas/core';
@@ -121,7 +122,7 @@ export function registerAnalysisRoutes(app: FastifyInstance, core: CoreContext):
     { preHandler: requireScope(core, 'read') },
     async (req, reply) => {
       const job = core.jobs.getById(req.params.jobId);
-      if (!job) return reply.code(404).send({ error: 'Job not found' });
+      if (!job || job.type === WORKSPACE_JOB_TYPE) return reply.code(404).send({ error: 'Job not found' });
       return { job };
     },
   );
@@ -132,7 +133,7 @@ export function registerAnalysisRoutes(app: FastifyInstance, core: CoreContext):
     { preHandler: requireScope(core, 'read') },
     async (req, reply) => {
       const job = core.jobs.getById(req.params.jobId);
-      if (!job) return reply.code(404).send({ error: 'Job not found' });
+      if (!job || job.type === WORKSPACE_JOB_TYPE) return reply.code(404).send({ error: 'Job not found' });
 
       reply.raw.writeHead(200, {
         'Content-Type': 'text/event-stream',

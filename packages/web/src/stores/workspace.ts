@@ -2,11 +2,11 @@ import { create } from 'zustand';
 
 /**
  * v3 공간형 정보 구조.
- * 최상위 공간은 두 개뿐: 태양계(solar) · 도서관(knowledge).
+ * 최상위 공간은 태양계, 도서관, 작업공간이다.
  * graph(Code World)와 wiki(중앙정부 문서 시트)는 태양계 공간의 하위 상태다.
  */
-export type WorkspaceView = 'solar' | 'graph' | 'wiki' | 'knowledge';
-export type SpaceId = 'solar' | 'library';
+export type WorkspaceView = 'solar' | 'graph' | 'wiki' | 'knowledge' | 'work';
+export type SpaceId = 'solar' | 'library' | 'workspace';
 export type SettingsSection = 'general' | 'display' | 'tokens' | 'server';
 export type ThemeMode = 'dark' | 'light';
 
@@ -26,7 +26,8 @@ export function applyTheme(theme: ThemeMode): void {
 }
 
 export function spaceOf(view: WorkspaceView): SpaceId {
-  return view === 'knowledge' ? 'library' : 'solar';
+  if (view === 'knowledge') return 'library';
+  return view === 'work' ? 'workspace' : 'solar';
 }
 
 interface WorkspaceState {
@@ -117,7 +118,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
 
   setActiveView: (view) => set({ activeView: view }),
 
-  goSpace: (space) => set({ activeView: space === 'library' ? 'knowledge' : 'solar' }),
+  goSpace: (space) => set({ activeView: space === 'library' ? 'knowledge' : space === 'workspace' ? 'work' : 'solar' }),
 
   selectNode: (key) => set({ selectedNodeKey: key }),
   setFocusedNode: (key) => set({ focusedNodeKey: key }),

@@ -1,3 +1,4 @@
+import { WORKSPACE_JOB_TYPE } from '../workspace-runner.js';
 import type { FastifyInstance } from 'fastify';
 import { CreateProjectInputSchema, UpdateProjectInputSchema } from '@devatlas/shared';
 import type { CoreContext } from '@devatlas/core';
@@ -88,7 +89,7 @@ export function registerProjectRoutes(app: FastifyInstance, core: CoreContext): 
       const knowledgeCount = core.knowledge.list(project.id, { limit: 500 }).length;
       const wikiPages = core.wiki.listPages(project.id);
       const staleWikiCount = wikiPages.filter((p) => p.blocks.some((b) => b.isStale)).length;
-      const recentJobs = core.jobs.listByProject(project.id, 5);
+      const recentJobs = core.jobs.listByProject(project.id, 5, WORKSPACE_JOB_TYPE);
 
       return {
         project,

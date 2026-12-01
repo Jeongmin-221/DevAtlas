@@ -10,13 +10,14 @@ import { Logo } from './components/space/primitives';
 import { GraphView } from './features/graph/GraphView';
 import { LibrarySpace } from './features/knowledge/LibrarySpace';
 import { SolarSystemView } from './features/solar-system/SolarSystemView';
+import { WorkspaceHome } from './features/workspace/WorkspaceHome';
 import { WikiSheet } from './features/wiki/WikiView';
 import { applyTheme, spaceOf, useWorkspaceStore } from './stores/workspace';
 
 /**
  * v3 공간형 앱 셸.
  * 상시 UI는 상단 바(SpaceNav)뿐이고, 그 아래는 항상 전체 화면 공간이다.
- * 태양계(행성 → Code World → 중앙정부 위키 시트) · 도서관 두 공간만 존재한다.
+ * 태양계(행성 → Code World → 중앙정부 위키 시트) · 도서관 · 작업공간으로 이동한다.
  */
 export const App: React.FC = () => {
   const selectedProjectSlug = useWorkspaceStore((s) => s.selectedProjectSlug);
@@ -60,6 +61,8 @@ export const App: React.FC = () => {
       <div key={inWorld ? `world:${selectedProjectSlug}` : space} className="anim-fade absolute inset-0">
         {space === 'library' ? (
           <LibrarySpace />
+        ) : space === 'workspace' ? (
+          <WorkspaceHome />
         ) : inWorld ? (
           <>
             <GraphView projectSlug={selectedProjectSlug} />

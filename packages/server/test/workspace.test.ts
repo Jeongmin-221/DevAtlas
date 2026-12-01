@@ -1,0 +1,91 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createCoreContext } from '@devatlas/core';
+import { WORKSPACE_ORDER_PREFIX } from '@devatlas/shared';
+import { describe, expect, it, vi } from 'vitest';
+import { createServerApp } from '../src/app.js';
+import type { WorkspaceResult } from '../src/workspace-runner.js';
+
+async function fixture(enabled: boolean) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'devatlas-workspace-test-'));
+  const root = fs.realpathSync(fs.mkdirSync(path.join(dir, 'repo'), { recursive: true })!);
+  const otherRoot = fs.realpathSync(fs.mkdirSync(path.join(dir, 'other'), { recursive: true })!);
+  const config = { authMode: 'disabled' as const, dataDir: dir, dbPath: path.join(dir, 'db'), artifactsDir: path.join(dir, 'artifacts') };
+  const core = createCoreContext(config);
+  const project = core.projects.create({ name: 'Sandbox project', rootPath: root, sourceType: 'local' });
+  const other = core.projects.create({ name: 'Other project', rootPath: otherRoot, sourceType: 'local' });
+  const makeOrder = (projectId = project.id, tool = 'Codex') =>
+    core.sessions.create(projectId, { name: '작업', description: `${WORKSPACE_ORDER_PREFIX}${tool}\n\n테스트 작성` });
+  const session = makeOrder();
+  const token = 'workspace-owner-mock-token-unique-123';
+  let finish!: (value: WorkspaceResult) => void;
+  const result = { summary: 'Test result', patch: 'diff from isolated workspace', patchTruncated: false, baseCommit: 'abcd' };
+  const run = vi.fn(() => new Promise<WorkspaceResult>((resolve) => { finish = resolve; }));
+  const app = await createServerApp(core, { workspaceRunner: enabled ? { token, roots: new Set([root]), run } : null });
+  const url = (id = session.id, projectId = project.id) => `/api/v1/projects/${projectId}/sessions/${id}/workspace-run`;
+  const headers = { 'x-devatlas-execution-token': token };
+  const start = (target = url(), rev = session.revision, auth: Record<string, string> = headers) =>
+    app.inject({ method: 'POST', url: target, headers: auth, payload: { expectedRevision: rev } });
+  return {
+    app, core, project, other, session, root, result, run, url, headers, start, makeOrder,
+    complete: () => finish(result),
+    close: async () => { await app.close(); core.close(); fs.rmSync(dir, { recursive: true, force: true }); },
+  };
+}
+
+describe('manual workspace execution', () => {
+  it('requires operator configuration and preserves the ordinary session API', async () => {
+    const f = await fixture(false);
+    try {
+      expect((await f.app.inject('/api/v1/workspace/capabilities')).json()).toEqual({ tools: [] });
+      expect((await f.start()).statusCode).toBe(503);
+      expect((await f.app.inject(f.url().replace('/workspace-run', ''))).statusCode).toBe(200);
+      expect(f.run).not.toHaveBeenCalled();
+    } finally {
+      await f.close();
+    }
+  });
+
+  it('checks the owner key, project permission, tool, session status and exact revision', async () => {
+    const f = await fixture(true);
+    try {
+      expect((await f.start(f.url(), 1, {})).statusCode).toBe(403);
+      expect((await f.start(f.url(), 1, { 'x-devatlas-execution-token': 'incorrect' })).statusCode).toBe(403);
+      expect((await f.start(f.url(f.session.id, f.other.id))).statusCode).toBe(404);
+      expect((await f.start(f.url(f.makeOrder(f.other.id).id, f.other.id))).statusCode).toBe(403);
+      expect((await f.start(f.url(f.makeOrder(f.project.id, 'Claude Code').id))).statusCode).toBe(422);
+      const closed = f.core.sessions.update(f.project.id, f.session.id, { expectedRevision: 1, status: 'closed' })!;
+      expect((await f.start()).statusCode).toBe(409);
+      expect((await f.start(f.url(), closed.revision)).statusCode).toBe(422);
+      expect((await f.app.inject(f.url())).statusCode).toBe(403);
+      expect(f.run).not.toHaveBeenCalled();
+    } finally {
+      await f.close();
+    }
+  });
+
+  it('runs the selected order once, keeps results private and retains the result in the job history', async () => {
+    const f = await fixture(true);
+    try {
+      const started = await f.start();
+      expect(started.statusCode).toBe(202);
+      const id = started.json().run.id;
+      expect(f.run).toHaveBeenCalledExactlyOnceWith(f.root, '테스트 작성');
+      expect((await f.start()).statusCode).toBe(409);
+      expect((await f.app.inject(`/api/v1/jobs/${id}`)).statusCode).toBe(404);
+      expect((await f.app.inject(`/api/v1/jobs/${id}/events`)).statusCode).toBe(404);
+      expect((await f.app.inject(`/api/v1/projects/${f.project.id}/overview`)).json().recentJobs).toEqual([]);
+      f.complete();
+      await vi.waitFor(async () => {
+        const response = await f.app.inject({ url: f.url(), headers: f.headers });
+        expect(response.headers['cache-control']).toBe('no-store');
+        expect(response.json()).toMatchObject({ run: { id, status: 'completed', result: f.result } });
+      });
+      expect((await f.app.inject(f.url())).statusCode).toBe(403);
+      expect(f.run).toHaveBeenCalledTimes(1);
+    } finally {
+      await f.close();
+    }
+  });
+});

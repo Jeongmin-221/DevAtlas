@@ -30,6 +30,17 @@ import type {
   WorldGrowthEvent,
 } from '@devatlas/shared';
 
+export interface WorkspaceRun {
+  id: string;
+  status: Job['status'];
+  error: string | null;
+  result: { summary: string; patch: string; baseCommit: string; patchTruncated: boolean } | null;
+}
+
+function workspaceUrl(projectId: string, sessionId: string) {
+  return `/api/v1/projects/${encodeURIComponent(projectId)}/sessions/${encodeURIComponent(sessionId)}/workspace-run`;
+}
+
 export interface AuthMeResponse {
   authMode: 'token' | 'disabled';
   authenticated: boolean;
@@ -198,6 +209,18 @@ export const api = {
       ),
   },
 
+  workspace: {
+    capabilities: () => request<{ tools: string[] }>('/api/v1/workspace/capabilities'),
+    get: (projectId: string, sessionId: string, token: string, signal: AbortSignal) =>
+      request<{ run: WorkspaceRun | null }>(workspaceUrl(projectId, sessionId), {
+        headers: { 'x-devatlas-execution-token': token }, signal,
+      }),
+    run: (projectId: string, sessionId: string, revision: number, token: string) =>
+      request<{ run: WorkspaceRun }>(workspaceUrl(projectId, sessionId), {
+        method: 'POST', body: JSON.stringify({ expectedRevision: revision }),
+        headers: { 'x-devatlas-execution-token': token },
+      }),
+  },
   sessions:{
     list:(p:string)=>request<{sessions:WorkSession[]}>(`/api/v1/projects/${encodeURIComponent(p)}/sessions`),
     get:(p:string,id:string)=>request<{session:WorkSession;items:KnowledgeItem[];related:RelatedEntitiesSummary}>(`/api/v1/projects/${encodeURIComponent(p)}/sessions/${encodeURIComponent(id)}`),
