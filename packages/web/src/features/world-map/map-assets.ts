@@ -74,10 +74,14 @@ const PROP_FILES = {
   'nature/rock_largeA': 1,
   'nature/rock_largeB': 1,
   'industrial/solar-panel-landscape-group': 1,
-  'industrial/building-c': 1,
+  'industrial/building-h': 1,
+  'industrial/building-j': 1,
+  'industrial/building-k': 1,
 } as const;
 
 export type PropName = keyof typeof PROP_FILES;
+
+export const WORKSHOP_MODELS = ['industrial/building-h', 'industrial/building-j', 'industrial/building-k'] as const satisfies readonly PropName[];
 
 export interface MapAssetPack {
   hex: Map<HexAssetName, THREE.Object3D>;

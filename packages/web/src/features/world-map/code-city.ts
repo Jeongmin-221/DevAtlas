@@ -1,13 +1,13 @@
 import * as THREE from 'three';
 import type { PersistedBuilding, PersistedCodeWorld } from '@devatlas/shared';
 import { LAND_TILE_HEIGHT, type ContinentModel, type PlacedTile } from './map-layout';
-import type { MapAssetPack, PropName } from './map-assets';
+import { WORKSHOP_MODELS, type MapAssetPack, type PropName } from './map-assets';
 
 /**
  * 분석 모드: 세계지도 대륙의 도시를 그대로 키워 코드베이스 도시로 쓴다.
  * - 도시 사이 빈 평지에는 짧은 연결 도로만 놓는다.
  * - 최상위 폴더 = 구역(수도를 중심으로 부채꼴), 파일 = 건물(한 칸에 세 채),
- *   건물 모양: 큰 파일은 오피스 타워, 중간은 상가, 작은 파일은 주택, 보조 파일은 공장.
+ *   건물 모양: 큰 파일은 오피스 타워, 중간은 상가, 작은 파일은 주택, 보조 파일은 작업동.
  * - 구역마다 도서관 한 채 (누르면 그 프로젝트 도서관).
  */
 
@@ -158,7 +158,7 @@ function connectNearbyDistricts(
 }
 
 function modelFor(file: PersistedBuilding, i: number): PropName {
-  if (file.isAuxiliary) return 'industrial/building-c';
+  if (file.isAuxiliary) return WORKSHOP_MODELS[i % WORKSHOP_MODELS.length]!;
   if (file.level === 3) return 'commercial/building-skyscraper-a';
   if (file.level === 2) return i % 2 === 0 ? 'commercial/building-c' : 'commercial/building-k';
   return i % 2 === 0 ? 'suburban/building-type-a' : 'suburban/building-type-f';

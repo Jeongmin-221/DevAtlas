@@ -74,7 +74,7 @@ describe('Solar System & External Service Satellites model', () => {
           const filePath = `${i}/${n}.ts`;
           return {
             id: filePath, canonicalKey: `file:${filePath}`, filePath, name: `${n}.ts`,
-            language: 'typescript', contentHash: null, isAuxiliary: false, tile: center,
+            language: 'typescript', contentHash: null, isAuxiliary: i === 0, tile: center,
             entranceRoad: center, zone: 'residential', level: 1, variant: 0,
             symbolCount: 1, lineCount: 2, createdSnapshotId: 'snapshot', updatedSnapshotId: 'snapshot',
           };
@@ -94,6 +94,11 @@ describe('Solar System & External Service Satellites model', () => {
     expect(city?.districts.map(({ fileCount, hidden }) => [fileCount, hidden])).toEqual(sizes.map((size) => [size, 0]));
     expect(city?.libraries).toHaveLength(sizes.length);
     expect(city?.buildings).toHaveLength(20);
+    const auxiliary = city!.buildings.filter(({ building }) => building.isAuxiliary);
+    expect(auxiliary).toHaveLength(10);
+    expect(auxiliary.slice(0, 4).map(({ model }) => model)).toEqual([
+      'industrial/building-h', 'industrial/building-j', 'industrial/building-k', 'industrial/building-h',
+    ]);
     const separation = new Map(city!.districts.flatMap((district) => district.cells.map(({ x, z }) => {
       const { q, r } = worldToHex(x, z);
       return [`${q},${r}`, district.key] as const;

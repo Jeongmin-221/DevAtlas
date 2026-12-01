@@ -1,7 +1,7 @@
 import type { TimeOfDayState } from '../code-world/world-environment';
 import * as THREE from 'three';
 import { buildOceanScene } from './ocean-scene';
-import { cloneProp, HexInstancer, type MapAssetPack, type PropName } from './map-assets';
+import { cloneProp, HexInstancer, WORKSHOP_MODELS, type MapAssetPack, type PropName } from './map-assets';
 import { LAND_TILE_HEIGHT, SEA_LEVEL, TERRAIN_DECORATIONS, type ContinentModel, type PlacedTile, type WorldMapLayout } from './map-layout';
 
 /**
@@ -145,13 +145,14 @@ function placeCityBuildings(pack: MapAssetPack, c: ContinentModel, inst: HexInst
   const incoming = new Map([...c.streets, ...c.harborRoads].map(({ from, to }) => [`${to.q},${to.r}`, from]));
   const bounds = new Map<PropName, THREE.Box3>();
   let index = 0;
+  let workshopIndex = 0;
   for (const tile of c.land) {
     if (!tile.district || tile.district === 'plaza') continue;
     const from = incoming.get(`${tile.q},${tile.r}`);
     if (!from) continue;
     const style = index++ % 3;
     const name: PropName = tile.district === 'industrial'
-      ? 'industrial/building-c'
+      ? WORKSHOP_MODELS[workshopIndex++ % WORKSHOP_MODELS.length]!
       : tile.district === 'commercial'
         ? style === 0 && c.model.civilizationTier >= 2 ? 'commercial/building-skyscraper-a' : style === 1 ? 'commercial/building-k' : 'commercial/building-c'
         : style === 1 ? 'suburban/building-type-f' : 'suburban/building-type-a';
