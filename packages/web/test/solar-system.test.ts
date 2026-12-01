@@ -8,6 +8,7 @@ import {
 import { buildWorldMapLayout, TERRAIN_DECORATIONS, worldToHex, type PlacedTile } from '../src/features/world-map/map-layout.js';
 import { createTerrainClusterLimiter, SQUARE_NEIGHBORS } from '../src/features/terrain-clusters.js';
 import { buildContinentHorizon } from '../src/features/code-world/continent-horizon.js';
+import { planCityBuildings } from '../src/features/world-map/map-scene.js';
 import { buildCodeCityLayout } from '../src/features/world-map/code-city.js';
 
 function makeService(id: string, name: string, category: ExternalService['category']): ExternalService {
@@ -292,28 +293,32 @@ describe('Solar System & External Service Satellites model', () => {
     }
   });
 
-  it('adds one short side street on vacant inland ground only in a developed city', () => {
-    const large = { ...makePlanet([]), fileCount: 700 };
-    const small = { ...makePlanet([]), fileCount: 0 };
-    const layoutFor = (planet: SolarPlanetSummary) =>
-      buildWorldMapLayout(buildSolarSystemRenderModels({ satelliteGroupThreshold: 4, planets: [planet] })).continents[0]!;
-
-    const city = layoutFor(large);
-    expect(layoutFor(small).sideStreets).toEqual([]);
-    expect(city.sideStreets.length).toBeGreaterThanOrEqual(1);
-    expect(city.sideStreets.length).toBeLessThanOrEqual(2);
-    expect(city.streets.some(({ from, to }) => [from, to].some(({ q, r }) =>
-      q === city.sideStreets[0]?.from.q && r === city.sideStreets[0]?.from.r,
-    ))).toBe(true);
-    if (city.sideStreets.length === 2) expect(city.sideStreets[1]?.from).toEqual(city.sideStreets[0]?.to);
-    for (const { from, to } of city.sideStreets) {
-      const tile = city.land.find((cell) => cell.q === to.q && cell.r === to.r)!;
-      expect(tile.district).toBeUndefined();
-      expect(['grass', 'dirt', 'sand', 'stone']).toContain(tile.asset);
-      expect(Math.hypot(to.x - from.x, to.z - from.z)).toBeCloseTo(1);
-      expect(Math.hypot(to.x - city.port.x, to.z - city.port.z)).toBeGreaterThan(1.01);
+  it('adds smaller contrasting buildings to vacant city lots without extending roads', () => {
+    const models = buildSolarSystemRenderModels({
+      satelliteGroupThreshold: 4,
+      planets: [{ ...makePlanet([]), fileCount: 700 }],
+    });
+    const city = buildWorldMapLayout(models).continents[0]!;
+    const key = ({ q, r }: { q: number; r: number }) => `${q},${r}`;
+    const roads = city.streets.length;
+    const placements = planCityBuildings(city);
+    const primary = new Map(placements.filter(({ side }) => side > 0).map((building) => [key(building.tile), building]));
+    const secondary = placements.filter(({ side }) => side < 0);
+    expect(secondary.length).toBeGreaterThan(1);
+    expect(secondary.length).toBeLessThanOrEqual(Math.floor(primary.size / 3));
+    expect(new Set(secondary.map(({ tile }) => key(tile))).size).toBe(secondary.length);
+    for (const added of secondary) {
+      const lot = key(added.tile);
+      const existing = primary.get(lot)!;
+      expect(existing.model).not.toBe(added.model);
+      expect(added.width).toBeLessThan(existing.width);
+      expect(added.maxHeight).toBeLessThan(existing.maxHeight);
+      expect(city.streets.some(({ from }) => key(from) === lot)).toBe(false);
+      expect(lot).not.toBe(key(city.port.city));
     }
+    expect(city.streets).toHaveLength(roads);
     expect(city.harborRoads).toHaveLength(1);
+    expect(planCityBuildings(city)).toEqual(placements);
   });
 
   it('keeps hidden projects out of the solar render model while retaining the project data', () => {

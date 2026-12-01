@@ -141,38 +141,75 @@ export function buildStreetMesh(segments: ReadonlyArray<{ from: StreetEnd; to: S
   return roads;
 }
 
-function placeCityBuildings(pack: MapAssetPack, c: ContinentModel, inst: HexInstancer): void {
-  const incoming = new Map([...c.streets, ...c.harborRoads].map(({ from, to }) => [`${to.q},${to.r}`, from]));
-  const bounds = new Map<PropName, THREE.Box3>();
-  let index = 0;
+interface CityBuildingPlacement {
+  model: PropName;
+  tile: PlacedTile;
+  side: number;
+  yaw: number;
+  offsetX: number;
+  offsetZ: number;
+  width: number;
+  maxHeight: number;
+}
+
+export function planCityBuildings(c: ContinentModel): CityBuildingPlacement[] {
+  const key = ({ q, r }: { q: number; r: number }) => `${q},${r}`;
+  const incoming = new Map(c.streets.map(({ from, to }) => [key(to), from]));
+  const roadJunctions = new Set(c.streets.map(({ from }) => key(from)));
+  const buildings: CityBuildingPlacement[] = [];
+  const optional: CityBuildingPlacement[] = [];
   let workshopIndex = 0;
   for (const tile of c.land) {
     if (!tile.district || tile.district === 'plaza') continue;
-    const from = incoming.get(`${tile.q},${tile.r}`);
+    const from = incoming.get(key(tile));
     if (!from) continue;
-    const style = index++ % 3;
-    const name: PropName = tile.district === 'industrial'
-      ? WORKSHOP_MODELS[workshopIndex++ % WORKSHOP_MODELS.length]!
+
+    const style = buildings.length % 3;
+    const workshopStyle = tile.district === 'industrial' ? workshopIndex++ : 0;
+    const model: PropName = tile.district === 'industrial'
+      ? WORKSHOP_MODELS[workshopStyle % WORKSHOP_MODELS.length]!
       : tile.district === 'commercial'
         ? style === 0 && c.model.civilizationTier >= 2 ? 'commercial/building-skyscraper-a' : style === 1 ? 'commercial/building-k' : 'commercial/building-c'
         : style === 1 ? 'suburban/building-type-f' : 'suburban/building-type-a';
-    const asset = pack.props.get(name);
+    const dx = tile.x - from.x;
+    const dz = tile.z - from.z;
+    const yaw = Math.atan2(dx, dz);
+    buildings.push({ model, tile, side: 0.28, yaw, offsetX: -dz, offsetZ: dx, width: 0.52, maxHeight: 1.55 });
+
+    // Put smaller buildings on the open side of a street end, clear of the port and junctions.
+    if (roadJunctions.has(key(tile)) || key(tile) === key(c.port.city)) continue;
+    const secondary: PropName = tile.district === 'industrial'
+      ? WORKSHOP_MODELS[(workshopStyle + 1) % WORKSHOP_MODELS.length]!
+      : tile.district === 'commercial'
+        ? model === 'commercial/building-c' ? 'commercial/building-k' : 'commercial/building-c'
+        : model === 'suburban/building-type-a' ? 'suburban/building-type-f' : 'suburban/building-type-a';
+    optional.push({ model: secondary, tile, side: -0.25, yaw: yaw + Math.PI, offsetX: -dz, offsetZ: dx, width: 0.34, maxHeight: 0.82 });
+  }
+  const count = Math.min(Math.floor(buildings.length / 3), optional.length);
+  for (let i = 0; i < count; i += 1) {
+    buildings.push(optional[Math.floor((i + 0.5) * optional.length / count)]!);
+  }
+  return buildings;
+}
+
+function placeCityBuildings(pack: MapAssetPack, c: ContinentModel, inst: HexInstancer): void {
+  const bounds = new Map<PropName, THREE.Box3>();
+  for (const { model, tile, side, yaw, offsetX, offsetZ, width, maxHeight } of planCityBuildings(c)) {
+    const asset = pack.props.get(model);
     if (!asset) continue;
-    let box = bounds.get(name);
+    let box = bounds.get(model);
     if (!box) {
       box = new THREE.Box3().setFromObject(asset);
-      bounds.set(name, box);
+      bounds.set(model, box);
     }
     const size = box.getSize(new THREE.Vector3());
     const center = box.getCenter(new THREE.Vector3());
-    const scale = Math.min(0.52 / Math.max(size.x, size.z), 1.55 / size.y);
-    const direction = new THREE.Vector3(tile.x - from.x, 0, tile.z - from.z);
-    const angle = Math.atan2(direction.x, direction.z);
-    const rotation = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), angle);
+    const scale = Math.min(width / Math.max(size.x, size.z), maxHeight / size.y);
+    const rotation = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw);
     const position = new THREE.Vector3(
-      tile.x - direction.z * 0.28,
+      tile.x + offsetX * side,
       LAND_TILE_HEIGHT + (tile.elevation ?? 0) - box.min.y * scale,
-      tile.z + direction.x * 0.28,
+      tile.z + offsetZ * side,
     );
     position.sub(new THREE.Vector3(center.x, 0, center.z).multiplyScalar(scale).applyQuaternion(rotation));
     inst.add(asset, new THREE.Matrix4().compose(position, rotation, new THREE.Vector3().setScalar(scale)));
@@ -194,7 +231,7 @@ function buildContinent(pack: MapAssetPack, c: ContinentModel): { handle: Contin
   const cityInst = new HexInstancer();
   placeCityBuildings(pack, c, cityInst);
   city.add(cityInst.build());
-  const streets = buildStreetMesh([...c.streets, ...c.sideStreets]);
+  const streets = buildStreetMesh(c.streets);
   if (streets) city.add(streets);
   group.add(city);
   const portRoad = buildStreetMesh(c.harborRoads);
