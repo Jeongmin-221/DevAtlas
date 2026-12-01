@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { TimeOfDayState } from '../code-world/world-environment';
 import { SEA_LEVEL } from './map-layout';
 
 /**
@@ -30,6 +31,9 @@ const oceanFragment = /* glsl */ `
   uniform vec3 uDeep;
   uniform vec3 uHorizon;
   uniform vec3 uSunDir;
+  uniform vec3 uWaterTint;
+  uniform vec3 uLightColor;
+  uniform float uLightStrength;
   uniform float uFogNear;
   uniform float uFogFar;
   varying vec3 vWorld;
@@ -82,7 +86,7 @@ const oceanFragment = /* glsl */ `
     // 햇빛 반짝임
     vec3 hv = normalize(uSunDir + viewDir);
     float spec = pow(max(dot(n, hv), 0.0), 140.0);
-    col += vec3(1.0, 0.96, 0.85) * spec * 0.9;
+    col = col * uWaterTint + uLightColor * spec * uLightStrength;
 
     // 프레넬: 비스듬히 볼수록 하늘이 비친다
     float fres = pow(1.0 - max(dot(viewDir, vec3(0.0, 1.0, 0.0)), 0.0), 4.0);
@@ -111,13 +115,18 @@ const skyFragment = /* glsl */ `
   uniform vec3 uZenith;
   uniform vec3 uHorizon;
   uniform vec3 uSunDir;
+  uniform vec3 uMoonDir;
+  uniform float uNight;
   varying vec3 vDir;
   void main() {
     vec3 dir = normalize(vDir);
     float y = clamp(dir.y, -0.2, 1.0);
     vec3 col = mix(uHorizon, uZenith, pow(max(y, 0.0), 0.55));
     float sun = max(dot(dir, uSunDir), 0.0);
-    col += vec3(1.0, 0.92, 0.75) * (pow(sun, 18.0) * 0.35 + pow(sun, 600.0) * 1.2);
+    float sunlight = smoothstep(-0.1, 0.06, uSunDir.y);
+    col += vec3(1.0, 0.92, 0.75) * (pow(sun, 18.0) * 0.35 + pow(sun, 600.0) * 1.2) * sunlight;
+    float moon = max(dot(dir, uMoonDir), 0.0);
+    col += vec3(0.55, 0.68, 1.0) * (pow(moon, 32.0) * 0.10 + pow(moon, 950.0) * 0.85) * uNight;
     gl_FragColor = vec4(col, 1.0);
     #include <colorspace_fragment>
   }
@@ -125,7 +134,7 @@ const skyFragment = /* glsl */ `
 
 export interface OceanScene {
   root: THREE.Group;
-  update: (elapsed: number, camera: THREE.Camera) => void;
+  update: (elapsed: number, camera: THREE.Camera, light: TimeOfDayState) => void;
 }
 
 /** @param extent 섬이 놓인 반경 */
@@ -148,6 +157,9 @@ export function buildOceanScene(extent: number, quality: 'high' | 'mobile'): Oce
         uDeep: { value: new THREE.Color('#145a96') },
         uHorizon: { value: HORIZON_COLOR.clone() },
         uSunDir: { value: SUN_DIR.clone() },
+        uWaterTint: { value: new THREE.Color('#ffffff') },
+        uLightColor: { value: new THREE.Color('#fff5d9') },
+        uLightStrength: { value: 0.9 },
         uFogNear: { value: extent * 5 },
         uFogFar: { value: extent * 13 },
       },
@@ -169,6 +181,8 @@ export function buildOceanScene(extent: number, quality: 'high' | 'mobile'): Oce
         uZenith: { value: ZENITH_COLOR.clone() },
         uHorizon: { value: HORIZON_COLOR.clone() },
         uSunDir: { value: SUN_DIR.clone() },
+        uMoonDir: { value: new THREE.Vector3(0, 1, 0) },
+        uNight: { value: 0 },
       },
     }),
   );
@@ -176,10 +190,29 @@ export function buildOceanScene(extent: number, quality: 'high' | 'mobile'): Oce
   sky.renderOrder = -10;
   root.add(sky);
 
-  const uniforms = (ocean.material as THREE.ShaderMaterial).uniforms;
+  const uniforms = ocean.material.uniforms;
+  const skyUniforms = sky.material.uniforms;
+  const twilightZenith = new THREE.Color('#50659a');
+  const nightZenith = new THREE.Color('#0a142f');
+  const twilightWater = new THREE.Color('#d6a9a4');
+  const nightWater = new THREE.Color('#374871');
+  let previousLight: TimeOfDayState | undefined;
   return {
     root,
-    update: (elapsed, camera) => {
+    update: (elapsed, camera, light) => {
+      if (light !== previousLight) {
+        previousLight = light;
+        uniforms.uHorizon!.value.copy(light.skyHorizon);
+        uniforms.uSunDir!.value.copy(light.keyDir);
+        uniforms.uLightColor!.value.copy(light.keyColor);
+        uniforms.uLightStrength!.value = 0.9 * THREE.MathUtils.smoothstep(light.sunDir.y, -0.03, 0.22) + 0.25 * light.night;
+        uniforms.uWaterTint!.value.set('#ffffff').lerp(twilightWater, light.dusk * 0.65).lerp(nightWater, light.night);
+        skyUniforms.uHorizon!.value.copy(light.skyHorizon);
+        skyUniforms.uZenith!.value.copy(ZENITH_COLOR).lerp(twilightZenith, light.dusk).lerp(nightZenith, light.night);
+        skyUniforms.uSunDir!.value.copy(light.sunDir);
+        skyUniforms.uMoonDir!.value.copy(light.moonDir);
+        skyUniforms.uNight!.value = light.night;
+      }
       uniforms.uTime!.value = elapsed;
       // 안개는 카메라가 멀어지면 같이 물러나 섬을 덮지 않게 (수평선만 흐리게)
       const camDist = camera.position.length();

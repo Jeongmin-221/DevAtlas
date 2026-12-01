@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   advanceDayPhase,
   computeTimeOfDay,
+  getSharedDayPhase,
   resolveWorldBiomeTheme,
   sunDirectionAt,
   TIME_OF_DAY_PRESETS,
@@ -36,6 +37,16 @@ describe('Code World 낮과 밤', () => {
     const dayStep = advanceDayPhase(TIME_OF_DAY_PRESETS.day, 1) - TIME_OF_DAY_PRESETS.day;
     const nightStep = advanceDayPhase(TIME_OF_DAY_PRESETS.night, 1) - TIME_OF_DAY_PRESETS.night;
     expect(nightStep).toBeGreaterThan(dayStep * 2);
+  });
+
+  it('공통 시계에서 긴 화면 전환이나 숨겨진 탭을 거쳐도 같은 시간대가 이어진다', () => {
+    const start = 48_000;
+    const after = start + 180_000;
+    expect(getSharedDayPhase(after)).toBeCloseTo(advanceDayPhase(getSharedDayPhase(start), 180), 8);
+    expect(getSharedDayPhase(start)).toBeCloseTo(TIME_OF_DAY_PRESETS.day, 8);
+    expect(computeTimeOfDay(getSharedDayPhase(147_000), theme).dusk).toBeGreaterThan(0.5);
+    expect(computeTimeOfDay(getSharedDayPhase(184_000), theme).night).toBe(1);
+    expect(getSharedDayPhase(222_000)).toBeLessThan(0.05);
   });
 
   it('태양 방향은 단위 벡터이고 정오에 가장 높다', () => {

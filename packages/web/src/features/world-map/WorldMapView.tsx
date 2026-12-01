@@ -1,3 +1,4 @@
+import { createSceneLighting } from './scene-lighting';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import * as THREE from 'three';
@@ -354,8 +355,9 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
     controls.target.set(0, 0, 0);
 
     // 따뜻한 실내 조명 + 비스듬한 창빛 그림자
-    scene.add(new THREE.HemisphereLight('#eaf6ff', '#3d8fb0', 1.15));
-    scene.add(new THREE.AmbientLight('#ffffff', 0.25));
+    const hemi = new THREE.HemisphereLight('#eaf6ff', '#3d8fb0', 1.15);
+    const ambient = new THREE.AmbientLight('#ffffff', 0.25);
+    scene.add(hemi, ambient);
     const sun = new THREE.DirectionalLight('#fff6e6', 2.4);
     sun.position.set(-30, 34, 21); // ocean-scene SUN_DIR과 같은 방향
     sun.castShadow = high;
@@ -364,6 +366,7 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
     sun.shadow.normalBias = 0.02;
     scene.add(sun);
     scene.add(sun.target);
+    const updateLighting = createSceneLighting(scene, hemi, ambient, sun);
 
     // 중앙 섬의 작업 본부 + 작업 배
     const hqDockCell = hexToWorld(0, 2);
@@ -522,7 +525,8 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
       }
 
       if (stateRef.current.animateMotion) elapsedSec += dt;
-      refs.map?.update(elapsedSec, camera);
+      const light = updateLighting(now);
+      refs.map?.update(elapsedSec, camera, light);
 
       const selPlanet = stateRef.current.selectedPlanetId;
       const selSat = stateRef.current.selectedSatelliteId;

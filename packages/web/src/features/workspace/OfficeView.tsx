@@ -5,6 +5,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { api } from '../../api/client';
 import { useIsMobile } from '../../components/space/primitives';
 import { buildOceanScene, HORIZON_COLOR } from '../world-map/ocean-scene';
+import { createSceneLighting } from '../world-map/scene-lighting';
 import { buildOfficeGrounds, SEA_Y } from './office-grounds';
 import { buildOfficeScene, FLOOR1_H, OFFICE, type OfficeScene } from './office-scene';
 import { isActiveRunStatus, useStationStore, type StationRun } from './station-store';
@@ -90,9 +91,9 @@ export function OfficeView() {
     controls.minDistance = 4;
     controls.maxDistance = 40;
 
-    // 창으로 들어오는 밝은 낮 햇빛 (뒷벽 창 쪽에서 비스듬히)
-    scene.add(new THREE.HemisphereLight('#ffffff', '#c8b9a6', 1.25));
-    scene.add(new THREE.AmbientLight('#ffffff', 0.2));
+    const hemi = new THREE.HemisphereLight('#ffffff', '#c8b9a6', 1.25);
+    const ambient = new THREE.AmbientLight('#ffffff', 0.2);
+    scene.add(hemi, ambient);
     const sun = new THREE.DirectionalLight('#fff4e2', 2.2);
     sun.position.set(-7, 13, 9); // 앞쪽 왼편 위: 정면 외관과 2층 안이 함께 밝게
     sun.castShadow = true;
@@ -105,6 +106,7 @@ export function OfficeView() {
     sun.shadow.bias = -0.0005;
     sun.shadow.normalBias = 0.02;
     scene.add(sun);
+    const updateLighting = createSceneLighting(scene, hemi, ambient, sun);
 
     const office = buildOfficeScene();
     scene.add(office.root);
@@ -241,7 +243,7 @@ export function OfficeView() {
       prev = now;
       elapsed += dt;
       office.update(elapsed, dt);
-      ocean.update(elapsed, camera);
+      ocean.update(elapsed, camera, updateLighting(now));
       controls.update();
       renderer.render(scene, camera);
 
