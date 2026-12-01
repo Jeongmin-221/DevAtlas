@@ -1,3 +1,8 @@
+import type { SolarSystemOverview } from '@devatlas/shared';
+import { buildSolarSystemRenderModels } from '../solar-system/solar-model';
+import { buildWorldMapLayout } from '../world-map/map-layout';
+import { createTerrainClusterLimiter, SQUARE_NEIGHBORS } from '../terrain-clusters';
+import { buildContinentHorizon } from './continent-horizon';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
@@ -78,6 +83,8 @@ export interface GovernmentInfo {
 
 interface CodeWorldCanvasProps {
   world: CodeWorldModel;
+  solarOverview?: SolarSystemOverview;
+  continentSlug?: string;
   planetBiome?: PlanetBiomePalette;
   projectName: string;
   projectColor: string;
@@ -236,6 +243,8 @@ function invisibleHit(geo: THREE.BufferGeometry, userData: Record<string, unknow
 
 export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
   world,
+  solarOverview,
+  continentSlug,
   planetBiome,
   projectName,
   projectColor,
@@ -804,6 +813,19 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
     };
   }, [terrainPlan, biomeTheme, quality]);
 
+  useEffect(() => {
+    const refs = sceneRefs.current;
+    if (!refs || !solarOverview || !continentSlug) return;
+    const map = buildWorldMapLayout(buildSolarSystemRenderModels(solarOverview), 1.8);
+    const horizon = buildContinentHorizon(map, continentSlug, terrainPlan.bounds, SEA_LEVEL);
+    if (!horizon) return;
+    refs.scene.add(horizon);
+    return () => {
+      refs.scene.remove(horizon);
+      disposeGroup(horizon);
+    };
+  }, [solarOverview, continentSlug, terrainPlan, biomeTheme, quality]);
+
   // 3. 도시·건물·철도·공항·항구 레이어 (세계 데이터/에셋 변경 시)
   useEffect(() => {
     const refs = sceneRefs.current;
@@ -984,8 +1006,10 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
             }
           }
 
+          const reserveLot = createTerrainClusterLimiter(SQUARE_NEIGHBORS);
           for (const dec of city.decorations ?? []) {
             if (occupiedTiles.has(`${dec.x},${dec.z}`)) continue;
+            if (!reserveLot(dec.x, dec.z, dec.kind === 'cottage' ? 'housing' : dec.kind)) continue;
             occupiedTiles.add(`${dec.x},${dec.z}`);
             const dx = city.worldX + dec.x * WORLD_TILE_SCALE;
             const dz = city.worldZ + dec.z * WORLD_TILE_SCALE;
@@ -1017,9 +1041,7 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
                 addAmbientCottage(batch, dx, 0.32, dz, dSeed);
               }
             } else if (dec.kind === 'trees') {
-              cityTree(dx - 0.6, 0.32, dz - 0.5, 1.0, dSeed);
-              cityTree(dx + 0.7, 0.32, dz + 0.4, 0.85, dSeed + 1);
-              if (dSeed % 2 === 0) cityTree(dx - 0.3, 0.32, dz + 0.9, 0.7, dSeed + 2);
+              cityTree(dx, 0.32, dz, 0.92, dSeed);
               if (kenneyPack) detailGlb.add(createKenneyLandmarkPropInstance(kenneyPack, dx + 0.9, 0.32, dz - 0.8, dSeed, 'flower'));
             }
           }
@@ -1046,26 +1068,24 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
             }
           }
           fillerCandidates.sort((a, b) => a.dist - b.dist || a.tx - b.tx || a.tz - b.tz);
-          const maxFillers = Math.min(56, fillerCandidates.length);
+          const maxFillers = Math.min(36, fillerCandidates.length);
           for (let fi = 0; fi < maxFillers; fi += 1) {
             const cand = fillerCandidates[fi]!;
             const fSeed = Math.abs(cand.tx * 73 + cand.tz * 41 + seedVal);
             const fx = city.worldX + cand.tx * WORLD_TILE_SCALE;
             const fz = city.worldZ + cand.tz * WORLD_TILE_SCALE;
-            // 약 1/5은 작은 녹지(나무 한두 그루)로 남겨 숨 쉴 공간 확보
-            if (fSeed % 5 === 0) {
-              cityTree(fx - 0.5, 0.32, fz + 0.3, 1.0, fSeed);
-              if (fSeed % 2 === 0) cityTree(fx + 0.6, 0.32, fz - 0.5, 0.8, fSeed + 1);
+            const kind = fSeed % 7 === 0 ? 'trees' : fSeed % 6 === 1 ? 'parking' : cand.dist <= 2.3 ? 'shop' : 'housing';
+            if (!reserveLot(cand.tx, cand.tz, kind)) continue;
+            if (kind === 'trees') {
+              cityTree(fx, 0.32, fz, 0.95, fSeed);
               continue;
             }
-            if (cand.dist <= 2.3) {
-              if (fSeed % 6 === 1) {
-                addParkingLot(batch, fx, 0.36, fz, fSeed);
-              } else if (kenneyPack) {
-                batch.addBox(fx, 0.4, fz, WORLD_TILE_SCALE * 0.92, 0.08, WORLD_TILE_SCALE * 0.92, '#d9d1c1');
-                detailGlb.add(createKenneyAmbientShopInstance(kenneyPack, fx, 0.44, fz, fSeed, cand.yaw));
-              }
-            } else if (kenneyPack) {
+            if (kind === 'parking') {
+              addParkingLot(batch, fx, 0.36, fz, fSeed);
+            } else if (kind === 'shop' && kenneyPack) {
+              batch.addBox(fx, 0.4, fz, WORLD_TILE_SCALE * 0.92, 0.08, WORLD_TILE_SCALE * 0.92, '#d9d1c1');
+              detailGlb.add(createKenneyAmbientShopInstance(kenneyPack, fx, 0.44, fz, fSeed, cand.yaw));
+            } else if (kind === 'housing' && kenneyPack) {
               batch.addBox(fx, 0.35, fz, WORLD_TILE_SCALE * 0.92, 0.08, WORLD_TILE_SCALE * 0.92, '#9cc874');
               detailGlb.add(createKenneyCottageInstance(kenneyPack, fx, 0.4, fz, fSeed, cand.yaw));
               detailGlb.add(
@@ -1078,8 +1098,7 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
                   'fence',
                 ),
               );
-              if (fSeed % 3 === 0) cityTree(fx - Math.sin(cand.yaw) * 1.1 + 0.9, 0.32, fz - Math.cos(cand.yaw) * 1.1, 0.75, fSeed);
-            } else {
+            } else if (kind === 'housing') {
               addAmbientCottage(batch, fx, 0.32, fz, fSeed);
             }
           }
@@ -1486,12 +1505,12 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
       } else {
         const d = Math.max(26, activeCity.radius * 1.45);
         refs.camTargetGoal = new THREE.Vector3(activeCity.worldX, 1.0, activeCity.worldZ);
-        refs.camPosGoal = new THREE.Vector3(activeCity.worldX + d * 0.5, d * 0.7, activeCity.worldZ + d * 0.82);
+        refs.camPosGoal = new THREE.Vector3(activeCity.worldX + d * 0.5, d * 0.34, activeCity.worldZ + d * 0.94);
       }
     } else if (level === 'country' && activeCountry) {
       const d = Math.max(50, activeCountry.radius * 1.5);
       refs.camTargetGoal = new THREE.Vector3(activeCountry.x, 1.5, activeCountry.z);
-      refs.camPosGoal = new THREE.Vector3(activeCountry.x + d * 0.32, d * 0.74, activeCountry.z + d * 0.88);
+      refs.camPosGoal = new THREE.Vector3(activeCountry.x + d * 0.32, d * 0.53, activeCountry.z + d * 0.94);
     } else {
       let minX = Infinity;
       let maxX = -Infinity;
@@ -1510,7 +1529,7 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
       const portrait = Math.min(1.9, Math.max(1, 1.1 / Math.max(0.35, refs.camera.aspect)));
       const d = Math.min(600, Math.max(80, span * 1.38) * portrait);
       refs.camTargetGoal = new THREE.Vector3(centerX, 0, centerZ);
-      refs.camPosGoal = new THREE.Vector3(centerX, d * 0.72, centerZ + d * 0.8);
+      refs.camPosGoal = new THREE.Vector3(centerX, d * 0.52, centerZ + d * 0.94);
     }
   }, [level, activeCountry, activeCity, selectedNodeKey, world, biomeTheme, quality, selectedGov, capitalCityId]);
 

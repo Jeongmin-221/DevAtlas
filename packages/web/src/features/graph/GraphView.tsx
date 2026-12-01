@@ -342,6 +342,8 @@ export const GraphView: React.FC<GraphViewProps> = ({ projectSlug }) => {
       {displayMode === 'world' ? (
         <CodeWorldCanvas
           world={codeWorld}
+          solarOverview={solarData}
+          continentSlug={projectSlug}
           planetBiome={planetBiome}
           projectName={projectName}
           projectColor={planetBiome.land}

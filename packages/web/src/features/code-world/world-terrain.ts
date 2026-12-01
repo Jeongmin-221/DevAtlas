@@ -1,3 +1,4 @@
+import { createTerrainClusterLimiter, SQUARE_NEIGHBORS } from '../terrain-clusters';
 import * as THREE from 'three';
 import type { CodeWorldModel, WorldCountry } from './world-model';
 import type { TerrainPalette, WorldBiomeTheme } from './world-environment';
@@ -941,15 +942,16 @@ export function createCountryTerrainMesh(ct: CountryTerrain, material: THREE.Mat
     } else if (h > ct.snowLine && slopeY > 0.55) {
       tmpColor.set(p.snow);
     } else if (slopeY < 0.62 || (mt > 0.35 && slopeY < 0.8)) {
-      tmpColor.set(slopeY < 0.5 ? p.rockDark : p.rock);
+      const exposedRock = fbm(cx * 0.13, cz * 0.13, ct.seed + 94, 2);
+      tmpColor.set(p.grassDark).lerp(tmpColorB.set(slopeY < 0.5 ? p.rockDark : p.rock), smoothstep(0.23, 0.66, exposedRock));
     } else if (de < 0.5) {
       tmpColor.set(p.cityLawn);
     } else if (isFieldCell(ct, cx, cz, h, e, de, dt, mt) && fieldIndexAt(ct, ci, cj, cx, cz) >= 0) {
       tmpColor.set(p.fields[fieldIndexAt(ct, ci, cj, cx, cz)]!);
     } else {
       const fm = forestMask(ct, cx, cz, h, e, de, dt);
-      if (fm > 0.45) {
-        tmpColor.set(p.forestFloor);
+      if (fm > 0.6) {
+        tmpColor.set(p.grassMid).lerp(tmpColorB.set(p.forestFloor), 0.45);
       } else {
         const gN = fbm(cx * 0.045, cz * 0.045, ct.seed + 31, 2);
         tmpColor.set(p.grassMid);
@@ -1056,6 +1058,7 @@ export function scatterCountryNature(ct: CountryTerrain, batch: LowPolyBatch, th
   const spacing = quality === 'high' ? 2.35 : 3.4;
   const extent = (g.nx - 1) * g.cell;
   const steps = Math.floor(extent / spacing);
+  const reserveFeature = createTerrainClusterLimiter(SQUARE_NEIGHBORS);
   const pickColor = (arr: string[], r: number) => arr[Math.floor(r * arr.length) % arr.length]!;
 
   for (let sj = 0; sj < steps; sj += 1) {
@@ -1081,7 +1084,7 @@ export function scatterCountryNature(ct: CountryTerrain, batch: LowPolyBatch, th
       const fm = inField ? 0 : forestMask(ct, x, z, h, e, de, dt);
       const yaw = r2 * Math.PI * 2;
 
-      if (fm > 0 && r2 < fm * 0.9) {
+      if (fm > 0 && r2 < fm * 0.5 && reserveFeature(si, sj, 'trees')) {
         const highAlt = h > 3.2 || mt > 0.2;
         const s = (highAlt ? 0.72 : 0.85) + hash2(si, sj, ct.seed + 4) * 0.5;
         const r3 = hash2(si, sj, ct.seed + 5);
@@ -1096,7 +1099,7 @@ export function scatterCountryNature(ct: CountryTerrain, batch: LowPolyBatch, th
       }
 
       // 산악 바위 / 결정체
-      if (mt > 0.25 && r2 > 0.955) {
+      if (mt > 0.25 && r2 > 0.955 && reserveFeature(si, sj, 'rocks')) {
         const s = 0.6 + r0 * 0.9;
         if (theme.hasCrystals && r1 > 0.5) {
           batch.addCone(x, h + 0.7 * s, z, 0.45 * s, 1.8 * s, 0.45 * s, theme.crystalColor, { yaw, roll: (r0 - 0.5) * 0.4 });
@@ -1107,7 +1110,7 @@ export function scatterCountryNature(ct: CountryTerrain, batch: LowPolyBatch, th
       }
 
       // 초원 단독목 · 밭두렁 수목 (아주 드물게)
-      if (!inField && e > 6 && h < ct.snowLine * 0.7 && r2 > 0.982) {
+      if (!inField && e > 6 && h < ct.snowLine * 0.7 && r2 > 0.982 && reserveFeature(si, sj, 'trees')) {
         const s = 0.8 + r0 * 0.4;
         addBroadleaf(batch, x, h - 0.05, z, s, pickColor(ct.variant.trees === 'autumn' ? p.autumn : p.broadleaf, r1), p.trunk);
       }

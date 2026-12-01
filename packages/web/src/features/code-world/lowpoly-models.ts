@@ -251,11 +251,10 @@ export function addMiniPolyPark(batch: LowPolyBatch, x: number, y: number, z: nu
   // 공원 벤치 2개
   batch.addBox(x - 1.15, y + 0.26, z + 0.78, 0.65, 0.16, 0.24, '#9c734f');
   batch.addBox(x + 1.15, y + 0.26, z - 0.78, 0.65, 0.16, 0.24, '#9c734f');
-  // 공원 나무 4그루
+  // Leave an open approach to the fountain.
   addLowPolyTree(batch, x - 1.48, y + 0.14, z - 1.42, 0.95, seed);
   addLowPolyTree(batch, x + 1.45, y + 0.14, z + 1.4, 0.85, seed + 1);
-  addLowPolyTree(batch, x + 1.45, y + 0.14, z - 1.38, 0.78, seed + 2);
-  addLowPolyTree(batch, x - 1.45, y + 0.14, z + 1.38, 0.72, seed + 3);
+  if (seed % 2 === 0) addLowPolyTree(batch, x + 1.45, y + 0.14, z - 1.38, 0.78, seed + 2);
 }
 
 /** 도시 외곽 장식용 소형 주거 주택 (클릭 비대상, 코드 건물보다 아담한 MiniPoly 1층 박공 주택) */
