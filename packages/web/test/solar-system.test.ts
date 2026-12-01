@@ -5,6 +5,7 @@ import {
   buildSolarSystemRenderModels,
   computePlanetRadius,
 } from '../src/features/solar-system/solar-model.js';
+import { buildWorldMapLayout, worldToHex } from '../src/features/world-map/map-layout.js';
 
 function makeService(id: string, name: string, category: ExternalService['category']): ExternalService {
   return {
@@ -52,6 +53,31 @@ function makePlanet(services: ExternalService[]): SolarPlanetSummary {
 }
 
 describe('Solar System & External Service Satellites model', () => {
+  it('builds repeatable inland relief while keeping coasts and ship routes at sea level', () => {
+    const models = buildSolarSystemRenderModels({
+      satelliteGroupThreshold: 4,
+      planets: [{ ...makePlanet([makeService('port', 'Test port', 'data')]), fileCount: 700 }],
+    });
+    const layout = buildWorldMapLayout(models);
+    const [continent] = layout.continents;
+    expect(buildWorldMapLayout(models)).toEqual(layout);
+    expect(continent!.maxElevation).toBeGreaterThanOrEqual(0.8);
+    expect(new Set(continent!.land.map((tile) => tile.elevation)).size).toBeGreaterThan(4);
+    const byCell = new Map(continent!.land.map((tile) => [`${tile.q},${tile.r}`, tile]));
+    const neighboringCells = [[1, 0], [1, -1], [0, -1], [-1, 0], [-1, 1], [0, 1]] as const;
+    for (const tile of continent!.land) {
+      if (neighboringCells.some(([q, r]) => !byCell.has(`${tile.q + q},${tile.r + r}`))) {
+        expect(tile.elevation).toBe(0);
+      }
+    }
+    expect(continent!.harbors).toHaveLength(1);
+    expect(continent!.hqRoute.length).toBeGreaterThan(2);
+    for (const point of continent!.hqRoute) {
+      const { q, r } = worldToHex(point.x, point.z);
+      expect(byCell.has(`${q},${r}`)).toBe(false);
+    }
+  });
+
   it('applies logarithmic radius clamping so huge and tiny projects stay visually balanced', () => {
     const tiny = computePlanetRadius(0);
     const medium = computePlanetRadius(50);

@@ -40,11 +40,11 @@ export interface WorldMapScene {
 
 const ROT_STEP = Math.PI / 3;
 
-function tileMatrix(t: PlacedTile, y = 0, scale = 1): THREE.Matrix4 {
+function tileMatrix(t: PlacedTile, y = t.elevation ?? 0, heightScale = 1): THREE.Matrix4 {
   return new THREE.Matrix4().compose(
     new THREE.Vector3(t.x, y, t.z),
     new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), t.rot * ROT_STEP),
-    new THREE.Vector3(scale, 1, scale),
+    new THREE.Vector3(1, heightScale, 1),
   );
 }
 
@@ -81,16 +81,18 @@ function buildContinent(pack: MapAssetPack, c: ContinentModel): { handle: Contin
   const group = new THREE.Group();
   group.userData = { pickType: 'planet', projectId: c.projectId };
   const inst = new HexInstancer();
+  const foundation = pack.hex.get('stone') ?? pack.hex.get('dirt');
   const harborTiles = new Set(c.harbors.map((h) => `${h.x.toFixed(3)},${h.z.toFixed(3)}`));
   for (const t of c.land) {
     if (harborTiles.has(`${t.x.toFixed(3)},${t.z.toFixed(3)}`)) continue;
+    if (t.elevation) inst.add(foundation, tileMatrix(t, 0, t.elevation / LAND_TILE_HEIGHT));
     inst.add(pack.hex.get(t.asset) ?? pack.hex.get('grass'), tileMatrix(t));
   }
   for (const t of c.shallows) inst.add(pack.hex.get('water'), tileMatrix(t));
   group.add(inst.build());
 
   const flag = makeFlag(c.model.biome.land);
-  flag.position.set(c.capital.x + 0.18, LAND_TILE_HEIGHT + 0.35, c.capital.z - 0.12);
+  flag.position.set(c.capital.x + 0.18, LAND_TILE_HEIGHT + c.capital.elevation + 0.35, c.capital.z - 0.12);
   group.add(flag);
 
   const ring = makeRing();
@@ -143,7 +145,7 @@ function buildContinent(pack: MapAssetPack, c: ContinentModel): { handle: Contin
     handle: {
       projectId: c.projectId,
       group,
-      center: new THREE.Vector3(c.centerX, LAND_TILE_HEIGHT, c.centerZ),
+      center: new THREE.Vector3(c.centerX, LAND_TILE_HEIGHT + c.maxElevation, c.centerZ),
       radius: c.radius,
       ring,
       flag,
