@@ -1,3 +1,4 @@
+import { createTerrainClusterLimiter } from '../terrain-clusters';
 import type { CelestialArchetype, SolarPlanetRenderModel } from '../solar-system/solar-model';
 import type { HexAssetName, HexTileName } from './map-assets';
 
@@ -224,6 +225,12 @@ function createTerrainField(seed: number, count: number) {
   };
 }
 
+const TERRAIN_FEATURES: Partial<Record<HexTileName, string>> = {
+  'grass-forest': 'trees', 'dirt-lumber': 'trees', 'sand-desert': 'trees',
+  stone: 'rocks', 'stone-hill': 'rocks', 'stone-mountain': 'rocks',
+  'stone-rocks': 'rocks', 'sand-rocks': 'rocks', 'grass-hill': 'hills',
+};
+
 type LocalTile = Omit<PlacedTile, 'x' | 'z' | 'elevation'> & { elevation: number };
 
 function buildCity(land: Map<string, LocalTile>, depth: Map<string, number>, lotCount: number) {
@@ -235,6 +242,7 @@ function buildCity(land: Map<string, LocalTile>, depth: Map<string, number>, lot
   capital.district = 'plaza';
   const lots = [capital];
   const streets: Array<{ from: LocalTile; to: LocalTile }> = [];
+  const reserveDistrict = createTerrainClusterLimiter(DIRS);
   const level = Math.min(capital.elevation, 0.48);
   capital.asset = 'stone';
   capital.elevation = level;
@@ -253,7 +261,9 @@ function buildCity(land: Map<string, LocalTile>, depth: Map<string, number>, lot
     if (!next) break;
     const { from, to } = next;
     const distance = hexDist(capital.q, capital.r, to.q, to.r);
-    to.district = distance <= 1 || lots.length % 5 === 0 ? 'commercial' : lots.length % 7 === 0 ? 'industrial' : 'residential';
+    const preferred = distance <= 1 || lots.length % 5 === 0 ? 'commercial' : lots.length % 7 === 0 ? 'industrial' : 'residential';
+    const alternatives = [preferred, 'residential', 'commercial', 'industrial'] as const;
+    to.district = alternatives.find((district) => reserveDistrict(to.q, to.r, district)) ?? 'plaza';
     to.asset = to.district === 'residential' ? 'dirt' : 'stone';
     to.elevation = level;
     lots.push(to);
@@ -273,6 +283,7 @@ function buildContinentLocal(model: SolarPlanetRenderModel, cells: Array<{ q: nu
 
   const lotCount = Math.min(Math.ceil(count * 0.23), 6 + model.civilizationTier * 10 + Math.round(Math.log2(model.summary.cityCount + 1) * 2));
   const land = new Map<string, LocalTile>();
+  const reserveFeature = createTerrainClusterLimiter(DIRS);
   for (const c of cells) {
     const d = depth.get(key(c.q, c.r)) ?? 0;
     const { relief, patch } = field(c.q, c.r);
@@ -285,6 +296,10 @@ function buildContinentLocal(model: SolarPlanetRenderModel, cells: Array<{ q: nu
     if (asset === 'grass' && d > 0 && patch > 0.79) asset = 'grass-forest';
     if (asset === 'dirt-lumber' && patch < 0.69) asset = 'dirt';
     if (asset === 'sand-desert' && patch < 0.62) asset = 'sand';
+    const kind = TERRAIN_FEATURES[asset];
+    if (kind && !reserveFeature(c.q, c.r, kind)) {
+      asset = model.biome.archetype === 'desert' || d === 0 ? 'sand' : patch < 0.5 ? 'dirt' : 'grass';
+    }
     land.set(key(c.q, c.r), { ...c, asset, elevation, rot: Math.floor(rand() * 6) });
   }
 

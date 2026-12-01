@@ -6,6 +6,8 @@ import {
   computePlanetRadius,
 } from '../src/features/solar-system/solar-model.js';
 import { buildWorldMapLayout, worldToHex } from '../src/features/world-map/map-layout.js';
+import { createTerrainClusterLimiter, SQUARE_NEIGHBORS } from '../src/features/terrain-clusters.js';
+import { buildContinentHorizon } from '../src/features/code-world/continent-horizon.js';
 
 function makeService(id: string, name: string, category: ExternalService['category']): ExternalService {
   return {
@@ -57,6 +59,30 @@ function makePlanet(services: ExternalService[]): SolarPlanetSummary {
 }
 
 describe('Solar System & External Service Satellites model', () => {
+  it('rejects a fourth connected feature, including when placement joins two clusters', () => {
+    const reserve = createTerrainClusterLimiter(SQUARE_NEIGHBORS);
+    expect(reserve(0, 0, 'trees')).toBe(true);
+    expect(reserve(0, 1, 'trees')).toBe(true);
+    expect(reserve(2, 0, 'trees')).toBe(true);
+    expect(reserve(1, 0, 'trees')).toBe(false);
+    expect(reserve(1, 0, 'rocks')).toBe(true);
+  });
+
+  it('uses other real map continents for distant scenery, excluding the active continent', () => {
+    const home = makePlanet([]);
+    const island = { ...makePlanet([]), projectId: 'prj_2', orbitIndex: 2, project: { ...home.project, id: 'prj_2', slug: 'other' } };
+    const map = buildWorldMapLayout(buildSolarSystemRenderModels({ satelliteGroupThreshold: 4, planets: [home, island] }));
+    const bounds = { minX: -90, maxX: 90, minZ: -100, maxZ: 100 };
+    const horizon = buildContinentHorizon(map, home.project.slug, bounds, 0);
+    expect(horizon?.geometry.getAttribute('position').count).toBe(16 * 3);
+    horizon?.geometry.computeBoundingBox();
+    const box = horizon!.geometry.boundingBox!;
+    expect(Math.hypot(box.getCenter(box.min.clone()).x, box.getCenter(box.min.clone()).z)).toBeGreaterThan(200);
+    horizon?.geometry.dispose();
+    horizon?.material.dispose();
+    expect(buildContinentHorizon(map, 'missing', bounds, 0)).toBeNull();
+  });
+
   it('builds repeatable inland relief while keeping coasts and ship routes at sea level', () => {
     const models = buildSolarSystemRenderModels({
       satelliteGroupThreshold: 4,

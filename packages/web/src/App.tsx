@@ -101,7 +101,7 @@ export const App: React.FC = () => {
         {space === 'library' ? (
           <LibrarySpace />
         ) : inGroup ? (
-          <ProjectGroupView group={inGroup} onOpenProject={enterProjectCodeWorld} onBack={() => setActiveView('solar')} />
+          <ProjectGroupView group={inGroup} solarOverview={solarData} onOpenProject={enterProjectCodeWorld} onBack={() => setActiveView('solar')} />
         ) : space === 'workspace' ? (
           <>
             <OfficeView />

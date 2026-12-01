@@ -1,3 +1,4 @@
+import type { SolarSystemOverview } from '@devatlas/shared';
 import { useEffect, useMemo, useState } from 'react';
 import { useQueries } from '@tanstack/react-query';
 import { ChevronRight } from 'lucide-react';
@@ -15,11 +16,12 @@ const PREVIEW_OPTIONS = { allowedEdgeKinds: new Set<never>() };
 
 interface ProjectGroupViewProps {
   group: SolarProjectGroup;
+  solarOverview?: SolarSystemOverview;
   onOpenProject: (slug: string) => void;
   onBack: () => void;
 }
 
-export function ProjectGroupView({ group, onOpenProject, onBack }: ProjectGroupViewProps) {
+export function ProjectGroupView({ group, solarOverview, onOpenProject, onBack }: ProjectGroupViewProps) {
   const biome = PLANET_BIOMES[group.anchor.biomeIndex % PLANET_BIOMES.length]!;
   const [timeOfDay] = useState(readTimeOfDayPreference);
   const graphs = useQueries({
@@ -70,6 +72,8 @@ export function ProjectGroupView({ group, onOpenProject, onBack }: ProjectGroupV
         <div className="flex h-full items-center justify-center bg-[var(--bg)] text-[var(--fg-2)]">도시 배치를 불러오는 중…</div>
       ) : <CodeWorldCanvas
         world={world}
+        solarOverview={solarOverview}
+        continentSlug={group.anchor.project.slug}
         planetBiome={biome}
         projectName={group.name}
         projectColor={biome.land}
