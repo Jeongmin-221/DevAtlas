@@ -13,6 +13,7 @@ import { LibrarySpace } from './features/knowledge/LibrarySpace';
 import { SolarSystemView } from './features/solar-system/SolarSystemView';
 import { getSolarProjectGroups } from './features/solar-system/solar-model';
 import { WorkspaceHome } from './features/workspace/WorkspaceHome';
+import { useStationStore } from './features/workspace/station-store';
 import { WikiSheet } from './features/wiki/WikiView';
 import { applyTheme, spaceOf, useWorkspaceStore } from './stores/workspace';
 
@@ -31,6 +32,8 @@ export const App: React.FC = () => {
   const jumpToProjectCodeNode = useWorkspaceStore((s) => s.jumpToProjectCodeNode);
   const openProjectLibrary = useWorkspaceStore((s) => s.openProjectLibrary);
   const theme = useWorkspaceStore((s) => s.theme);
+  const goSpace = useWorkspaceStore((s) => s.goSpace);
+  const pickStation = useStationStore((s) => s.pick);
 
   useEffect(() => applyTheme(theme), [theme]);
 
@@ -89,11 +92,10 @@ export const App: React.FC = () => {
 
   return (
     <div className="relative h-full overflow-hidden bg-[var(--bg)] text-[var(--fg)]">
-      <div key={inWorld ? `world:${selectedProjectSlug}` : inGroup ? `group:${inGroup.anchor.project.slug}` : space} className="anim-fade absolute inset-0">
+      {/* 태양계와 작업공간은 같은 우주 장면을 공유한다: 작업공간으로 가면 카메라가 정거장으로 이동 */}
+      <div key={inWorld ? `world:${selectedProjectSlug}` : inGroup ? `group:${inGroup.anchor.project.slug}` : space === 'library' ? 'library' : 'cosmos'} className="anim-fade absolute inset-0">
         {space === 'library' ? (
           <LibrarySpace />
-        ) : space === 'workspace' ? (
-          <WorkspaceHome />
         ) : inGroup ? (
           <ProjectGroupView group={inGroup} onOpenProject={enterProjectCodeWorld} onBack={() => setActiveView('solar')} />
         ) : inWorld ? (
@@ -102,13 +104,23 @@ export const App: React.FC = () => {
             {activeView === 'wiki' && <WikiSheet projectSlug={selectedProjectSlug} />}
           </>
         ) : (
-          <SolarSystemView
-            isAdmin={isAdmin}
-            onOpenNewProject={() => setNewProjectOpen(true)}
-            onEnterCodeWorld={(slug) => groups.has(slug) ? openProjectGroup(slug) : enterProjectCodeWorld(slug)}
-            onJumpToProjectNode={jumpToProjectCodeNode}
-            onOpenProjectLibrary={openProjectLibrary}
-          />
+          <>
+            <SolarSystemView
+              isAdmin={isAdmin}
+              onOpenNewProject={() => setNewProjectOpen(true)}
+              onEnterCodeWorld={(slug) => groups.has(slug) ? openProjectGroup(slug) : enterProjectCodeWorld(slug)}
+              onJumpToProjectNode={jumpToProjectCodeNode}
+              onOpenProjectLibrary={openProjectLibrary}
+              stationMode={space === 'workspace'}
+              onOpenStation={() => goSpace('workspace')}
+              onPickProject={(projectId) => pickStation(projectId)}
+              onPickRun={(sessionId, projectId) => {
+                pickStation(projectId, sessionId);
+                goSpace('workspace');
+              }}
+            />
+            {space === 'workspace' && <WorkspaceHome />}
+          </>
         )}
       </div>
 

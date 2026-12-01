@@ -27,3 +27,9 @@ CC0 원문: http://creativecommons.org/publicdomain/zero/1.0/
   팔레트 텍스처는 로드 시 따뜻한 사암 톤으로 색 재매핑, 노드 `(%ignore)`(편집용 보조 큐브)는 렌더링하지 않는다.
 - 실제 지식 자료 1건 = 책 1권(직접 만든 인스턴스 책 모형). 분류별 구획의 실제 책장 선반 높이에 꽂힌다.
 - Nature Kit 나무(`tree_oak`·`tree_detailed`·`tree_pineRoundA`)를 도서관 정원에 사용(도서관 스케일에서는 비율 문제가 없음).
+
+## 작업 정거장 (2026-12-01)
+- `space/`: Space Kit 2.0 (https://kenney.nl/assets/space-kit, CC0, `LICENSE.txt` 동봉) 중 9종 — 갑판(platform_large), 관제 돔(hangar_roundGlass), 격납고(hangar_smallA), 안테나(satelliteDish_large), 발전기(machine_generatorLarge), 무선 중계기(machine_wireless), 통로(corridor_window·corridor_end), 트러스(structure_detailed).
+  금속 재질(환경맵 없는 우주에서 검게 보임)을 이름 기준으로 밝은 비금속 팔레트로 교체하고, 내보내기 시 붙은 노드 오프셋 (2, 0, 1.5)은 로드할 때 원점으로 되돌린다.
+  정거장 아래 선체·궤도 링·표지등은 직접 만든 절차적 모델.
+- 작업 셔틀 기체는 Quaternius Spaceships Pack(CC0) — `../quaternius/spaceships/` 참고.
