@@ -10,7 +10,7 @@ export type CodeWorldEscapeAction =
 
 export type GraphViewEscapeAction = 'close-popover' | 'clear-node' | 'go-back' | 'none';
 
-export type Library3DEscapeAction = 'close-floor' | 'go-back' | 'none';
+export type Library3DEscapeAction = 'close-shelf' | 'close-floor' | 'go-back' | 'none';
 
 export function isPlainEscapeEvent(
   event: Pick<KeyboardEvent, 'key' | 'repeat' | 'isComposing' | 'defaultPrevented' | 'ctrlKey' | 'metaKey' | 'altKey'>,
@@ -60,9 +60,11 @@ export function resolveGraphViewEscapeAction(state: {
 }
 
 export function resolveLibrary3DEscapeAction(state: {
+  hasOpenShelf: boolean;
   hasSelectedFloor: boolean;
   canGoBack: boolean;
 }): Library3DEscapeAction {
+  if (state.hasOpenShelf) return 'close-shelf';
   if (state.hasSelectedFloor) return 'close-floor';
   if (state.canGoBack) return 'go-back';
   return 'none';

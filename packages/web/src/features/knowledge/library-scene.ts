@@ -422,11 +422,12 @@ export interface WingAnchor {
 
 export interface BookInstanceRef {
   itemId: string;
+  wingId: string;
   base: THREE.Matrix4;
 }
 
 /** 층마다 하나의 실제 자료 책 InstancedMesh (userData.bookRefs[instanceId] → 지식 id) */
-export type BookMesh = THREE.InstancedMesh & { userData: { pickType: 'book'; bookRefs: BookInstanceRef[]; ownsResources: true } };
+export type BookMesh = THREE.InstancedMesh & { userData: { pickType: 'book'; floorNumber: number; bookRefs: BookInstanceRef[]; ownsResources: true } };
 
 export interface LibraryInteriorBuild {
   group: THREE.Group;
@@ -484,8 +485,17 @@ export function buildLibraryInterior(
     fg.userData.cutFloor = floor.floorNumber;
     group.add(fg);
     const placer = new Placer(pack);
-    const realBooks: Array<{ m: THREE.Matrix4; color: THREE.Color; itemId: string }> = [];
+    const realBooks: Array<{ m: THREE.Matrix4; color: THREE.Color; itemId: string; wingId: string }> = [];
     const fillerBooks: Array<{ m: THREE.Matrix4; color: THREE.Color }> = [];
+
+    const registerShelf = (style: string, x: number, z: number, rotation: number, wingId: string) => {
+      const size = placer.size(style).multiplyScalar(FURN_S);
+      const hit = boxAt(size.x, size.y, size.z, hitMat, x, y0 + size.y / 2, z);
+      hit.rotation.y = rotation;
+      hit.userData = { pickType: 'shelf', floorNumber: floor.floorNumber, wingId };
+      fg.add(hit);
+      pickables.push(hit);
+    };
 
     // 바닥(나무 마루) + 슬래브 측면 + 천장면
     const slab = new THREE.Mesh(new THREE.BoxGeometry(BLDG_W - 0.1, 0.3, BLDG_D - 0.1), [slabSide, slabSide, floorMat, ceilingMat, slabSide, slabSide]);
@@ -520,6 +530,7 @@ export function buildLibraryInterior(
     for (const lz of [-2.7, -0.55, 1.6]) {
       const lx = -BLDG_W / 2 + 0.32 + BOOKCASE_D / 2;
       placer.place('bookcaseClosedWide', lx, y0, lz, Math.PI / 2, FURN_S);
+      if (floor.wings[0]) registerShelf('bookcaseClosedWide', lx, lz, Math.PI / 2, floor.wings[0].id);
       const m = new THREE.Matrix4().compose(
         new THREE.Vector3(lx, y0, lz),
         new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI / 2),
@@ -534,17 +545,10 @@ export function buildLibraryInterior(
     floor.wings.forEach((wing, wIdx) => {
       const wx = INNER_L + span * (wIdx + 0.5);
       const isWingSel = isSel && opts.selectedWingId === wing.id;
-      buildWing(placer, wing, wx, y0, span, theme, r, realBooks, fillerBooks, opts, overflowByWing, isWingSel);
+      buildWing(placer, wing, wx, y0, span, theme, r, realBooks, fillerBooks, opts, overflowByWing, isWingSel, (style, x, z) => registerShelf(style, x, z, 0, wing.id));
 
       // 구획 경계: 작은 화분
       if (wIdx > 0) placer.place(theme === 'archive' ? 'plantSmall2' : 'plantSmall3', wx - span / 2, y0, -BLDG_D / 2 + 0.75, 0, FURN_S * 1.4);
-
-      // 구획 클릭 히트박스 (보이지 않음, 드로우콜 없음)
-      const hit = new THREE.Mesh(new THREE.BoxGeometry(span - 0.2, FLOOR_H - 0.35, BLDG_D - 0.6), hitMat);
-      hit.position.set(wx, y0 + (FLOOR_H - 0.35) / 2, 0.1);
-      hit.userData = { pickType: 'wing', floorNumber: floor.floorNumber, wingId: wing.id };
-      fg.add(hit);
-      pickables.push(hit);
 
       wingAnchors.push({
         wingId: wing.id,
@@ -587,10 +591,10 @@ export function buildLibraryInterior(
       realBooks.forEach((b, i) => {
         books.setMatrixAt(i, b.m);
         books.setColorAt(i, b.color);
-        refs.push({ itemId: b.itemId, base: b.m.clone() });
+        refs.push({ itemId: b.itemId, wingId: b.wingId, base: b.m.clone() });
       });
       books.receiveShadow = true;
-      books.userData = { pickType: 'book', bookRefs: refs, ownsResources: true };
+      books.userData = { pickType: 'book', floorNumber: floor.floorNumber, bookRefs: refs, ownsResources: true };
       books.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       books.computeBoundingSphere();
       fg.add(books);
@@ -629,7 +633,8 @@ function fillBookcase(
   fillerBooks: Array<{ m: THREE.Matrix4; color: THREE.Color }>,
   real?: {
     queue: { items: KnowledgeItem[]; idx: number };
-    realBooks: Array<{ m: THREE.Matrix4; color: THREE.Color; itemId: string }>;
+    realBooks: Array<{ m: THREE.Matrix4; color: THREE.Color; itemId: string; wingId: string }>;
+    wingId: string;
     colorOfItem: (item: KnowledgeItem) => string;
   },
 ): void {
@@ -650,7 +655,7 @@ function fillBookcase(
           new THREE.Quaternion(),
           new THREE.Vector3(t * 0.92, h, BOOKCASE_D * 0.72),
         );
-        real.realBooks.push({ m: caseMatrix.clone().multiply(local), color: new THREE.Color(real.colorOfItem(item)), itemId: item.id });
+        real.realBooks.push({ m: caseMatrix.clone().multiply(local), color: new THREE.Color(real.colorOfItem(item)), itemId: item.id, wingId: real.wingId });
         real.queue.idx += 1;
         x += t;
         continue;
@@ -684,11 +689,12 @@ function buildWing(
   span: number,
   theme: FloorTheme,
   r: () => number,
-  realBooks: Array<{ m: THREE.Matrix4; color: THREE.Color; itemId: string }>,
+  realBooks: Array<{ m: THREE.Matrix4; color: THREE.Color; itemId: string; wingId: string }>,
   fillerBooks: Array<{ m: THREE.Matrix4; color: THREE.Color }>,
   opts: LibraryInteriorOptions,
   overflowByWing: Map<string, number>,
   isWingSel: boolean,
+  registerShelf: (style: string, x: number, z: number) => void,
 ): void {
   const items = [...wing.items].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const layout = layoutWingShelves(span, items.length);
@@ -698,7 +704,10 @@ function buildWing(
   // 책장 목록(배치 순서 = 책 채우는 순서): 벽면 → 독립 열
   const cases: Array<{ x: number; z: number }> = layout.wallCases.map((dx) => ({ x: wx + dx, z: wallZ }));
   layout.freeCases.forEach((dx) => cases.push({ x: wx + dx, z: -0.9 }));
-  for (const c of cases) placer.place(caseKey, c.x, y0, c.z, 0, FURN_S);
+  for (const c of cases) {
+    placer.place(caseKey, c.x, y0, c.z, 0, FURN_S);
+    registerShelf(caseKey, c.x, c.z);
+  }
 
   // 책 꽂기: 실제 자료부터, 남은 칸은 장식 책으로 채움 (빈 도서관도 완성된 서가로 보이게)
   const queue = { items, idx: 0 };
@@ -706,6 +715,7 @@ function buildWing(
     fillBookcase(new THREE.Matrix4().makeTranslation(c.x, y0, c.z), SHELF_LEVELS, SHELF_INNER_HALF, r, fillerBooks, {
       queue,
       realBooks,
+      wingId: wing.id,
       colorOfItem: opts.colorOfItem,
     });
   }
@@ -718,6 +728,7 @@ function buildWing(
     for (const sx of [-1, 1]) {
       const ox = wx + sx * (usedHalf + openW / 2 + 0.05);
       placer.place('bookcaseOpen', ox, y0, wallZ, 0, FURN_S);
+      registerShelf('bookcaseOpen', ox, wallZ);
       fillBookcase(new THREE.Matrix4().makeTranslation(ox, y0, wallZ), OPEN_SHELF_LEVELS, OPEN_SHELF_INNER_HALF, r, fillerBooks);
     }
   }

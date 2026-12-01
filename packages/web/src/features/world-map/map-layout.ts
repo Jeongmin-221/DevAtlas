@@ -66,6 +66,8 @@ export interface ContinentModel {
   maxElevation: number;
   /** 도시 도로: 수도에서 뻗어 나가는 나무 모양 (끝점마다 타일 높이) */
   streets: Array<{ from: HexCell & { elevation: number }; to: HexCell & { elevation: number } }>;
+  /** 짧은 막다른 갈래. 건물 배치에는 사용하지 않는다. */
+  sideStreets: ContinentModel['streets'];
   /** 항구 ↔ 도시 연결 도로 (도시 쪽에서 항구 쪽으로) */
   harborRoads: Array<{ from: HexCell & { elevation: number }; to: HexCell & { elevation: number } }>;
   harbors: HarborModel[];
@@ -259,6 +261,55 @@ function limitTerrainDecorations(tiles: ReadonlyArray<Pick<PlacedTile, 'q' | 'r'
 
 type LocalTile = Omit<PlacedTile, 'x' | 'z' | 'elevation'> & { elevation: number };
 
+type LocalStreet = { from: LocalTile; to: LocalTile };
+const OPEN_STREET_GROUND: ReadonlySet<HexAssetName> = new Set(['grass', 'dirt', 'sand', 'stone']);
+
+function buildSideStreet(
+  land: ReadonlyMap<string, LocalTile>,
+  depth: ReadonlyMap<string, number>,
+  streets: LocalStreet[],
+  dock: LocalTile,
+): LocalStreet[] {
+  if (streets.length < 9) return [];
+
+  // Prefer a junction on a developed stretch and fall back to a turn at its edge.
+  const parents = new Map<LocalTile, LocalTile>();
+  const steps = new Map<LocalTile, number>();
+  const junctions = new Set<LocalTile>();
+  for (const { from, to } of streets) {
+    parents.set(to, from);
+    steps.set(to, (steps.get(from) ?? 0) + 1);
+    junctions.add(from);
+  }
+  let best: LocalStreet[] = [];
+  let bestScore = -Infinity;
+
+  const vacantNeighbor = (tile: LocalTile, dq: number, dr: number) => {
+    const cell = key(tile.q + dq, tile.r + dr);
+    const next = land.get(cell);
+    return next && !next.district && OPEN_STREET_GROUND.has(next.asset)
+      && (depth.get(cell) ?? 0) > 0 && hexDist(dock.q, dock.r, next.q, next.r) > 1
+      && Math.abs(next.elevation - tile.elevation) <= 0.33 ? next : null;
+  };
+  for (const from of steps.keys()) {
+    const previous = parents.get(from);
+    for (const [dq, dr] of DIRS) {
+      if (previous && from.q - previous.q === dq && from.r - previous.r === dr) continue;
+      const first = vacantNeighbor(from, dq, dr);
+      if (!first) continue;
+      const second = vacantNeighbor(first, dq, dr);
+      const score = (junctions.has(from) ? 6 : 0) + (second ? 3 : 0)
+        + (steps.get(from) ?? 0) * 0.25 - Math.abs(first.elevation - from.elevation);
+      if (score > bestScore) {
+        best = [{ from, to: first }];
+        if (second) best.push({ from: first, to: second });
+        bestScore = score;
+      }
+    }
+  }
+  return best;
+}
+
 function buildCity(land: Map<string, LocalTile>, depth: Map<string, number>, lotCount: number) {
   const siteScore = (tile: LocalTile) => {
     const { x, z } = hexToWorld(tile.q, tile.r);
@@ -344,7 +395,7 @@ function buildCity(land: Map<string, LocalTile>, depth: Map<string, number>, lot
       tile.elevation = level;
     }
   }
-  return { capital, streets, harborRoads: [{ from: portCity, to: dock }], port: { q: dock.q, r: dock.r, city: portCity } };
+  return { capital, streets, sideStreets: buildSideStreet(land, depth, streets, dock), harborRoads: [{ from: portCity, to: dock }], port: { q: dock.q, r: dock.r, city: portCity } };
 }
 
 /** 프로젝트 하나 = 대륙 하나: 이미 정해진 칸(씨앗 기준 로컬 좌표)에 지형 · 도시 · 항구를 입힌다 */
@@ -373,7 +424,7 @@ function buildContinentLocal(model: SolarPlanetRenderModel, cells: Array<{ q: nu
     land.set(key(c.q, c.r), { ...c, asset, elevation, rot: Math.floor(rand() * 6) });
   }
 
-  const { capital, streets, harborRoads, port } = buildCity(land, depth, lotCount);
+  const { capital, streets, sideStreets, harborRoads, port } = buildCity(land, depth, lotCount);
 
   // 얕은 바다: 대륙을 한 겹 두르는 물 타일
   const landSet = new Set(cells.map((c) => key(c.q, c.r)));
@@ -393,7 +444,7 @@ function buildContinentLocal(model: SolarPlanetRenderModel, cells: Array<{ q: nu
 
   const finalLand = [...land.values()];
   limitTerrainDecorations(finalLand);
-  return { land: finalLand, shallow: [...shallow.values()], capital, streets, harborRoads, port, radius: maxR + 0.6, landSet };
+  return { land: finalLand, shallow: [...shallow.values()], capital, streets, sideStreets, harborRoads, port, radius: maxR + 0.6, landSet };
 }
 
 /**
@@ -616,6 +667,10 @@ export function buildWorldMapLayout(planets: SolarPlanetRenderModel[], screenAsp
       cellsOf[i]!.map((c) => ({ q: c.q - seed.q, r: c.r - seed.r })),
     );
     const toWorld = (q: number, r: number) => ({ q: q + seed.q, r: r + seed.r, ...hexToWorld(q + seed.q, r + seed.r) });
+    const toWorldStreet = ({ from, to }: LocalStreet) => ({
+      from: { ...toWorld(from.q, from.r), elevation: from.elevation },
+      to: { ...toWorld(to.q, to.r), elevation: to.elevation },
+    });
     const land: PlacedTile[] = local.land.map((t) => ({ ...t, ...toWorld(t.q, t.r) }));
     for (const tile of land) allLand.add(key(tile.q, tile.r));
     for (const t of local.shallow) {
@@ -649,14 +704,9 @@ export function buildWorldMapLayout(planets: SolarPlanetRenderModel[], screenAsp
       shallows: [],
       capital: { x: cap.x, z: cap.z, elevation: local.capital.elevation },
       maxElevation,
-      streets: local.streets.map(({ from, to }) => ({
-        from: { ...toWorld(from.q, from.r), elevation: from.elevation },
-        to: { ...toWorld(to.q, to.r), elevation: to.elevation },
-      })),
-      harborRoads: local.harborRoads.map(({ from, to }) => ({
-        from: { ...toWorld(from.q, from.r), elevation: from.elevation },
-        to: { ...toWorld(to.q, to.r), elevation: to.elevation },
-      })),
+      streets: local.streets.map(toWorldStreet),
+      sideStreets: local.sideStreets.map(toWorldStreet),
+      harborRoads: local.harborRoads.map(toWorldStreet),
       harbors: [],
       port,
       hqRoute: [],

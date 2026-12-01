@@ -76,9 +76,10 @@ describe('Esc 뒤로가기 판별', () => {
   });
 
   it('3D 도서관에서는 열린 층을 먼저 닫고, 전체 보기에서 이전 공간으로 돌아간다', () => {
-    expect(resolveLibrary3DEscapeAction({ hasSelectedFloor: true, canGoBack: true })).toBe('close-floor');
-    expect(resolveLibrary3DEscapeAction({ hasSelectedFloor: false, canGoBack: true })).toBe('go-back');
-    expect(resolveLibrary3DEscapeAction({ hasSelectedFloor: false, canGoBack: false })).toBe('none');
+    expect(resolveLibrary3DEscapeAction({ hasOpenShelf: true, hasSelectedFloor: true, canGoBack: true })).toBe('close-shelf');
+    expect(resolveLibrary3DEscapeAction({ hasOpenShelf: false, hasSelectedFloor: true, canGoBack: true })).toBe('close-floor');
+    expect(resolveLibrary3DEscapeAction({ hasOpenShelf: false, hasSelectedFloor: false, canGoBack: true })).toBe('go-back');
+    expect(resolveLibrary3DEscapeAction({ hasOpenShelf: false, hasSelectedFloor: false, canGoBack: false })).toBe('none');
   });
 });
 

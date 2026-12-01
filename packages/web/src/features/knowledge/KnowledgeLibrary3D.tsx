@@ -25,7 +25,6 @@ import {
 import {
   populateKnowledgeLibrary,
   type PopulatedLibraryFloor,
-  type PopulatedLibraryWing,
 } from './knowledge-library-model';
 
 interface KnowledgeLibrary3DProps {
@@ -112,6 +111,7 @@ export const KnowledgeLibrary3D: React.FC<KnowledgeLibrary3DProps> = ({
   const quality = useMemo(detectQuality, []);
 
   const [selectedFloorNum, setSelectedFloorNum] = useState<number | null>(null);
+  const [shelfOpen, setShelfOpen] = useState(false);
   const [selectedWingId, setSelectedWingId] = useState<string | null>(null);
   const [pack, setPack] = useState<LibraryAssetPack | null>(null);
   const [packState, setPackState] = useState<'loading' | 'ready' | 'failed'>('loading');
@@ -137,13 +137,17 @@ export const KnowledgeLibrary3D: React.FC<KnowledgeLibrary3DProps> = ({
     [floors, selectedFloorNum],
   );
 
-  const activeWing: PopulatedLibraryWing | null = useMemo(() => {
-    if (!activeFloor) return null;
-    if (selectedWingId) {
-      return activeFloor.wings.find((w) => w.id === selectedWingId) ?? activeFloor.wings[0] ?? null;
-    }
-    return activeFloor.wings[0] ?? null;
-  }, [activeFloor, selectedWingId]);
+  const activeWing = activeFloor?.wings.find((wing) => wing.id === selectedWingId) ?? null;
+  const openShelf = (floor: number, wingId: string) => {
+    setSelectedFloorNum(floor);
+    setSelectedWingId(wingId);
+    setShelfOpen(true);
+  };
+  const viewFloor = (floor: number | null) => {
+    setSelectedFloorNum(floor);
+    setSelectedWingId(null);
+    setShelfOpen(false);
+  };
 
   const sceneRefs = useRef<{
     scene: THREE.Scene;
@@ -272,8 +276,10 @@ export const KnowledgeLibrary3D: React.FC<KnowledgeLibrary3DProps> = ({
       raycaster.setFromCamera(pointer, camera);
       // 숨겨진(단면 위쪽) 층은 제외
       const hits = raycaster.intersectObjects(refs.interior.pickables.filter((o) => o.parent?.visible !== false), false);
-      // 책이 구획 히트박스 안쪽에 있으므로 책을 우선
-      const book = hits.find((h) => h.object.userData.pickType === 'book');
+      // A book inside the nearest shelf can show a tooltip, but never pick through another shelf.
+      const firstShelf = hits.find((h) => h.object.userData.pickType === 'shelf');
+      const book = hits.find((h) => h.object.userData.pickType === 'book'
+        && (!firstShelf || h.object.parent === firstShelf.object.parent && h.distance - firstShelf.distance < 0.55));
       if (book && book.instanceId !== undefined) return { data: book.object.userData, instanceId: book.instanceId, object: book.object };
       const first = hits[0];
       return first ? { data: first.object.userData } : null;
@@ -333,13 +339,11 @@ export const KnowledgeLibrary3D: React.FC<KnowledgeLibrary3DProps> = ({
       const { data } = hit;
       if (data.pickType === 'book' && hit.instanceId !== undefined && hit.object) {
         const ref = (hit.object as BookMesh).userData.bookRefs[hit.instanceId];
-        if (ref) onSelectRef.current(ref.itemId);
-      } else if (data.pickType === 'wing') {
-        setSelectedFloorNum(Number(data.floorNumber));
-        setSelectedWingId(String(data.wingId));
+        if (ref) openShelf(Number(data.floorNumber), ref.wingId);
+      } else if (data.pickType === 'shelf') {
+        openShelf(Number(data.floorNumber), String(data.wingId));
       } else if (data.pickType === 'floor') {
-        setSelectedFloorNum(Number(data.floorNumber));
-        setSelectedWingId(null);
+        viewFloor(Number(data.floorNumber));
       }
     };
 
@@ -446,9 +450,6 @@ export const KnowledgeLibrary3D: React.FC<KnowledgeLibrary3DProps> = ({
       sceneRefs.current = null;
     };
   }, [quality]);
-
-  const onSelectRef = useRef(onSelectKnowledge);
-  onSelectRef.current = onSelectKnowledge;
 
   // 2. 외관·정원 (에셋 팩 준비 후 1회)
   useEffect(() => {
@@ -560,79 +561,44 @@ export const KnowledgeLibrary3D: React.FC<KnowledgeLibrary3DProps> = ({
     }
   }, [selectedFloorNum, floors.length, compact]);
 
-  const closeFloor = () => {
-    setSelectedFloorNum(null);
-    setSelectedWingId(null);
-  };
-
   useEffect(() => {
     if (escapeDisabled) return;
     const onEscape = (event: KeyboardEvent) => {
       if (!isPlainEscapeEvent(event) || isEditableEventTarget(event.target)) return;
       const action = resolveLibrary3DEscapeAction({
+        hasOpenShelf: shelfOpen,
         hasSelectedFloor: selectedFloorNum !== null,
         canGoBack: Boolean(onBack),
       });
       if (action === 'none') return;
       event.preventDefault();
-      if (action === 'close-floor') {
-        setSelectedFloorNum(null);
-        setSelectedWingId(null);
+      if (action === 'close-shelf') {
+        setShelfOpen(false);
+      } else if (action === 'close-floor') {
+        viewFloor(null);
       } else {
         onBack?.();
       }
     };
     window.addEventListener('keydown', onEscape);
     return () => window.removeEventListener('keydown', onEscape);
-  }, [escapeDisabled, onBack, selectedFloorNum]);
+  }, [escapeDisabled, onBack, selectedFloorNum, shelfOpen]);
 
   const hoverItem = hoverBook ? itemsById.get(hoverBook.id) ?? null : null;
   const hoverProj = hoverItem ? projectOf?.(hoverItem) : undefined;
 
-  const shelfList = activeFloor ? (
+  const shelfList = activeFloor && activeWing ? (
     <>
       <div className="flex flex-col gap-2.5 border-b border-[var(--line)] px-4 py-3.5">
         <div className="flex items-center gap-2.5">
           <span className="mono rounded-md px-2 py-0.5 text-[12.5px] font-semibold text-white" style={{ background: activeFloor.accentColor }}>
             {activeFloor.code}
           </span>
-          <span className="flex-1 text-[15px] font-semibold">{activeFloor.title}</span>
-          <span className="dim text-[12.5px] tabular-nums">{activeFloor.totalCount}건</span>
-          <button type="button" className="btn ghost ic h-9 w-9 shrink-0" aria-label="서가 닫기" onClick={closeFloor}>
+          <span className="flex-1 text-[15px] font-semibold">{activeWing.label}</span>
+          <span className="dim text-[12.5px] tabular-nums">{activeWing.items.length}건</span>
+          <button type="button" className="btn ghost ic h-9 w-9 shrink-0" aria-label="서가 닫기" onClick={() => setShelfOpen(false)}>
             <X className="h-4 w-4" />
           </button>
-        </div>
-        {compact && (
-          <div className="seg self-start" role="group" aria-label="층 이동">
-            {floors.map((f) => (
-              <button
-                key={f.code}
-                type="button"
-                className={`mono ${f.floorNumber === activeFloor.floorNumber ? 'on' : ''}`}
-                style={{ height: 34, minWidth: 44, justifyContent: 'center', fontSize: 13 }}
-                onClick={() => {
-                  setSelectedFloorNum(f.floorNumber);
-                  setSelectedWingId(f.wings[0]?.id ?? null);
-                }}
-              >
-                {f.code}
-              </button>
-            ))}
-          </div>
-        )}
-        <div className="flex flex-wrap gap-1.5">
-          {activeFloor.wings.map((wing) => (
-            <button
-              key={wing.id}
-              type="button"
-              className={`chip ${activeWing?.id === wing.id ? 'on' : ''}`}
-              style={{ height: compact ? 34 : 28, fontSize: 12.5 }}
-              onClick={() => setSelectedWingId(wing.id)}
-            >
-              <span className="dot" style={{ background: wing.color }} />
-              {wing.label} <span className="opacity-70 tabular-nums">{wing.items.length}</span>
-            </button>
-          ))}
         </div>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto">
@@ -682,13 +648,13 @@ export const KnowledgeLibrary3D: React.FC<KnowledgeLibrary3DProps> = ({
       )}
 
       {/* 층 안내 (전체 · 5F → 1F): 데스크톱은 층 이름·자료 수까지, 모바일은 층 코드만 */}
-      {!(compact && activeFloor) && (
+      {!(compact && shelfOpen) && (
       <nav
         aria-label="층 이동"
         className="lib-floors absolute left-3.5 z-20 flex flex-col"
         style={{ top: compact ? 'calc(112px + env(safe-area-inset-top))' : '50%', transform: compact ? undefined : 'translateY(-50%)' }}
       >
-        <button type="button" className={`lib-floor ${selectedFloorNum === null ? 'on' : ''} ${compact ? 'compact' : ''}`} onClick={closeFloor}>
+        <button type="button" className={`lib-floor ${selectedFloorNum === null ? 'on' : ''} ${compact ? 'compact' : ''}`} onClick={() => viewFloor(null)}>
           {compact ? '전체' : '전체 보기'}
         </button>
         {[...floors].reverse().map((floor) => (
@@ -698,10 +664,7 @@ export const KnowledgeLibrary3D: React.FC<KnowledgeLibrary3DProps> = ({
             className={`lib-floor ${selectedFloorNum === floor.floorNumber ? 'on' : ''} ${compact ? 'compact' : ''}`}
             title={`${floor.code} ${floor.title} · ${floor.totalCount}건`}
             aria-label={`${floor.code} ${floor.title} ${floor.totalCount}건`}
-            onClick={() => {
-              setSelectedFloorNum(floor.floorNumber);
-              setSelectedWingId(floor.wings[0]?.id ?? null);
-            }}
+            onClick={() => viewFloor(floor.floorNumber)}
           >
             <span className="lib-floor-code" style={{ ['--acc' as string]: floor.accentColor }}>
               {floor.code}
@@ -723,10 +686,10 @@ export const KnowledgeLibrary3D: React.FC<KnowledgeLibrary3DProps> = ({
           <button
             key={l.wingId}
             type="button"
-            tabIndex={-1}
+            aria-label={`${l.label} 책장`}
             className={`lib-wing-tag ${activeWing?.id === l.wingId ? 'on' : ''}`}
             style={{ transform: `translate(${l.x}px, ${l.y}px) translate(-50%, -100%)`, ['--acc' as string]: l.color }}
-            onClick={() => setSelectedWingId(l.wingId)}
+            onClick={() => openShelf(l.floorNumber, l.wingId)}
           >
             {l.label}
             <span className="tabular-nums">{l.count}</span>
@@ -745,7 +708,7 @@ export const KnowledgeLibrary3D: React.FC<KnowledgeLibrary3DProps> = ({
         </div>
       )}
 
-      {activeFloor && (
+      {shelfOpen && activeFloor && activeWing && (
         <div className="pointer-events-none absolute inset-0 z-[32] grid place-items-center px-3 py-6">
           <section
             aria-label="서가"

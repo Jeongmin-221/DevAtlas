@@ -194,7 +194,7 @@ function buildContinent(pack: MapAssetPack, c: ContinentModel): { handle: Contin
   const cityInst = new HexInstancer();
   placeCityBuildings(pack, c, cityInst);
   city.add(cityInst.build());
-  const streets = buildStreetMesh(c.streets);
+  const streets = buildStreetMesh([...c.streets, ...c.sideStreets]);
   if (streets) city.add(streets);
   group.add(city);
   const portRoad = buildStreetMesh(c.harborRoads);

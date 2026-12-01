@@ -32,6 +32,7 @@ import {
 import type { StationLabelAnchor } from '../workspace/station-layer';
 import { useStationStore } from '../workspace/station-store';
 import { disposeMapTree, loadMapAssets, type MapAssetPack } from './map-assets';
+import { advanceMapCamera } from './map-camera';
 import { buildWorldMapLayout, hexToWorld, type WorldMapLayout, mapAspectBucket } from './map-layout';
 import { buildWorldMapScene, type WorldMapScene } from './map-scene';
 import { createHqLayer, HQ_POSITION, type HqLayer } from './hq-layer';
@@ -654,15 +655,7 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
       const refs = sceneRefs.current;
       if (!refs) return;
 
-      const framing = Boolean(refs.camTargetGoal || refs.camPosGoal);
-      if (refs.camTargetGoal) {
-        controls.target.lerp(refs.camTargetGoal, 0.08);
-        if (controls.target.distanceTo(refs.camTargetGoal) < 0.05) refs.camTargetGoal = null;
-      }
-      if (refs.camPosGoal) {
-        camera.position.lerp(refs.camPosGoal, 0.07);
-        if (camera.position.distanceTo(refs.camPosGoal) < 0.1) refs.camPosGoal = null;
-      }
+      const framing = advanceMapCamera(controls.target, camera.position, refs, dt);
       controls.update();
       // At either zoom limit, keep incidental dragging close to the framed point.
       if (refs.panBounds && !stateRef.current.analysisId) {
@@ -1014,9 +1007,9 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
     if (continent) {
       const portrait = Math.min(2.1, Math.max(1, 1.15 / Math.max(0.35, cam.aspect)));
       const dist = Math.max(8.5, continent.radius * 3.7) * portrait;
-      const elev = 0.92;
       const target = new THREE.Vector3(continent.centerX, continent.maxElevation * 0.5, continent.centerZ);
-      const pos = target.clone().add(new THREE.Vector3(0, dist * Math.sin(elev), dist * Math.cos(elev)));
+      const orbitOffset = cam.position.clone().sub(refs.controls.target).setLength(dist);
+      const pos = target.clone().add(orbitOffset);
       // 상세 카드(데스크톱: 우측, 모바일: 하단 시트)에 가리지 않도록 대륙을 화면 좌측/상단으로 비켜 둔다
       const offset = isMobile ? new THREE.Vector3(0, 0, dist * 0.22) : new THREE.Vector3(dist * 0.24, 0, 0);
       refs.camTargetGoal = target.add(offset);
