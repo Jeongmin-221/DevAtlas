@@ -1,4 +1,3 @@
-import { createSceneLighting } from './scene-lighting';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import * as THREE from 'three';
@@ -30,9 +29,11 @@ import {
 import type { StationLabelAnchor } from '../workspace/station-layer';
 import { useStationStore } from '../workspace/station-store';
 import { disposeMapTree, loadMapAssets, type MapAssetPack } from './map-assets';
-import { buildWorldMapLayout, hexToWorld, type WorldMapLayout } from './map-layout';
+import { buildWorldMapLayout, hexToWorld, type WorldMapLayout, mapAspectBucket } from './map-layout';
 import { buildWorldMapScene, type WorldMapScene } from './map-scene';
 import { createHqLayer, HQ_POSITION, type HqLayer } from './hq-layer';
+import { createSceneLighting } from './scene-lighting';
+import { readStoredTimeOfDayMode, TIME_OF_DAY_STORAGE_KEY, type TimeOfDayMode } from '../code-world/world-environment';
 
 type GraphicsQuality = 'high' | 'mobile';
 
@@ -113,6 +114,16 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
     }
   });
   const [showViewOptions, setShowViewOptions] = useState(false);
+  // 시간대: Code World 시간 조절과 같은 저장값을 쓴다 (조명은 scene-lighting이 매번 읽는다)
+  const [timeMode, setTimeMode] = useState<TimeOfDayMode>(readStoredTimeOfDayMode);
+  const changeTimeMode = (mode: TimeOfDayMode) => {
+    setTimeMode(mode);
+    try {
+      window.localStorage.setItem(TIME_OF_DAY_STORAGE_KEY, mode);
+    } catch {
+      /* 저장 실패는 무시 */
+    }
+  };
   const [stageSize, setStageSize] = useState({ w: 1280, h: 800 });
   const isMobile = useIsMobile();
   const [selectedPlanetId, setSelectedPlanetId] = useState<string | null>(null);
@@ -221,8 +232,7 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
   }, []);
 
   // 지도 사각형을 화면 비율에 맞춰 꽉 차게 (휴대폰 세로 화면이면 세로로 긴 지도)
-  const screenAspect = stageSize.w / Math.max(1, stageSize.h);
-  const aspectBucket = screenAspect < 0.9 ? 0.6 : screenAspect < 1.3 ? 1.1 : 1.8;
+  const aspectBucket = mapAspectBucket(stageSize.w, stageSize.h);
   const layout: WorldMapLayout | null = useMemo(
     () => (planets.length > 0 ? buildWorldMapLayout(planets, aspectBucket) : null),
     [planets, aspectBucket],
@@ -1225,11 +1235,35 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
                 <span className="sec">보기</span>
                 <div className="seg self-start">
                   <button type="button" className={viewMode === '3d' ? 'on' : ''} onClick={() => setViewMode('3d')}>
-                    우주
+                    지도
                   </button>
                   <button type="button" className={viewMode === 'list' ? 'on' : ''} onClick={() => setViewMode('list')}>
                     <List className="h-3.5 w-3.5" /> 목록
                   </button>
+                </div>
+              </div>
+              <div className="flex flex-col gap-1.5">
+                <span className="sec">시간대</span>
+                <div className="seg self-start" role="radiogroup" aria-label="시간대">
+                  {(
+                    [
+                      ['auto', '자동'],
+                      ['day', '낮'],
+                      ['sunset', '노을'],
+                      ['night', '밤'],
+                    ] as const
+                  ).map(([v, l]) => (
+                    <button
+                      key={v}
+                      type="button"
+                      role="radio"
+                      aria-checked={timeMode === v}
+                      className={timeMode === v ? 'on' : ''}
+                      onClick={() => changeTimeMode(v)}
+                    >
+                      {l}
+                    </button>
+                  ))}
                 </div>
               </div>
               <div className="flex flex-col gap-1.5">
@@ -1272,7 +1306,7 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
             type="button"
             className="btn ic"
             style={isMobile ? { width: 44, height: 44 } : { width: 34, height: 34 }}
-            aria-label="보기 옵션 (그래픽 품질 · 모션)"
+            aria-label="보기 옵션 (시간대 · 그래픽 품질 · 모션)"
             aria-expanded={showViewOptions}
             title="보기 옵션"
             onClick={() => {

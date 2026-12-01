@@ -39,6 +39,11 @@ export interface WorldMapScene {
 }
 
 const ROT_STEP = Math.PI / 3;
+/**
+ * 키트 타일 두께 보정: 대부분 0.2인데 dirt만 0.1이라, 그대로 두면 그 위 건물 · 도로가 0.1 떠 보인다.
+ * 세로로만 늘려 윗면을 다른 땅과 같은 높이(LAND_TILE_HEIGHT)에 맞춘다.
+ */
+const TILE_HEIGHT_SCALE: Partial<Record<string, number>> = { dirt: 2 };
 
 function tileMatrix(t: PlacedTile, y = t.elevation ?? 0, heightScale = 1): THREE.Matrix4 {
   return new THREE.Matrix4().compose(
@@ -84,7 +89,7 @@ function buildCityStreets(c: ContinentModel): THREE.Mesh | null {
   for (const { from, to } of c.streets) {
     const dx = to.x - from.x;
     const dz = to.z - from.z;
-    const halfWidth = 0.095;
+    const halfWidth = 0.06;
     const x = dz * halfWidth;
     const z = -dx * halfWidth;
     const a = [from.x + x - dx * halfWidth, y, from.z + z - dz * halfWidth];
@@ -96,7 +101,7 @@ function buildCityStreets(c: ContinentModel): THREE.Mesh | null {
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
   geometry.computeVertexNormals();
-  const roads = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ color: '#3d4550', roughness: 0.92, side: THREE.DoubleSide }));
+  const roads = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ color: '#8b8f96', roughness: 0.9, side: THREE.DoubleSide }));
   roads.receiveShadow = true;
   return roads;
 }
@@ -147,7 +152,7 @@ function buildContinent(pack: MapAssetPack, c: ContinentModel): { handle: Contin
   for (const t of c.land) {
     if (harborTiles.has(`${t.x.toFixed(3)},${t.z.toFixed(3)}`)) continue;
     if (t.elevation) inst.add(foundation, tileMatrix(t, 0, t.elevation / LAND_TILE_HEIGHT));
-    inst.add(pack.hex.get(t.asset) ?? pack.hex.get('grass'), tileMatrix(t));
+    inst.add(pack.hex.get(t.asset) ?? pack.hex.get('grass'), tileMatrix(t, t.elevation ?? 0, TILE_HEIGHT_SCALE[t.asset] ?? 1));
   }
   for (const t of c.shallows) inst.add(pack.hex.get('water'), tileMatrix(t));
   placeCityBuildings(pack, c, inst);

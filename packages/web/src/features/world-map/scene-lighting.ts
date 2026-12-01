@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import {
   computeTimeOfDay,
-  getSharedDayPhase,
+  getSceneDayPhase,
   resolveWorldBiomeTheme,
   type TimeOfDayState,
 } from '../code-world/world-environment';
@@ -25,13 +25,14 @@ export function createSceneLighting(
   const sunlightDistance = sun.position.length();
   const ambientColor = ambient.color.clone();
   const ambientIntensity = ambient.intensity;
-  let state = computeTimeOfDay(getSharedDayPhase(), theme);
+  // 세계지도 · 사무실도 Code World 시간 조절(자동/낮/노을/밤) 설정을 그대로 따른다
+  let state = computeTimeOfDay(getSceneDayPhase(), theme);
   let lastFrame = -Infinity;
 
   return (frameTime) => {
     if (frameTime - lastFrame < 80) return state;
     lastFrame = frameTime;
-    state = computeTimeOfDay(getSharedDayPhase(), theme);
+    state = computeTimeOfDay(getSceneDayPhase(), theme);
     if (scene.background instanceof THREE.Color) scene.background.copy(state.skyHorizon);
     hemi.color.copy(state.hemiSky);
     hemi.groundColor.copy(state.hemiGround);

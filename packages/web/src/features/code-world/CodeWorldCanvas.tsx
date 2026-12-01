@@ -1,6 +1,6 @@
 import type { SolarSystemOverview } from '@devatlas/shared';
 import { buildSolarSystemRenderModels } from '../solar-system/solar-model';
-import { buildWorldMapLayout } from '../world-map/map-layout';
+import { buildWorldMapLayout, mapAspectBucket } from '../world-map/map-layout';
 import { createTerrainClusterLimiter, SQUARE_NEIGHBORS } from '../terrain-clusters';
 import { buildContinentHorizon } from './continent-horizon';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
@@ -816,7 +816,8 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
   useEffect(() => {
     const refs = sceneRefs.current;
     if (!refs || !solarOverview || !continentSlug) return;
-    const map = buildWorldMapLayout(buildSolarSystemRenderModels(solarOverview), 1.8);
+    // 세계지도와 같은 화면 비율 단계로 배치해야 이웃 대륙 방향이 지도와 일치한다
+    const map = buildWorldMapLayout(buildSolarSystemRenderModels(solarOverview), mapAspectBucket(window.innerWidth, window.innerHeight));
     const horizon = buildContinentHorizon(map, continentSlug, terrainPlan.bounds, SEA_LEVEL);
     if (!horizon) return;
     refs.scene.add(horizon);
@@ -1804,7 +1805,7 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
                 type="button"
                 className="btn ghost ic"
                 style={{ width: 30, height: 30, borderRadius: 15 }}
-                aria-label={level === 'world' ? '태양계로' : '상위 단계로'}
+                aria-label={level === 'world' ? '세계지도로' : '상위 단계로'}
                 onClick={() => (level === 'world' ? onBackToSolarSystem?.() : level === 'city' ? goCountry() : goWorld())}
               >
                 <ChevronLeft className="h-[17px] w-[17px]" />
@@ -1818,7 +1819,7 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
               {onBackToSolarSystem && (
                 <>
                   <button type="button" className="btn ghost" style={{ height: 26, padding: '0 8px' }} onClick={onBackToSolarSystem}>
-                    <ChevronLeft className="h-3.5 w-3.5" /> 태양계
+                    <ChevronLeft className="h-3.5 w-3.5" /> 세계지도
                   </button>
                   <span className="dim">›</span>
                 </>

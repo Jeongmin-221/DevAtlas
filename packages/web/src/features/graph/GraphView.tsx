@@ -7,7 +7,7 @@ import { SelectionCard } from '../../components/space/SelectionCard';
 import { RELATION_COLORS, useIsMobile } from '../../components/space/primitives';
 import { useWorkspaceStore } from '../../stores/workspace';
 import { CodeWorldCanvas, type GovernmentInfo } from '../code-world/CodeWorldCanvas';
-import type { TimeOfDayMode } from '../code-world/world-environment';
+import { readStoredTimeOfDayMode, TIME_OF_DAY_STORAGE_KEY, type TimeOfDayMode } from '../code-world/world-environment';
 import { PLANET_BIOMES } from '../solar-system/solar-model';
 import { buildCodeWorldModel, hydratePersistedCodeWorld, isAuxiliaryNode } from '../code-world/world-model';
 
@@ -48,18 +48,11 @@ export const GraphView: React.FC<GraphViewProps> = ({ projectSlug }) => {
   const [showAuxiliary, setShowAuxiliary] = useState<boolean>(false);
   const [animateTraffic, setAnimateTraffic] = useState<boolean>(true);
   const [popover, setPopover] = useState<'relations' | 'more' | 'time' | null>(null);
-  const [timeOfDay, setTimeOfDay] = useState<TimeOfDayMode>(() => {
-    try {
-      const v = window.localStorage.getItem('devatlas.timeOfDay');
-      return v === 'day' || v === 'sunset' || v === 'night' ? v : 'auto';
-    } catch {
-      return 'auto';
-    }
-  });
+  const [timeOfDay, setTimeOfDay] = useState<TimeOfDayMode>(readStoredTimeOfDayMode);
   const changeTimeOfDay = (mode: TimeOfDayMode) => {
     setTimeOfDay(mode);
     try {
-      window.localStorage.setItem('devatlas.timeOfDay', mode);
+      window.localStorage.setItem(TIME_OF_DAY_STORAGE_KEY, mode);
     } catch {
       /* 저장 실패는 무시 */
     }
@@ -168,7 +161,7 @@ export const GraphView: React.FC<GraphViewProps> = ({ projectSlug }) => {
             {analyzeMutation.isPending ? '정적 코드 분석 중…' : '정적 코드 분석 시작'}
           </button>
           <button type="button" className="btn ghost" onClick={() => setActiveView('solar')}>
-            태양계로 돌아가기
+            세계지도로 돌아가기
           </button>
         </div>
       </div>

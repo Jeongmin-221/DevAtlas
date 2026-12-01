@@ -243,7 +243,9 @@ export function OfficeView() {
       prev = now;
       elapsed += dt;
       office.update(elapsed, dt);
-      ocean.update(elapsed, camera, updateLighting(now));
+      const light = updateLighting(now);
+      office.setNight(light.windowGlow);
+      ocean.update(elapsed, camera, light);
       controls.update();
       renderer.render(scene, camera);
 

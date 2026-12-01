@@ -253,8 +253,10 @@ function buildCity(land: Map<string, LocalTile>, depth: Map<string, number>, lot
         const k = key(from.q + dq, from.r + dr);
         const to = land.get(k);
         if (!to || to.district || depth.get(k) === 0) continue;
+        // 산 · 언덕 · 높은 칸은 도시로 깎지 않고 비켜 간다 (도시 한가운데 바위산 방지)
+        if (to.asset === 'stone-mountain' || to.asset === 'stone-hill' || to.elevation > level + 0.33) continue;
         const distance = hexDist(capital.q, capital.r, to.q, to.r);
-        const score = distance * 0.75 + Math.abs(to.elevation - level) * 2.5 + (to.asset === 'stone-mountain' ? 1.75 : 0);
+        const score = distance * 0.75 + Math.abs(to.elevation - level) * 2.5;
         if (!next || score < next.score) next = { from, to, score };
       }
     }
@@ -268,6 +270,16 @@ function buildCity(land: Map<string, LocalTile>, depth: Map<string, number>, lot
     to.elevation = level;
     lots.push(to);
     streets.push({ from, to });
+  }
+  // 도시 구역에 둘러싸인 빈 칸(산 · 숲 등)은 같은 높이의 공원 잔디로 메운다
+  for (const tile of land.values()) {
+    if (tile.district) continue;
+    let around = 0;
+    for (const [dq, dr] of DIRS) if (land.get(key(tile.q + dq, tile.r + dr))?.district) around += 1;
+    if (around >= 3) {
+      tile.asset = 'grass';
+      tile.elevation = level;
+    }
   }
   return { capital, streets };
 }
@@ -372,6 +384,15 @@ export function continentTargetCells(fileCount: number): number {
   const f = Math.max(0, fileCount);
   const n = 18 + Math.min(f, 80) * 2.6 + Math.sqrt(Math.max(0, f - 80)) * 9;
   return Math.round(Math.min(900, n));
+}
+
+/**
+ * 화면 비율 → 지도 비율 단계. 세계지도와 Code World(이웃 대륙 실루엣)가 같은 값을 써야
+ * 대륙 배치가 두 화면에서 똑같다. 단계로 끊어 창 크기를 조금 바꿀 때마다 지도가 다시 생기지 않게 한다.
+ */
+export function mapAspectBucket(width: number, height: number): number {
+  const a = width / Math.max(1, height);
+  return a < 0.9 ? 0.6 : a < 1.3 ? 1.1 : 1.8;
 }
 
 /** 기본 지도 가로:세로 (넓은 화면) — 실제로는 화면 비율에 맞춰 받는다 */

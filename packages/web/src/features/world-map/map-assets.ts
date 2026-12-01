@@ -5,7 +5,6 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
  * 3D 테이블 세계지도 에셋 (Kenney CC0 — public/models/kenney/CREDITS.md 참고).
  * - hexagon/: 대륙 지형 육각 타일 + 도시 건물 타일 (가로 1, 세로 1.155의 뾰족한 위쪽 육각형, 바닥 y=0)
  * - pirate/, watercraft/: 항구 소품과 배
- * - castle/: 본부 탑
  * 키트마다 같은 폴더의 Textures/colormap.png 팔레트 텍스처 하나를 공유한다.
  */
 
@@ -27,21 +26,8 @@ export const HEX_TILES = [
   'water-rocks',
 ] as const;
 
+/** 지도에서 쓰는 건물 타일: 외부 서비스 항구뿐 (도시 건물은 City Kit 모델로 따로 세운다) */
 export const HEX_BUILDINGS = [
-  'building-castle',
-  'building-village',
-  'building-house',
-  'building-market',
-  'building-farm',
-  'building-mill',
-  'building-watermill',
-  'building-mine',
-  'building-smelter',
-  'building-tower',
-  'building-wizard-tower',
-  'building-cabin',
-  'building-sheep',
-  'building-archery',
   'building-port',
   'building-dock',
 ] as const;
@@ -84,13 +70,6 @@ const PROP_FILES = {
   'suburban/tree-small': 1,
   'industrial/solar-panel-landscape-group': 1,
   'industrial/building-c': 1,
-  'castle/tower-hexagon-base': 1,
-  'castle/tower-hexagon-mid': 1,
-  'castle/tower-hexagon-top': 1,
-  'castle/tower-hexagon-roof': 1,
-  'castle/flag-wide': 1,
-  'castle/wall': 1,
-  'castle/gate': 1,
 } as const;
 
 export type PropName = keyof typeof PROP_FILES;

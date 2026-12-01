@@ -438,6 +438,24 @@ export function getSharedDayPhase(now = Date.now()): number {
   return advanceDayPhase(0, now / 1000);
 }
 
+/** 사용자가 고른 시간대 (Code World 시간 조절이 저장하는 값) */
+export const TIME_OF_DAY_STORAGE_KEY = 'devatlas.timeOfDay';
+
+export function readStoredTimeOfDayMode(): TimeOfDayMode {
+  try {
+    const v = window.localStorage.getItem(TIME_OF_DAY_STORAGE_KEY);
+    return v === 'day' || v === 'sunset' || v === 'night' ? v : 'auto';
+  } catch {
+    return 'auto';
+  }
+}
+
+/** 저장된 시간대 설정을 따르는 현재 위상: 자동이면 공통 시계, 고정이면 그 시간대 */
+export function getSceneDayPhase(now = Date.now()): number {
+  const mode = readStoredTimeOfDayMode();
+  return mode === 'auto' ? getSharedDayPhase(now) : TIME_OF_DAY_PRESETS[mode];
+}
+
 export interface SkySystemHandle {
   group: THREE.Group;
   update: (dt: number, cameraPos: THREE.Vector3, tod?: TimeOfDayState) => void;
