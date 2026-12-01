@@ -89,6 +89,27 @@ describe('Solar System & External Service Satellites model', () => {
     expect(huge).toBeLessThanOrEqual(2.35);
   });
 
+  it('connects every developed city block to the plaza on a common terrace', () => {
+    const models = buildSolarSystemRenderModels({
+      satelliteGroupThreshold: 4,
+      planets: [{ ...makePlanet([makeService('port', 'Test port', 'data')]), fileCount: 700 }],
+    });
+    const [continent] = buildWorldMapLayout(models).continents;
+    const lots = continent!.land.filter((tile) => tile.district);
+    expect(lots.length).toBeGreaterThan(10);
+    expect(new Set(lots.map((tile) => tile.district))).toEqual(new Set(['plaza', 'commercial', 'residential', 'industrial']));
+    const location = ({ x, z }: { x: number; z: number }) => `${x},${z}`;
+    const reached = new Set([location(continent!.capital)]);
+    for (const { from, to } of continent!.streets) {
+      expect(reached.has(location(from))).toBe(true);
+      expect(Math.hypot(from.x - to.x, from.z - to.z)).toBeCloseTo(1);
+      reached.add(location(to));
+    }
+    expect(reached).toEqual(new Set(lots.map(location)));
+    expect(lots.every((lot) => lot.elevation === continent!.capital.elevation)).toBe(true);
+    expect(continent!.harbors).toHaveLength(1);
+  });
+
   it('renders individual satellites when count <= threshold and groups by category when count > threshold', () => {
     const fourServices: ExternalService[] = [
       makeService('openai', 'OpenAI API', 'ai'),

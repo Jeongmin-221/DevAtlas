@@ -77,6 +77,67 @@ function makeRing(): THREE.Mesh {
   return ring;
 }
 
+function buildCityStreets(c: ContinentModel): THREE.Mesh | null {
+  if (!c.streets.length) return null;
+  const vertices: number[] = [];
+  const y = c.capital.elevation + LAND_TILE_HEIGHT + 0.008;
+  for (const { from, to } of c.streets) {
+    const dx = to.x - from.x;
+    const dz = to.z - from.z;
+    const halfWidth = 0.095;
+    const x = dz * halfWidth;
+    const z = -dx * halfWidth;
+    const a = [from.x + x - dx * halfWidth, y, from.z + z - dz * halfWidth];
+    const b = [from.x - x - dx * halfWidth, y, from.z - z - dz * halfWidth];
+    const d = [to.x + x + dx * halfWidth, y, to.z + z + dz * halfWidth];
+    const e = [to.x - x + dx * halfWidth, y, to.z - z + dz * halfWidth];
+    vertices.push(...a, ...b, ...d, ...b, ...e, ...d);
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
+  geometry.computeVertexNormals();
+  const roads = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ color: '#3d4550', roughness: 0.92, side: THREE.DoubleSide }));
+  roads.receiveShadow = true;
+  return roads;
+}
+
+function placeCityBuildings(pack: MapAssetPack, c: ContinentModel, inst: HexInstancer): void {
+  const incoming = new Map(c.streets.map(({ from, to }) => [`${to.q},${to.r}`, from]));
+  const bounds = new Map<PropName, THREE.Box3>();
+  let index = 0;
+  for (const tile of c.land) {
+    if (!tile.district || tile.district === 'plaza') continue;
+    const from = incoming.get(`${tile.q},${tile.r}`);
+    if (!from) continue;
+    const style = index++ % 3;
+    const name: PropName = tile.district === 'industrial'
+      ? 'industrial/building-c'
+      : tile.district === 'commercial'
+        ? style === 0 && c.model.civilizationTier >= 2 ? 'commercial/building-skyscraper-a' : style === 1 ? 'commercial/building-k' : 'commercial/building-c'
+        : style === 1 ? 'suburban/building-type-f' : 'suburban/building-type-a';
+    const asset = pack.props.get(name);
+    if (!asset) continue;
+    let box = bounds.get(name);
+    if (!box) {
+      box = new THREE.Box3().setFromObject(asset);
+      bounds.set(name, box);
+    }
+    const size = box.getSize(new THREE.Vector3());
+    const center = box.getCenter(new THREE.Vector3());
+    const scale = Math.min(0.52 / Math.max(size.x, size.z), 1.55 / size.y);
+    const direction = new THREE.Vector3(tile.x - from.x, 0, tile.z - from.z);
+    const angle = Math.atan2(direction.x, direction.z);
+    const rotation = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), angle);
+    const position = new THREE.Vector3(
+      tile.x - direction.z * 0.28,
+      LAND_TILE_HEIGHT + (tile.elevation ?? 0) - box.min.y * scale,
+      tile.z + direction.x * 0.28,
+    );
+    position.sub(new THREE.Vector3(center.x, 0, center.z).multiplyScalar(scale).applyQuaternion(rotation));
+    inst.add(asset, new THREE.Matrix4().compose(position, rotation, new THREE.Vector3().setScalar(scale)));
+  }
+}
+
 function buildContinent(pack: MapAssetPack, c: ContinentModel): { handle: ContinentHandle; harbors: HarborHandle[] } {
   const group = new THREE.Group();
   group.userData = { pickType: 'planet', projectId: c.projectId };
@@ -89,7 +150,10 @@ function buildContinent(pack: MapAssetPack, c: ContinentModel): { handle: Contin
     inst.add(pack.hex.get(t.asset) ?? pack.hex.get('grass'), tileMatrix(t));
   }
   for (const t of c.shallows) inst.add(pack.hex.get('water'), tileMatrix(t));
+  placeCityBuildings(pack, c, inst);
   group.add(inst.build());
+  const streets = buildCityStreets(c);
+  if (streets) group.add(streets);
 
   const flag = makeFlag(c.model.biome.land);
   flag.position.set(c.capital.x + 0.18, LAND_TILE_HEIGHT + c.capital.elevation + 0.35, c.capital.z - 0.12);
