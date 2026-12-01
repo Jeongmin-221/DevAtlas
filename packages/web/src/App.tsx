@@ -1,12 +1,11 @@
 import React, { useCallback, useEffect, useMemo } from 'react';
-import { ClipboardList } from 'lucide-react';
+import { ArrowLeft, ClipboardList, Search, Settings } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import { api } from './api/client';
 import { LoginView } from './components/LoginView';
 import { CommandPalette } from './components/space/CommandPalette';
 import { NewProjectDialog } from './components/space/NewProjectDialog';
 import { SettingsDrawer } from './components/space/SettingsDrawer';
-import { SpaceNav } from './components/space/SpaceNav';
 import { LibraryIcon, Logo } from './components/space/primitives';
 import { isEditableEventTarget, isPlainEscapeEvent } from './components/space/escape-navigation';
 import { GraphView } from './features/graph/GraphView';
@@ -22,7 +21,6 @@ import { applyTheme, spaceOf, useWorkspaceStore } from './stores/workspace';
 
 /**
  * v3 공간형 앱 셸.
- * 상시 UI는 상단 바(SpaceNav)뿐이고, 그 아래는 항상 전체 화면 공간이다.
  * 세계지도에서 프로젝트를, 중앙본부에서 도서관과 작업공간을 연다.
  */
 export const App: React.FC = () => {
@@ -102,6 +100,8 @@ export const App: React.FC = () => {
 
   const isAdmin = Boolean(authData.principal?.scopes.includes('admin'));
   const space = spaceOf(activeView);
+  const inOffice = activeView === 'headquarters' || activeView === 'work';
+  const officeBack = activeView === 'work' ? 'headquarters' : 'solar';
   const inWorld = (activeView === 'graph' || activeView === 'wiki') && selectedProjectSlug;
   const inGroup = activeView === 'group' && projectGroup;
 
@@ -118,6 +118,9 @@ export const App: React.FC = () => {
         ) : space === 'headquarters' ? (
           <>
             <OfficeView onOpenWork={openWork} showWorkStatus={activeView === 'work'} />
+            <button type="button" className="btn absolute left-3 top-[max(0.75rem,env(safe-area-inset-top))] z-40" onClick={() => goSpace(officeBack)}>
+              <ArrowLeft size={16} /> {activeView === 'work' ? '중앙본부' : '세계지도'}
+            </button>
             {activeView === 'work' ? <WorkspaceHome /> : (
               <nav
                 aria-label="중앙본부 시설"
@@ -156,7 +159,16 @@ export const App: React.FC = () => {
         )}
       </div>
 
-      <SpaceNav accountName={authData.principal?.name ?? null} />
+      {(activeView === 'solar' || inOffice) && (
+        <div className="absolute right-3 top-[max(0.75rem,env(safe-area-inset-top))] z-40 flex gap-1.5">
+          <button type="button" className="btn ic" aria-label="통합 검색" title="통합 검색 (Ctrl K)" onClick={() => useWorkspaceStore.getState().setSearchModalOpen(true)}>
+            <Search size={17} />
+          </button>
+          <button type="button" className="btn ic" aria-label="설정" title="설정" onClick={() => useWorkspaceStore.getState().openSettings()}>
+            <Settings size={17} />
+          </button>
+        </div>
+      )}
       <CommandPalette />
       <SettingsDrawer auth={authData} isAdmin={isAdmin} />
       <NewProjectDialog />

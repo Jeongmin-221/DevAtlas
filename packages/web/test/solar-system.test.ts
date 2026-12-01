@@ -106,7 +106,21 @@ describe('Solar System & External Service Satellites model', () => {
         if (other) expect(other).toBe(district);
       }
     }
-    expect(separation.has(`${island!.port.city.q},${island!.port.city.r}`)).toBe(true);
+    const port = island!.port;
+    expect(separation.has(`${port.city.q},${port.city.r}`)).toBe(true);
+    expect(city?.libraries[0]).toMatchObject({ x: port.city.x, z: port.city.z });
+
+    const roads = city!.streets;
+    expect(roads.length).toBeGreaterThan(0);
+    expect(roads.length).toBeLessThanOrEqual((sizes.length - 1) * 8);
+    const tiles = new Map(island!.land.map((tile) => [`${tile.q},${tile.r}`, tile]));
+    for (const { from, to } of roads) {
+      const { q, r } = worldToHex((from.x + to.x) / 2, (from.z + to.z) / 2);
+      const cell = `${q},${r}`;
+      expect(separation.has(cell)).toBe(false);
+      expect(TERRAIN_DECORATIONS[tiles.get(cell)!.asset]).toBeUndefined();
+      expect(tiles.get(cell)!.asset).not.toBe('building-port');
+    }
   });
 
   it('caps scenery clusters without applying the limit to plain biome surfaces', () => {
@@ -252,6 +266,8 @@ describe('Solar System & External Service Satellites model', () => {
     expect(lots.some((tile) => location(tile) === location(port.city))).toBe(true);
     expect(Math.hypot(port.x - port.city.x, port.z - port.city.z)).toBeCloseTo(1);
     expect(reached.has(location(port))).toBe(true);
+    expect(continent!.harborRoads).toHaveLength(1);
+    expect(continent!.harborRoads[0]).toMatchObject({ from: { x: port.city.x, z: port.city.z }, to: { x: port.x, z: port.z } });
     const berth = { x: port.seaX, z: port.seaZ };
     expect(hqRoute.at(-1)).toEqual(berth);
     expect(continent!.harbors).toHaveLength(2);

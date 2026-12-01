@@ -9,6 +9,7 @@ import {
   FolderPlus,
   List,
   Maximize,
+  Minus,
   Plus,
   RefreshCw,
   Satellite,
@@ -911,7 +912,7 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
     refs.panBounds = layout.bounds;
   }, [planets, layout, mapPack, canRender3d, effectiveQuality]);
 
-  // 분석 모드 조작: 시점 고정, 좌우 회전만 (이동 · 확대 · 위아래 기울이기 없음)
+  // 분석 모드: 좌우 회전과 확대를 허용하고 이동과 상하 틸트는 고정한다.
   useEffect(() => {
     const refs = sceneRefs.current;
     if (!refs || !canRender3d) return;
@@ -919,14 +920,14 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
     if (analysisId) {
       c.enableRotate = true;
       c.enablePan = false;
-      c.enableZoom = false;
-      c.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.ROTATE, RIGHT: THREE.MOUSE.ROTATE };
-      c.touches = { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.ROTATE };
+      c.minDistance = 1.5;
+      c.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.ROTATE };
+      c.touches = { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_PAN };
       refs.lockPolarPending = true;
     } else {
       c.enableRotate = false;
       c.enablePan = true;
-      c.enableZoom = true;
+      c.minDistance = 3.5;
       c.minPolarAngle = 0.12;
       c.maxPolarAngle = 1.36;
       c.mouseButtons = { LEFT: THREE.MOUSE.PAN, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.PAN };
@@ -950,13 +951,19 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
       color: d.color,
       pos: d.labelPos,
     }));
-    if (handle) handle.city.visible = false;
+    if (handle) {
+      handle.city.visible = false;
+      handle.flag.visible = false;
+    }
     return () => {
       refs.scene.remove(city.root);
       disposeMapTree(city.root);
       refs.codeCity = null;
       refs.districtAnchors = [];
-      if (handle) handle.city.visible = true;
+      if (handle) {
+        handle.city.visible = true;
+        handle.flag.visible = true;
+      }
       setDistrictLabels([]);
     };
   }, [codeLayout, analysisId, canRender3d, mapPack, layout, effectiveQuality]);
@@ -966,6 +973,16 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
     sceneRefs.current?.codeCity?.highlight(codePick, focusDistrict);
   }, [codePick, focusDistrict, codeLayout]);
 
+  const zoomAnalysis = (factor: number) => {
+    const refs = sceneRefs.current;
+    if (!refs) return;
+    const { camera, controls } = refs;
+    const target = refs.camTargetGoal ?? controls.target;
+    const offset = (refs.camPosGoal ?? camera.position).clone().sub(target);
+    const distance = THREE.MathUtils.clamp(offset.length() * factor, controls.minDistance, controls.maxDistance);
+    refs.camPosGoal = target.clone().add(offset.setLength(distance));
+  };
+
   // 3. 카메라: 전체 지도 맞춤 / 대륙 확대 / 작업 본부 / 분석
   useEffect(() => {
     const refs = sceneRefs.current;
@@ -974,7 +991,7 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
     const vHalf = (cam.fov * Math.PI) / 360;
     const hHalf = Math.atan(Math.tan(vHalf) * cam.aspect);
 
-    // 분석: 대륙을 화면 가운데(데스크톱은 오른쪽 패널을 비켜 왼쪽)에 크게, 비스듬한 고정 각도
+    // 분석: 도시 가운데를 축으로 확대하고 회전한다
     const analyzed = analysisId ? layout.continents.find((c) => c.projectId === analysisId) : null;
     if (analyzed) {
       // 코드 도시가 서면 도시 범위에, 아직이면 대륙 전체에 맞춘다
@@ -985,8 +1002,6 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
       const dist = Math.max(6.5, focus.r * 2.6) * portrait;
       const elev = 0.8;
       const target = new THREE.Vector3(focus.x, focus.y, focus.z);
-      if (!isMobile) target.x += dist * 0.16;
-      else target.z += dist * 0.2;
       refs.camTargetGoal = target;
       refs.camPosGoal = target.clone().add(new THREE.Vector3(0, dist * Math.sin(elev), dist * Math.cos(elev)));
       refs.controls.minPolarAngle = 0.12;
@@ -1372,6 +1387,9 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
       {viewMode === 'list' ? (
         <div className="h-full overflow-y-auto px-4 pb-24 pt-[72px]">
           <div className="mx-auto grid max-w-5xl gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {onOpenStation && (
+              <button type="button" className="btn justify-center sm:col-span-2 lg:col-span-3" onClick={onOpenStation}>중앙본부</button>
+            )}
             {planets.map((p) => (
               <div key={p.summary.projectId} className="panel flex flex-col gap-3 p-3.5">
                 <div className="flex items-center gap-2">
@@ -1518,6 +1536,10 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
                   </button>
                 ))}
               </div>
+              <div className="absolute left-3 top-[max(0.75rem,env(safe-area-inset-top))] z-30 flex gap-1.5" role="group" aria-label="코드 분석 확대 조작">
+                <button type="button" className="btn ic" aria-label="코드 도시 확대" title="코드 도시 확대" onClick={() => zoomAnalysis(0.72)}><Plus size={17} /></button>
+                <button type="button" className="btn ic" aria-label="코드 도시 축소" title="코드 도시 축소" onClick={() => zoomAnalysis(1.38)}><Minus size={17} /></button>
+              </div>
               <AnalysisPanel
                 planet={analysisPlanet}
                 mobile={isMobile}
@@ -1538,7 +1560,7 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
               />
               {!isMobile && (
                 <div className="pointer-events-none absolute bottom-3.5 left-1/2 z-20 -translate-x-1/2 rounded-full bg-[rgba(15,23,42,0.72)] px-3 py-1 text-[12px] text-[#e2e8f0]">
-                  드래그로 돌려보기 · 건물(파일)을 눌러 내용 보기 · 구역 이름을 눌러 강조
+                  드래그로 회전 · 휠로 확대 · 건물 클릭으로 내용 보기
                 </div>
               )}
             </>

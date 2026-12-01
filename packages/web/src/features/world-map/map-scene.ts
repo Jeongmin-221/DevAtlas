@@ -120,8 +120,10 @@ export function buildStreetMesh(segments: ReadonlyArray<{ from: StreetEnd; to: S
     // 끝점마다 그 타일 윗면 높이 (계단식 지형을 오르내리는 경사로)
     const y0 = from.elevation + LAND_TILE_HEIGHT + 0.008;
     const y1 = to.elevation + LAND_TILE_HEIGHT + 0.008;
-    const dx = to.x - from.x;
-    const dz = to.z - from.z;
+    const length = Math.hypot(to.x - from.x, to.z - from.z);
+    if (length === 0) continue;
+    const dx = (to.x - from.x) / length;
+    const dz = (to.z - from.z) / length;
     const halfWidth = 0.06;
     const x = dz * halfWidth;
     const z = -dx * halfWidth;

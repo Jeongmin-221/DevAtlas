@@ -5,8 +5,7 @@ import type { MapAssetPack, PropName } from './map-assets';
 
 /**
  * 분석 모드: 세계지도 대륙의 도시를 그대로 키워 코드베이스 도시로 쓴다.
- * - 바탕: 전체 지도 도시와 같은 구역 칸 · 도로망. 칸이 모자라면 가장자리 평지로 넓히고 도로를 잇는다
- *   (그래서 전체 지도의 도시는 이 도시를 작게 줄인 모습과 비슷하다).
+ * - 도시 사이 빈 평지에는 짧은 연결 도로만 놓는다.
  * - 최상위 폴더 = 구역(수도를 중심으로 부채꼴), 파일 = 건물(한 칸에 세 채),
  *   건물 모양: 큰 파일은 오피스 타워, 중간은 상가, 작은 파일은 주택, 보조 파일은 공장.
  * - 구역마다 도서관 한 채 (누르면 그 프로젝트 도서관).
@@ -28,7 +27,7 @@ const DISTRICT_COLORS = ['#6c8cff', '#f59e0b', '#10b981', '#ef6f9a', '#8b5cf6', 
 /** 높은 지형 (건물이 파묻히는 칸) */
 const TALL = new Set(['stone-mountain', 'stone-hill', 'grass-hill', 'stone-rocks', 'grass-forest', 'sand-rocks', 'dirt-lumber', 'sand-desert', 'building-port', 'building-dock']);
 
-/** 칸 하나의 건물 자리 (도로 쪽을 앞(+)으로 둔 칸 좌표) — 도로 양옆 두 채 + 뒤 한 채 */
+/** 건물 세 채를 각 구역의 타일 안에 배치한다. */
 const SLOTS: ReadonlyArray<readonly [number, number]> = [
   [-0.24, 0.08],
   [0.24, 0.08],
@@ -81,11 +80,81 @@ export interface CodeCityLayout {
   districts: CodeDistrict[];
   buildings: CodeBuildingSpot[];
   libraries: CodeLibrarySpot[];
-  /** 도시를 넓히며 새로 이은 도로 */
-  extraStreets: Array<{ from: StreetEnd; to: StreetEnd }>;
+  /** 분리된 도시 사이의 연결 도로 */
+  streets: Array<{ from: StreetEnd; to: StreetEnd }>;
   /** 카메라 맞춤용 도시 범위 */
   center: { x: number; z: number; top: number };
   radius: number;
+}
+
+type Street = CodeCityLayout['streets'][number];
+
+function groundPoint(tile: PlacedTile): StreetEnd {
+  return { x: tile.x, z: tile.z, elevation: tile.elevation ?? 0 };
+}
+
+function roadEnd(tile: PlacedTile, neighbor: PlacedTile): StreetEnd {
+  return {
+    x: (tile.x + neighbor.x) / 2,
+    z: (tile.z + neighbor.z) / 2,
+    elevation: ((tile.elevation ?? 0) + (neighbor.elevation ?? 0)) / 2,
+  };
+}
+
+function connectNearbyDistricts(
+  regions: PlacedTile[][],
+  tiles: ReadonlyMap<string, PlacedTile>,
+  occupied: ReadonlyMap<string, number>,
+): Street[] {
+  const routes: Array<{ from: number; to: number; path: PlacedTile[] }> = [];
+  const maxVacantTiles = 7;
+
+  regions.forEach((region, from) => {
+    const queue = region.map((tile) => ({ tile, path: [tile] }));
+    const visited = new Set(region.map((tile) => key(tile.q, tile.r)));
+    const reached = new Set<number>();
+    for (const { tile, path } of queue) {
+      for (const [dq, dr] of DIRS) {
+        const nextKey = key(tile.q + dq, tile.r + dr);
+        const next = tiles.get(nextKey);
+        if (!next || visited.has(nextKey) || TALL.has(next.asset)) continue;
+        if (Math.abs((next.elevation ?? 0) - (tile.elevation ?? 0)) > 0.48 + 1e-6) continue;
+        const to = occupied.get(nextKey);
+        if (to !== undefined) {
+          if (to > from && !reached.has(to)) {
+            reached.add(to);
+            routes.push({ from, to, path: [...path, next] });
+          }
+        } else if (path.length <= maxVacantTiles) {
+          visited.add(nextKey);
+          queue.push({ tile: next, path: [...path, next] });
+        }
+      }
+    }
+  });
+
+  // Prefer the shortest connections and skip redundant links or distant detours.
+  const components = regions.map((_, i) => i);
+  const componentOf = (i: number) => {
+    while (components[i] !== i) i = components[i]!;
+    return i;
+  };
+  const streets = new Map<string, Street>();
+  for (const { from, to, path } of routes.sort((a, b) => a.path.length - b.path.length)) {
+    const source = componentOf(from);
+    const target = componentOf(to);
+    if (source === target) continue;
+    components[target] = source;
+    for (let i = 1; i < path.length; i += 1) {
+      const a = path[i - 1]!, b = path[i]!;
+      const edge = [key(a.q, a.r), key(b.q, b.r)].sort().join(':');
+      streets.set(edge, {
+        from: i === 1 ? roadEnd(a, b) : groundPoint(a),
+        to: i === path.length - 1 ? roadEnd(b, a) : groundPoint(b),
+      });
+    }
+  }
+  return [...streets.values()];
 }
 
 function modelFor(file: PersistedBuilding, i: number): PropName {
@@ -119,7 +188,6 @@ export function buildCodeCityLayout(continent: ContinentModel, world: PersistedC
   const regions: PlacedTile[][] = countries.map(() => []);
   const facing = new Map<string, number>();
   const lots: PlacedTile[] = [];
-  const extraStreets: CodeCityLayout['extraStreets'] = [];
   const canBuild = (tile: PlacedTile, i: number) => !occupied.has(key(tile.q, tile.r)) &&
     DIRS.every(([dq, dr]) => {
       const owner = occupied.get(key(tile.q + dq, tile.r + dr));
@@ -178,14 +246,10 @@ export function buildCodeCityLayout(continent: ContinentModel, world: PersistedC
     const { tile, from } = best;
     placeLot(tile, i);
     facing.set(key(tile.q, tile.r), Math.atan2(from.x - tile.x, from.z - tile.z));
-    extraStreets.push({
-      from: { x: from.x, z: from.z, elevation: from.elevation ?? 0 },
-      to: { x: tile.x, z: tile.z, elevation: tile.elevation ?? 0 },
-    });
   }
   if (!lots.length) return null;
 
-  // 4) 구역마다: 가운데 칸에 도서관, 나머지 자리에 파일 건물
+  // 첫 구역은 항구에 붙은 도서관으로 시작한다. 다른 구역은 중앙에 도서관을 둔다.
   const districts: CodeDistrict[] = [];
   const buildings: CodeBuildingSpot[] = [];
   const libraries: CodeLibrarySpot[] = [];
@@ -200,13 +264,12 @@ export function buildCodeCityLayout(continent: ContinentModel, world: PersistedC
       const rot = facing.get(key(tile.q, tile.r)) ?? 0;
       const cos = Math.cos(rot);
       const sin = Math.sin(rot);
-      // 칸 좌표 (slot[0]: 도로 옆, slot[1]: 도로 쪽 +) → 월드
+      // 구역 타일의 상대 좌표 → 월드
       return { x: tile.x + slot[0] * cos + slot[1] * sin, z: tile.z - slot[0] * sin + slot[1] * cos, base: top(tile), rotY: rot };
     };
-    // 도서관: 구역 가운데 칸 하나를 통째로 쓴다
-    const libTile = ordered[0]!;
+    const libTile = i === 0 ? region[0]! : ordered[0]!;
     libraries.push({ kind: 'library', districtKey: country.key, districtName: country.name, ...place(libTile, [0, 0]) });
-    const spots = ordered.slice(1).flatMap((tile) => SLOTS.map((slot) => ({ tile, slot })));
+    const spots = ordered.filter((tile) => tile !== libTile).flatMap((tile) => SLOTS.map((slot) => ({ tile, slot })));
     const shown = country.files.slice(0, spots.length);
     shown.forEach((file, k) => {
       const { tile, slot } = spots[k]!;
@@ -239,7 +302,7 @@ export function buildCodeCityLayout(continent: ContinentModel, world: PersistedC
     districts,
     buildings,
     libraries,
-    extraStreets,
+    streets: connectNearbyDistricts(regions, tiles, occupied),
     center: { x: ccx, z: ccz, top: Math.max(...lots.map(top)) },
     radius,
   };
@@ -280,7 +343,7 @@ interface Placement {
 export function buildCodeCityScene(
   layout: CodeCityLayout,
   pack: MapAssetPack,
-  buildStreets: (segments: CodeCityLayout['extraStreets']) => THREE.Mesh | null,
+  buildStreets: (segments: CodeCityLayout['streets']) => THREE.Mesh | null,
 ): CodeCityScene {
   const root = new THREE.Group();
   root.name = 'code-city';
@@ -300,7 +363,7 @@ export function buildCodeCityScene(
     floors.renderOrder = 2;
     root.add(floors);
   }
-  const streets = buildStreets(layout.extraStreets);
+  const streets = buildStreets(layout.streets);
   if (streets) root.add(streets);
 
   // 모델별 배치 모으기

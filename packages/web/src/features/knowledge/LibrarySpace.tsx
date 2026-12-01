@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useQueries } from '@tanstack/react-query';
-import { Box, ChevronDown, Layers, List, Plus, Search } from 'lucide-react';
+import { ArrowLeft, Box, ChevronDown, Layers, List, Plus, Search } from 'lucide-react';
 import type { KnowledgeItem, KnowledgeType } from '@devatlas/shared';
 import { api } from '../../api/client';
 import { relativeTime, useIsMobile } from '../../components/space/primitives';
@@ -384,7 +384,12 @@ export const LibrarySpace: React.FC = () => {
           }
         />
       ) : (
-        listView
+        <>
+          {listView}
+          <button type="button" className="btn absolute left-3 top-[max(0.75rem,env(safe-area-inset-top))] z-30" onClick={returnFromLibrary}>
+            <ArrowLeft size={16} /> 도서관 나가기
+          </button>
+        </>
       )}
 
       {chips}

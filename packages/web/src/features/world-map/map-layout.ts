@@ -264,21 +264,58 @@ function buildCity(land: Map<string, LocalTile>, depth: Map<string, number>, lot
     const { x, z } = hexToWorld(tile.q, tile.r);
     return Math.min(3, depth.get(key(tile.q, tile.r))!) * 1.7 - tile.elevation * 2 - Math.hypot(x, z) * 0.33;
   };
-  const capital = [...land.values()].reduce((best, tile) => siteScore(tile) > siteScore(best) ? tile : best);
+  const adjacentLand = (tile: LocalTile) => DIRS.flatMap(([dq, dr]) => land.get(key(tile.q + dq, tile.r + dr)) ?? []);
+  const qs = [...land.values()].map(({ q }) => q);
+  const rs = [...land.values()].map(({ r }) => r);
+  const minQ = Math.min(...qs) - 1, maxQ = Math.max(...qs) + 1;
+  const minR = Math.min(...rs) - 1, maxR = Math.max(...rs) + 1;
+  const sea = [{ q: minQ, r: minR }];
+  const openWater = new Set([key(minQ, minR)]);
+  for (const tile of sea) {
+    for (const [dq, dr] of DIRS) {
+      const q = tile.q + dq, r = tile.r + dr;
+      if (q < minQ || q > maxQ || r < minR || r > maxR) continue;
+      const k = key(q, r);
+      if (land.has(k) || openWater.has(k)) continue;
+      openWater.add(k);
+      sea.push({ q, r });
+    }
+  }
+  // Start the city at the dock so a fringe road cannot leave the harbor outside the city.
+  let site: { dock: LocalTile; portCity: LocalTile; capital: LocalTile; score: number } | undefined;
+  for (const dock of land.values()) {
+    if (!DIRS.some(([dq, dr]) => openWater.has(key(dock.q + dq, dock.r + dr)))) continue;
+    for (const portCity of adjacentLand(dock)) {
+      for (const capital of adjacentLand(portCity)) {
+        if (capital === dock) continue;
+        const score = siteScore(capital) + 0.3 * siteScore(portCity);
+        if (!site || score > site.score) site = { dock, portCity, capital, score };
+      }
+    }
+  }
+  // Continents grow from adjacent hexes starting with at least three tiles.
+  if (!site) throw new Error('No coastal city site on continent');
+  const { dock, portCity, capital } = site;
+  dock.asset = 'building-port';
+  dock.elevation = 0;
   capital.district = 'plaza';
-  const lots = [capital];
-  const streets: Array<{ from: LocalTile; to: LocalTile }> = [];
+  portCity.district = 'commercial';
+  portCity.asset = 'stone';
+  const lots = [capital, portCity];
+  const streets = [{ from: capital, to: portCity }];
   const reserveDistrict = createTerrainClusterLimiter(DIRS);
   const level = Math.min(capital.elevation, 0.48);
   capital.asset = 'stone';
   capital.elevation = level;
+  portCity.elevation = level;
+  reserveDistrict(portCity.q, portCity.r, portCity.district);
   while (lots.length < lotCount) {
     let next: { from: LocalTile; to: LocalTile; score: number } | undefined;
     for (const from of lots) {
       for (const [dq, dr] of DIRS) {
         const k = key(from.q + dq, from.r + dr);
         const to = land.get(k);
-        if (!to || to.district || depth.get(k) === 0) continue;
+        if (!to || to === dock || to.district || depth.get(k) === 0) continue;
         // 산 · 언덕 · 높은 칸은 도시로 깎지 않고 비켜 간다 (도시 한가운데 바위산 방지)
         if (to.asset === 'stone-mountain' || to.asset === 'stone-hill' || to.elevation > level + 0.33) continue;
         const distance = hexDist(capital.q, capital.r, to.q, to.r);
@@ -299,7 +336,7 @@ function buildCity(land: Map<string, LocalTile>, depth: Map<string, number>, lot
   }
   // 도시 구역에 둘러싸인 빈 칸(산 · 숲 등)은 같은 높이의 공원 잔디로 메운다
   for (const tile of land.values()) {
-    if (tile.district) continue;
+    if (tile === dock || tile.district) continue;
     let around = 0;
     for (const [dq, dr] of DIRS) if (land.get(key(tile.q + dq, tile.r + dr))?.district) around += 1;
     if (around >= 3) {
@@ -307,7 +344,7 @@ function buildCity(land: Map<string, LocalTile>, depth: Map<string, number>, lot
       tile.elevation = level;
     }
   }
-  return { capital, streets };
+  return { capital, streets, harborRoads: [{ from: portCity, to: dock }], port: { q: dock.q, r: dock.r, city: portCity } };
 }
 
 /** 프로젝트 하나 = 대륙 하나: 이미 정해진 칸(씨앗 기준 로컬 좌표)에 지형 · 도시 · 항구를 입힌다 */
@@ -336,7 +373,7 @@ function buildContinentLocal(model: SolarPlanetRenderModel, cells: Array<{ q: nu
     land.set(key(c.q, c.r), { ...c, asset, elevation, rot: Math.floor(rand() * 6) });
   }
 
-  const { capital, streets } = buildCity(land, depth, lotCount);
+  const { capital, streets, harborRoads, port } = buildCity(land, depth, lotCount);
 
   // 얕은 바다: 대륙을 한 겹 두르는 물 타일
   const landSet = new Set(cells.map((c) => key(c.q, c.r)));
@@ -347,57 +384,6 @@ function buildContinentLocal(model: SolarPlanetRenderModel, cells: Array<{ q: nu
       if (!landSet.has(k)) shallow.set(k, { q: c.q + dq, r: c.r + dr });
     }
   }
-
-  // One port per continent. Search out from the city, so the shortest land
-  // connection leads straight into a built-up block beside the dock.
-  const coast = cells.filter((c) => depth.get(key(c.q, c.r)) === 0);
-  const cityTiles = [...land.values()].filter((tile) => tile.district);
-  const previous = new Map(cityTiles.map((tile) => [key(tile.q, tile.r), null as LocalTile | null]));
-  const queue = [...cityTiles];
-  const endpoint = coast.find((c) => !land.get(key(c.q, c.r))!.district);
-  let portTile: LocalTile | undefined;
-  for (const tile of queue) {
-    if (endpoint && !tile.district && depth.get(key(tile.q, tile.r)) === 0) {
-      portTile = tile;
-      break;
-    }
-    for (const [dq, dr] of DIRS) {
-      const k = key(tile.q + dq, tile.r + dr);
-      const next = land.get(k);
-      if (!next || previous.has(k)) continue;
-      previous.set(k, tile);
-      queue.push(next);
-    }
-  }
-
-  const harborRoads: Array<{ from: LocalTile; to: LocalTile }> = [];
-  const coastCity = portTile ? capital : land.get(key(coast[0]!.q, coast[0]!.r))!;
-  const out = DIRS.find(([dq, dr]) => !landSet.has(key(coastCity.q + dq, coastCity.r + dr)));
-  const dock = portTile ?? {
-    q: coastCity.q + out![0], r: coastCity.r + out![1],
-    asset: 'building-port' as const, elevation: 0, rot: 0,
-  };
-  const dockKey = key(dock.q, dock.r);
-  const city = previous.get(dockKey) ?? coastCity;
-  dock.asset = 'building-port';
-  dock.elevation = 0;
-  if (!land.has(dockKey)) {
-    land.set(dockKey, dock);
-    landSet.add(dockKey);
-  }
-  if (!city.district) {
-    city.district = 'commercial';
-    city.asset = 'stone';
-    city.elevation = capital.elevation;
-  }
-  let to = dock;
-  for (let from: LocalTile | undefined = previous.get(dockKey) ?? city; from; from = previous.get(key(from.q, from.r)) ?? undefined) {
-    harborRoads.push({ from, to });
-    if (from.district && from !== city) break;
-    if (!from.district) from.asset = TERRAIN_DECORATIONS[from.asset]?.ground ?? (from.asset === 'grass-hill' ? 'grass' : from.asset);
-    to = from;
-  }
-  const port = { q: dock.q, r: dock.r, city };
 
   let maxR = 0;
   for (const c of cells) {
@@ -538,29 +524,30 @@ export function buildWorldMapLayout(planets: SolarPlanetRenderModel[], screenAsp
     return false;
   };
   const stretch = ranked.map(() => ({ angle: layoutRand() * Math.PI, k: 0.15 + layoutRand() * 0.45 }));
+  const cityFootprint = (q: number, r: number, i: number) => {
+    if (blocked(q, r, i)) return [];
+    const neighbors = DIRS.map(([dq, dr]) => ({ q: q + dq, r: r + dr }))
+      .filter((cell) => !blocked(cell.q, cell.r, i));
+    if (neighbors.length < 2) return [];
+    return [{ q, r }, ...neighbors.slice(0, 2)];
+  };
   seeds.forEach((s, i) => {
-    // 검색 과정에서도 해협 폭을 지킨다. 자리가 모자라면 지도 가장자리를 넓힌다.
-    let c = s;
-    if (blocked(c.q, c.r, i)) {
-      let found: { q: number; r: number } | undefined;
-      for (let ring = 1; !found; ring += 1) {
-        if (ring > halfW + halfH) {
-          halfW += STRAIT + 1;
-          halfH += STRAIT + 1;
-        }
-        for (let q = -ring; q <= ring && !found; q += 1) {
-          for (let r = -ring; r <= ring; r += 1) {
-            if (hexDist(q, r, 0, 0) !== ring || blocked(s.q + q, s.r + r, i)) continue;
-            found = { q: s.q + q, r: s.r + r };
-            break;
-          }
+    // Reserve a connected three-tile site for the port, quay and plaza before islands grow.
+    let footprint = cityFootprint(s.q, s.r, i);
+    for (let ring = 1; !footprint.length; ring += 1) {
+      if (ring > halfW + halfH) {
+        halfW += STRAIT + 1;
+        halfH += STRAIT + 1;
+      }
+      for (let q = -ring; q <= ring && !footprint.length; q += 1) {
+        for (let r = -ring; r <= ring && !footprint.length; r += 1) {
+          if (hexDist(q, r, 0, 0) === ring) footprint = cityFootprint(s.q + q, s.r + r, i);
         }
       }
-      c = found;
     }
-    seeds[i] = c;
-    owner.set(key(c.q, c.r), i);
-    cellsOf[i]!.push(c);
+    seeds[i] = footprint[0]!;
+    for (const cell of footprint) owner.set(key(cell.q, cell.r), i);
+    cellsOf[i]!.push(...footprint);
   });
   const done = ranked.map(() => false);
   for (let guard = 0; guard < totalLand * 4; guard += 1) {
