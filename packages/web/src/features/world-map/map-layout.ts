@@ -1,6 +1,6 @@
 import { createTerrainClusterLimiter } from '../terrain-clusters';
 import type { CelestialArchetype, SolarPlanetRenderModel } from '../solar-system/solar-model';
-import type { HexAssetName, HexTileName } from './map-assets';
+import type { HexAssetName, HexTileName, PropName } from './map-assets';
 
 /**
  * 3D 테이블 세계지도 배치 모델 (순수 계산 — Three.js 없음).
@@ -232,44 +232,29 @@ function createTerrainField(seed: number, count: number) {
   };
 }
 
-const TERRAIN_FEATURES: Partial<Record<HexTileName, string>> = {
-  'grass-forest': 'trees', 'dirt-lumber': 'trees', 'sand-desert': 'trees',
-  stone: 'rocks', 'stone-hill': 'rocks', 'stone-mountain': 'rocks',
-  'stone-rocks': 'rocks', 'sand-rocks': 'rocks', 'grass-hill': 'hills',
+interface TerrainDecoration {
+  group: 'vegetation' | 'rocks';
+  ground: 'grass' | 'dirt' | 'sand' | 'stone';
+  model: PropName;
+  width: number;
+  maxHeight: number;
+}
+
+export const TERRAIN_DECORATIONS: Partial<Record<HexAssetName, TerrainDecoration>> = {
+  'grass-forest': { group: 'vegetation', ground: 'grass', model: 'nature/tree_pineDefaultA', width: 0.45, maxHeight: 0.6 },
+  'dirt-lumber': { group: 'vegetation', ground: 'dirt', model: 'suburban/tree-small', width: 0.44, maxHeight: 0.48 },
+  'sand-desert': { group: 'vegetation', ground: 'sand', model: 'nature/cactus_tall', width: 0.4, maxHeight: 0.48 },
+  'sand-rocks': { group: 'rocks', ground: 'sand', model: 'nature/rock_largeB', width: 0.4, maxHeight: 0.38 },
+  'stone-rocks': { group: 'rocks', ground: 'stone', model: 'nature/rock_largeB', width: 0.48, maxHeight: 0.44 },
+  'stone-hill': { group: 'rocks', ground: 'stone', model: 'nature/rock_largeA', width: 0.57, maxHeight: 0.55 },
+  'stone-mountain': { group: 'rocks', ground: 'stone', model: 'nature/rock_largeA', width: 0.72, maxHeight: 0.84 },
 };
 
-const FLAT_LAND_ASSETS = ['grass', 'dirt', 'sand', 'stone'] as const;
-type FlatLandAsset = typeof FLAT_LAND_ASSETS[number];
-
-export function terrainFamily(asset: HexAssetName): string {
-  if (asset === 'grass-hill') return 'grass';
-  if (asset === 'sand-desert') return 'sand';
-  return TERRAIN_FEATURES[asset as HexTileName] ?? asset;
-}
-
-export function terrainFoundation(asset: HexAssetName): FlatLandAsset {
-  if (asset === 'dirt-lumber') return 'dirt';
-  if (asset === 'sand-rocks') return 'sand';
-  const family = terrainFamily(asset);
-  if (family === 'rocks') return 'stone';
-  if (family === 'dirt' || family === 'sand') return family;
-  return 'grass';
-}
-
-function limitFinalTerrainClusters(land: ReadonlyArray<Pick<PlacedTile, 'q' | 'r' | 'asset'>>) {
+function limitTerrainDecorations(tiles: ReadonlyArray<Pick<PlacedTile, 'q' | 'r' | 'asset'>>): void {
   const reserve = createTerrainClusterLimiter(DIRS);
-  const ordered = [...land].sort((a, b) => a.r - b.r || a.q - b.q);
-  for (const tile of ordered) {
-    if (reserve(tile.q, tile.r, terrainFamily(tile.asset))) continue;
-    const seed = hashString(key(tile.q, tile.r)) % FLAT_LAND_ASSETS.length;
-    // A row-ordered hex has at most three processed neighbors, so four flat
-    // materials always leave at least one valid choice.
-    for (let i = 0; i < FLAT_LAND_ASSETS.length; i += 1) {
-      const fallback = FLAT_LAND_ASSETS[(seed + i) % FLAT_LAND_ASSETS.length]!;
-      if (!reserve(tile.q, tile.r, terrainFamily(fallback))) continue;
-      tile.asset = fallback;
-      break;
-    }
+  for (const tile of tiles) {
+    const decoration = TERRAIN_DECORATIONS[tile.asset];
+    if (decoration && !reserve(tile.q, tile.r, decoration.group)) tile.asset = decoration.ground;
   }
 }
 
@@ -337,7 +322,6 @@ function buildContinentLocal(model: SolarPlanetRenderModel, cells: Array<{ q: nu
 
   const lotCount = Math.min(Math.ceil(count * 0.23), 6 + model.civilizationTier * 10 + Math.round(Math.log2(model.summary.cityCount + 1) * 2));
   const land = new Map<string, LocalTile>();
-  const reserveFeature = createTerrainClusterLimiter(DIRS);
   for (const c of cells) {
     const d = depth.get(key(c.q, c.r)) ?? 0;
     const { relief, patch } = field(c.q, c.r);
@@ -350,10 +334,6 @@ function buildContinentLocal(model: SolarPlanetRenderModel, cells: Array<{ q: nu
     if (asset === 'grass' && d > 0 && patch > 0.79) asset = 'grass-forest';
     if (asset === 'dirt-lumber' && patch < 0.69) asset = 'dirt';
     if (asset === 'sand-desert' && patch < 0.62) asset = 'sand';
-    const kind = TERRAIN_FEATURES[asset];
-    if (kind && !reserveFeature(c.q, c.r, kind)) {
-      asset = model.biome.archetype === 'desert' || d === 0 ? 'sand' : patch < 0.5 ? 'dirt' : 'grass';
-    }
     land.set(key(c.q, c.r), { ...c, asset, elevation, rot: Math.floor(rand() * 6) });
   }
 
@@ -469,7 +449,7 @@ function buildContinentLocal(model: SolarPlanetRenderModel, cells: Array<{ q: nu
   }
 
   const finalLand = [...land.values()];
-  limitFinalTerrainClusters(finalLand);
+  limitTerrainDecorations(finalLand);
   return { land: finalLand, shallow: [...shallow.values()], capital, streets, harborRoads, harbors, radius: maxR + 0.6, landSet };
 }
 
@@ -534,7 +514,6 @@ export function buildWorldMapLayout(planets: SolarPlanetRenderModel[], screenAsp
     asset: i === 6 ? 'sand' : 'grass',
     rot: i % 6,
   }));
-  limitFinalTerrainClusters(hqLand);
 
   // 지도 사각형 (월드 좌표, 원점 중심)
   const targets = ranked.map((m) => continentTargetCells(m.summary.fileCount));
@@ -786,7 +765,7 @@ export function buildWorldMapLayout(planets: SolarPlanetRenderModel[], screenAsp
       }
     }
   }
-  limitFinalTerrainClusters(borderLand);
+  limitTerrainDecorations(borderLand);
   for (const k of borderSet) allLand.add(k);
   const borderShallowMap = new Map<string, { q: number; r: number }>();
   for (const t of borderLand) {

@@ -2,7 +2,7 @@ import type { TimeOfDayState } from '../code-world/world-environment';
 import * as THREE from 'three';
 import { buildOceanScene } from './ocean-scene';
 import { cloneProp, HexInstancer, type MapAssetPack, type PropName } from './map-assets';
-import { LAND_TILE_HEIGHT, SEA_LEVEL, terrainFoundation, type ContinentModel, type PlacedTile, type WorldMapLayout } from './map-layout';
+import { LAND_TILE_HEIGHT, SEA_LEVEL, TERRAIN_DECORATIONS, type ContinentModel, type PlacedTile, type WorldMapLayout } from './map-layout';
 
 /**
  * 테이블 위 세계지도 장면 조립.
@@ -55,15 +55,30 @@ function tileMatrix(t: PlacedTile, y = t.elevation ?? 0, heightScale = 1): THREE
   );
 }
 
+const terrainPropBounds = new WeakMap<THREE.Object3D, THREE.Box3>();
+
 function placeLandTile(pack: MapAssetPack, inst: HexInstancer, tile: PlacedTile): void {
   const elevation = tile.elevation ?? 0;
-  const asset = pack.hex.get(tile.asset) ?? pack.hex.get('grass');
-  if (elevation > 0) {
-    const foundation = terrainFoundation(tile.asset);
-    const foundationScale = elevation / LAND_TILE_HEIGHT * (TILE_HEIGHT_SCALE[foundation] ?? 1);
-    inst.add(pack.hex.get(foundation) ?? pack.hex.get('grass'), tileMatrix(tile, 0, foundationScale));
+  const decoration = TERRAIN_DECORATIONS[tile.asset];
+  const ground = decoration?.ground ?? tile.asset;
+  if (elevation > 0) inst.add(pack.hex.get('stone'), tileMatrix(tile, 0, elevation / LAND_TILE_HEIGHT));
+  inst.add(pack.hex.get(ground) ?? pack.hex.get('grass'), tileMatrix(tile, elevation, TILE_HEIGHT_SCALE[ground] ?? 1));
+
+  if (!decoration) return;
+  const model = pack.props.get(decoration.model);
+  if (!model) return;
+  let bounds = terrainPropBounds.get(model);
+  if (!bounds) {
+    bounds = new THREE.Box3().setFromObject(model);
+    terrainPropBounds.set(model, bounds);
   }
-  inst.add(asset, tileMatrix(tile, elevation, TILE_HEIGHT_SCALE[tile.asset] ?? 1));
+  const size = bounds.getSize(new THREE.Vector3());
+  const center = bounds.getCenter(new THREE.Vector3());
+  const scale = Math.min(decoration.width / Math.max(size.x, size.z, 0.001), decoration.maxHeight / Math.max(size.y, 0.001));
+  const rotation = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), tile.rot * ROT_STEP);
+  const position = new THREE.Vector3(tile.x, LAND_TILE_HEIGHT + elevation, tile.z);
+  position.sub(new THREE.Vector3(center.x, bounds.min.y, center.z).multiplyScalar(scale).applyQuaternion(rotation));
+  inst.add(model, new THREE.Matrix4().compose(position, rotation, new THREE.Vector3().setScalar(scale)));
 }
 
 /** 수도 위 프로젝트 색 깃발 */
@@ -374,11 +389,11 @@ export function buildWorldMapScene(
 
   // 본부 섬 + 열린 바다 장식
   const shared = new HexInstancer();
-  for (const t of layout.hqLand) placeLandTile(pack, shared, t);
+  for (const t of layout.hqLand) shared.add(pack.hex.get(t.asset), tileMatrix(t));
   for (const t of layout.hqShallows) shared.add(pack.hex.get('water'), tileMatrix(t));
   for (const t of layout.sharedShallows) shared.add(pack.hex.get('water'), tileMatrix(t));
   for (const t of layout.seaDecor) shared.add(pack.hex.get(t.asset), tileMatrix(t));
-  // 지도 바깥 먼 해안선 (높은 칸은 돌 기둥 위에)
+  // 지도 바깥 먼 해안선
   for (const t of layout.borderLand) placeLandTile(pack, shared, t);
   for (const t of layout.borderShallows) shared.add(pack.hex.get('water'), tileMatrix(t));
   root.add(shared.build());

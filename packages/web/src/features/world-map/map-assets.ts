@@ -69,6 +69,10 @@ const PROP_FILES = {
   'suburban/building-type-f': 1,
   'suburban/tree-large': 1,
   'suburban/tree-small': 1,
+  'nature/tree_pineDefaultA': 1,
+  'nature/cactus_tall': 1,
+  'nature/rock_largeA': 1,
+  'nature/rock_largeB': 1,
   'industrial/solar-panel-landscape-group': 1,
   'industrial/building-c': 1,
 } as const;

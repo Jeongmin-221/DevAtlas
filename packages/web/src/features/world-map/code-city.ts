@@ -1,7 +1,6 @@
 import * as THREE from 'three';
 import type { PersistedBuilding, PersistedCodeWorld } from '@devatlas/shared';
-import { createTerrainClusterLimiter } from '../terrain-clusters';
-import { LAND_TILE_HEIGHT, worldToHex, type ContinentModel, type PlacedTile } from './map-layout';
+import { LAND_TILE_HEIGHT, type ContinentModel, type PlacedTile } from './map-layout';
 import type { MapAssetPack, PropName } from './map-assets';
 
 /**
@@ -266,12 +265,8 @@ export function buildCodeCityScene(
   const tmp = new THREE.Object3D();
   const color = new THREE.Color();
 
-  // 구역 색은 작은 악센트로만 남겨 기본 지형이 이어서 보이게 한다.
-  const reserveAccent = createTerrainClusterLimiter(DIRS);
-  const floorCells = layout.districts.flatMap((d) => d.cells.flatMap((c) => {
-    const { q, r } = worldToHex(c.x, c.z);
-    return reserveAccent(q, r, d.color) ? [{ ...c, color: d.color }] : [];
-  }));
+  // 구역 바닥: 옅은 색 육각판
+  const floorCells = layout.districts.flatMap((d) => d.cells.map((c) => ({ ...c, color: d.color })));
   if (floorCells.length) {
     const floors = new THREE.InstancedMesh(hexTopGeometry(), new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.3, depthWrite: false }), floorCells.length);
     floorCells.forEach((c, i) => {
