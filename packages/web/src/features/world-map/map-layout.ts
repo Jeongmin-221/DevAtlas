@@ -689,6 +689,8 @@ export function buildWorldMapLayout(planets: SolarPlanetRenderModel[], screenAsp
   });
   // 지도 바깥 테두리: 먼 해안선 띠. 군데군데(약 10곳) 바다 물길을 남겨 배가 드나든다
   const BORDER = 10;
+  /** 지도(프로젝트 대륙들)와 테두리 땅 사이 바다 폭 */
+  const BORDER_GAP = 5;
   const borderRand = mulberry32(hashString(ranked.map((m) => m.summary.projectId).join('|')) ^ 0x51ed2701);
   const ph = [borderRand() * 6.28, borderRand() * 6.28, borderRand() * 6.28];
   const borderLand: PlacedTile[] = [];
@@ -696,21 +698,22 @@ export function buildWorldMapLayout(planets: SolarPlanetRenderModel[], screenAsp
   const channelCount = 10;
   const channelPhase = borderRand() * ((Math.PI * 2) / channelCount);
   {
-    const reach = Math.ceil(Math.max(halfW, halfH) + BORDER + 3);
-    for (let r = -Math.ceil((halfH + BORDER + 2) / SQRT3_2); r <= Math.ceil((halfH + BORDER + 2) / SQRT3_2); r += 1) {
+    const reach = Math.ceil(Math.max(halfW, halfH) + BORDER_GAP + BORDER + 3);
+    const rows = Math.ceil((halfH + BORDER_GAP + BORDER + 2) / SQRT3_2);
+    for (let r = -rows; r <= rows; r += 1) {
       for (let q = -reach - Math.abs(r); q <= reach + Math.abs(r); q += 1) {
         const w = hexToWorld(q, r);
         const ox = Math.abs(w.x) - halfW;
         const oz = Math.abs(w.z) - halfH;
         const out = Math.max(ox, oz);
-        if (out < 1.2 || ox > BORDER + 1.2 || oz > BORDER + 1.2) continue;
+        if (out < BORDER_GAP || ox > BORDER_GAP + BORDER || oz > BORDER_GAP + BORDER) continue;
         // 물길: 지도 가운데에서 본 각도로 일정 간격마다 틈
         const ang = Math.atan2(w.z / halfH, w.x / halfW) + Math.PI;
         const slot = ((ang - channelPhase + Math.PI * 4) % ((Math.PI * 2) / channelCount)) / ((Math.PI * 2) / channelCount);
         if (slot < 0.2) continue;
         // 해안선 잡음: 안쪽 가장자리는 들쭉날쭉, 바깥으로 갈수록 땅
         const n = 0.5 + 0.25 * Math.sin(w.x * 0.45 + ph[0]!) * Math.cos(w.z * 0.5 + ph[1]!) + 0.25 * Math.sin((w.x + w.z) * 0.8 + ph[2]!);
-        if (n + (out - 1.2) * 0.22 < 0.62) continue;
+        if (n + (out - BORDER_GAP) * 0.22 < 0.62) continue;
         // 대륙 · 본부 근처 2칸은 비워 둔다
         let near = false;
         for (let dq = -2; dq <= 2 && !near; dq += 1) {
@@ -720,7 +723,7 @@ export function buildWorldMapLayout(planets: SolarPlanetRenderModel[], screenAsp
           }
         }
         if (near) continue;
-        const depthIn = out - 1.2;
+        const depthIn = out - BORDER_GAP;
         const asset: HexTileName = depthIn < 0.9 ? 'sand' : n > 0.74 && depthIn > 3 ? 'stone-mountain' : n > 0.58 ? 'grass-forest' : 'grass';
         const elevation = asset === 'sand' ? 0 : asset === 'stone-mountain' ? 0.32 + Math.min(0.32, (depthIn - 3) * 0.06) : depthIn > 2.5 ? 0.16 : 0;
         borderLand.push({ q, r, x: w.x, z: w.z, asset, rot: Math.floor(borderRand() * 6), elevation });
@@ -805,11 +808,11 @@ export function buildWorldMapLayout(planets: SolarPlanetRenderModel[], screenAsp
   // 목표: 테두리 땅 너머 먼바다 (물길을 지나야 닿는다)
   const outside = (q: number, r: number) => {
     const w = hexToWorld(q, r);
-    return Math.abs(w.x) > halfW + BORDER + 1.6 || Math.abs(w.z) > halfH + BORDER + 1.6;
+    return Math.abs(w.x) > halfW + BORDER_GAP + BORDER + 0.6 || Math.abs(w.z) > halfH + BORDER_GAP + BORDER + 0.6;
   };
   const tooFar = (q: number, r: number) => {
     const w = hexToWorld(q, r);
-    return Math.abs(w.x) > halfW + BORDER + 3.5 || Math.abs(w.z) > halfH + BORDER + 3.5;
+    return Math.abs(w.x) > halfW + BORDER_GAP + BORDER + 2.5 || Math.abs(w.z) > halfH + BORDER_GAP + BORDER + 2.5;
   };
   for (const c of continents) {
     for (const h of c.harbors) {
