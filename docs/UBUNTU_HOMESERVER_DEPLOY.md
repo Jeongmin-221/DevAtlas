@@ -265,5 +265,5 @@ tailscale serve status
 모바일 앱에서 작업공간을 열고 실행 키를 입력한 뒤 허용된 프로젝트와 도구로 대화를 생성합니다. 앱은 작업 상태와 답변을 갱신하며, 대화 목록을 다시 열면 완료된 메시지와 파일별 변경 내역을 조회합니다. 기록은 SQLite v11의 대화 목록과 기존 작업 테이블에 보관됩니다. 다음 지시는 최근 대화 기록과 마지막 성공 패치를 사용합니다. 각 실행은 선택한 원본 저장소의 커밋을 기준으로 새 복사본에서 이루어집니다.
 
 - Codex는 전용 `CODEX_HOME`에서 로그인합니다. 앱 서버가 지정된 격리 프로필을 적용할 수 있도록 이 전용 디렉터리에 사용자 `config.toml`을 추가하지 않습니다.
-- Claude Code는 공식 Linux 바이너리의 절대 경로를 `DEVATLAS_WORKSPACE_CLAUDE_BIN`에 지정하고, Claude Console API 키를 `DEVATLAS_WORKSPACE_CLAUDE_API_KEY`에 설정합니다. 키는 서비스 환경 파일에만 보관합니다. 대화의 Claude 실행은 격리 복사본의 읽기와 파일 편집을 지원합니다.
+- Claude 구독은 공식 Claude Code의 Remote Control로 연결합니다. 홈서버 SSH에서 `~/.config/devatlas/claude-remote --login`으로 본인 계정에 로그인한 뒤 `~/.config/devatlas/claude-remote DevAtlas`처럼 프로젝트를 지정해 세션을 시작합니다. 모바일에서 Claude 앱의 Code 탭이나 `https://claude.ai/code`로 접속해 해당 세션을 선택합니다. 실행은 홈서버의 별도 Git 복사본에서 이루어집니다.
 - 모바일 앱을 같은 출처에서 제공하려면 별도의 DevAtlas-Mobile 저장소에서 `npm run build -- --base=/mobile/`로 빌드하고, 결과를 서버 웹 빌드의 `mobile/` 하위에 포함합니다.

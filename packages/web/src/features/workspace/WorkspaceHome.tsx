@@ -38,7 +38,10 @@ export function WorkspaceHome() {
         <div>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h1 className="text-lg font-semibold">작업 정거장</h1>
-            <a className="btn ghost text-sm" href="/mobile/">Codex·Claude 대화</a>
+            <div className="flex flex-wrap gap-1">
+              <a className="btn ghost text-sm" href="/mobile/">모바일 대화</a>
+              <a className="btn ghost text-sm" href="https://claude.ai/code" target="_blank" rel="noreferrer">Claude 구독으로 열기</a>
+            </div>
           </div>
           <p className="text-[12.5px] text-[var(--fg-2)]">작업을 실행하면 셔틀이 프로젝트 행성으로 출동해 작업하고, 끝나면 돌아옵니다. 행성을 눌러 프로젝트를 고를 수 있습니다.</p>
         </div>

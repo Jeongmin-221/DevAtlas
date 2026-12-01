@@ -52,17 +52,11 @@ export function workspaceRunnerFromEnv(env: NodeJS.ProcessEnv = process.env): Wo
       // A missing credential leaves this provider disabled.
     }
   }
-  const claudePath = env.DEVATLAS_WORKSPACE_CLAUDE_BIN;
-  const claudeKey = env.DEVATLAS_WORKSPACE_CLAUDE_API_KEY;
   const tools: WorkspaceTool[] = [];
   if (codexHome) tools.push('Codex');
-  if (claudePath && path.isAbsolute(claudePath) && existsSync(claudePath) && claudeKey) tools.push('Claude Code');
   return {
     token, roots, tools,
     run(root, prompt, turn) {
-      if (turn?.tool === 'Claude Code' && tools.includes('Claude Code') && claudePath && claudeKey) {
-        return runIsolated(root, prompt, turn, (ctx) => runClaude(ctx, claudePath, claudeKey));
-      }
       if ((!turn || turn.tool === 'Codex') && codexHome) {
         return runIsolated(root, prompt, turn, (ctx) => runCodex(ctx, codexHome));
       }
@@ -184,43 +178,6 @@ async function runCodex(ctx: IsolatedRun, authHome: string): Promise<string> {
 
 }
 
-async function runClaude(ctx: IsolatedRun, binary: string, apiKey: string): Promise<string> {
-  const executable = await realpath(binary);
-  const fd = await open(executable, constants.O_RDONLY | constants.O_NONBLOCK);
-  try {
-    const header = Buffer.alloc(4);
-    if (!(await fd.stat()).isFile() || (await fd.read(header)).bytesRead !== 4 ||
-        !header.equals(Buffer.from([0x7f, 0x45, 0x4c, 0x46]))) {
-      throw new Error('공식 Claude Code Linux 실행 파일을 지정해 주세요.');
-    }
-  } finally {
-    await fd.close();
-  }
-
-  const args = [
-    '--unshare-user', '--unshare-pid', '--unshare-ipc', '--unshare-uts', '--new-session', '--die-with-parent',
-    '--ro-bind', '/usr', '/usr', '--symlink', 'usr/bin', '/bin', '--symlink', 'usr/lib', '/lib',
-    '--symlink', 'usr/lib64', '/lib64', '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp',
-    '--ro-bind', '/etc/resolv.conf', '/etc/resolv.conf', '--ro-bind', '/etc/ssl/certs', '/etc/ssl/certs',
-    '--ro-bind-try', '/etc/ld.so.cache', '/etc/ld.so.cache',
-    '--bind', ctx.checkout, '/work', '--ro-bind', path.join(ctx.checkout, '.git'), '/work/.git',
-    '--ro-bind', executable, '/agent/claude', '--chdir', '/work',
-    '/agent/claude', '--bare', '--restricted', '--print', '--verbose', '--output-format', 'stream-json',
-    '--include-partial-messages', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
-    '--setting-sources', '', '--settings', JSON.stringify({
-      permissions: {
-        blockReadsOutsideWorkingDirectories: true,
-        deny: ['Read(//proc/**)', 'Read(//dev/**)', 'Read(//tmp/**)'],
-      },
-    }),
-    '--tools', 'Read,Glob,Grep,Edit,Write',
-    '--permission-mode', 'acceptEdits', '--allowedTools', 'Read,Glob,Grep,Edit,Write',
-  ];
-  return runJson('/usr/bin/bwrap', args, ctx, {
-    PATH: '/usr/bin:/bin', HOME: '/tmp', TMPDIR: '/tmp', ANTHROPIC_API_KEY: apiKey,
-  }, 'Claude Code');
-}
-
 async function runJson(
   command: string, args: string[], ctx: IsolatedRun, env: NodeJS.ProcessEnv, tool: WorkspaceTool,
 ): Promise<string> {
@@ -229,7 +186,6 @@ async function runJson(
       cwd: ctx.checkout, env, stdio: ['pipe', 'pipe', 'ignore'], timeout: 15 * 60_000, killSignal: 'SIGKILL',
     });
     let text = '';
-    let finalText: string | undefined;
     let failed = false;
     let bytes = 0;
     child.stdin.on('error', () => {});
@@ -245,13 +201,7 @@ async function runJson(
       if (!line.startsWith('{') || line.length > 1024 * 1024) return;
       try {
         const event = JSON.parse(line);
-        if (event.type === 'turn.failed' || event.type === 'result' && event.is_error) failed = true;
-        if (event.type === 'result' && !event.is_error && typeof event.result === 'string') finalText = event.result;
-        const delta = event.type === 'stream_event' && event.event?.type === 'content_block_delta' ? event.event.delta?.text : undefined;
-        if (typeof delta === 'string') {
-          text = (text + delta).slice(0, maxOutput);
-          ctx.onUpdate?.(text);
-        }
+        if (event.type === 'turn.failed') failed = true;
         const message = event.type === 'item.completed' && event.item?.type === 'agent_message' ? event.item.text : undefined;
         if (typeof message === 'string') {
           text = [text, message].filter(Boolean).join('\n\n').slice(0, maxOutput);
@@ -263,7 +213,7 @@ async function runJson(
     });
     child.on('error', () => reject(new Error(`${tool} 실행 환경을 시작하지 못했습니다.`)));
     child.on('close', (code, signal) => {
-      if (code === 0 && !failed) resolve((finalText ?? text).slice(0, maxOutput));
+      if (code === 0 && !failed) resolve(text);
       else if (signal === 'SIGKILL' && !failed) reject(new Error(`${tool} 실행 시간이 초과되었습니다.`));
       else reject(new Error(`${tool} 실행에 실패했습니다. 인증 또는 격리 환경을 확인해 주세요.`));
     });

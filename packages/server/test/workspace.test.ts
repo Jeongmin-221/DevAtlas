@@ -5,7 +5,7 @@ import { createCoreContext } from '@devatlas/core';
 import { WORKSPACE_ORDER_PREFIX } from '@devatlas/shared';
 import { describe, expect, it, vi } from 'vitest';
 import { createServerApp } from '../src/app.js';
-import type { WorkspaceResult } from '../src/workspace-runner.js';
+import { workspaceRunnerFromEnv, type WorkspaceResult } from '../src/workspace-runner.js';
 
 async function fixture(enabled: boolean) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'devatlas-workspace-test-'));
@@ -35,6 +35,16 @@ async function fixture(enabled: boolean) {
 }
 
 describe('manual workspace execution', () => {
+  it('keeps Claude API credentials out of the production workspace runner', () => {
+    const runner = workspaceRunnerFromEnv({
+      DEVATLAS_WORKSPACE_EXECUTION_TOKEN: 'fixture-execution-key-1234567890abcdef',
+      DEVATLAS_WORKSPACE_PROJECTS: '/tmp/devatlas-project',
+      DEVATLAS_WORKSPACE_CLAUDE_BIN: '/usr/bin/true',
+      DEVATLAS_WORKSPACE_CLAUDE_API_KEY: 'fixture-non-secret',
+    });
+    expect(runner?.tools ?? []).toEqual([]);
+  });
+
   it('requires operator configuration and preserves the ordinary session API', async () => {
     const f = await fixture(false);
     try {
