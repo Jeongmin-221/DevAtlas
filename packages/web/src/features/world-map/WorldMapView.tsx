@@ -146,6 +146,7 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
   const [showHint, setShowHint] = useState(true);
   // 분석 모드: 대륙 하나에 시점을 고정하고 그 위에 코드베이스 도시를 세운다
   const [analysisId, setAnalysisId] = useState<string | null>(null);
+  const mapOrbitBeforeAnalysis = useRef<THREE.Vector3 | null>(null);
   const [codePick, setCodePick] = useState<CodePick | null>(null);
   const [focusDistrict, setFocusDistrict] = useState<string | null>(null);
   const [districtLabels, setDistrictLabels] = useState<Array<{ key: string; name: string; color: string; x: number; y: number }>>([]);
@@ -326,6 +327,8 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
       onEnterCodeWorld(planet.summary.project.slug);
       return;
     }
+    const refs = sceneRefs.current;
+    if (refs) mapOrbitBeforeAnalysis.current = refs.camera.position.clone().sub(refs.controls.target);
     setAnalysisId(projectId);
     setCodePick(null);
     setFocusDistrict(null);
@@ -358,6 +361,7 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
     hoveredSatId: string | null;
     camTargetGoal: THREE.Vector3 | null;
     camPosGoal: THREE.Vector3 | null;
+    restoreOrbit: THREE.Vector3 | null;
     station: HqLayer;
     codeCity: CodeCityScene | null;
     districtAnchors: Array<{ key: string; name: string; color: string; pos: THREE.Vector3 }>;
@@ -506,6 +510,7 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
       panBounds: null,
       camTargetGoal: null,
       camPosGoal: null,
+      restoreOrbit: null,
       station,
     };
 
@@ -543,6 +548,7 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
       if (refs) {
         refs.camTargetGoal = null;
         refs.camPosGoal = null;
+        refs.restoreOrbit = null;
       }
     };
 
@@ -649,13 +655,15 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
       }
       rafId = requestAnimationFrame(animate);
       const now = performance.now();
-      const dt = Math.min(0.05, (now - prevTime) / 1000);
+      const frameSeconds = (now - prevTime) / 1000;
+      const dt = Math.min(0.05, frameSeconds);
       prevTime = now;
 
       const refs = sceneRefs.current;
       if (!refs) return;
 
-      const framing = advanceMapCamera(controls.target, camera.position, refs, dt);
+      const framing = advanceMapCamera(controls.target, camera.position, refs, frameSeconds);
+      if (!stateRef.current.analysisId && !framing) controls.minDistance = 3.5;
       controls.update();
       // At either zoom limit, keep incidental dragging close to the framed point.
       if (refs.panBounds && !stateRef.current.analysisId) {
@@ -920,7 +928,7 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
     } else {
       c.enableRotate = false;
       c.enablePan = true;
-      c.minDistance = 3.5;
+      if (!mapOrbitBeforeAnalysis.current) c.minDistance = 3.5;
       c.minPolarAngle = 0.12;
       c.maxPolarAngle = 1.36;
       c.mouseButtons = { LEFT: THREE.MOUSE.PAN, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.PAN };
@@ -987,12 +995,13 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
     // 분석: 도시 가운데를 축으로 확대하고 회전한다
     const analyzed = analysisId ? layout.continents.find((c) => c.projectId === analysisId) : null;
     if (analyzed) {
+      refs.restoreOrbit = null;
       // 코드 도시가 서면 도시 범위에, 아직이면 대륙 전체에 맞춘다
       const portrait = Math.min(2.1, Math.max(1, 1.15 / Math.max(0.35, cam.aspect)));
       const focus = codeLayout
         ? { x: codeLayout.center.x, y: codeLayout.center.top * 0.6, z: codeLayout.center.z, r: codeLayout.radius + 1.2 }
         : { x: analyzed.centerX, y: analyzed.maxElevation * 0.4, z: analyzed.centerZ, r: analyzed.radius };
-      const dist = Math.max(6.5, focus.r * 2.6) * portrait;
+      const dist = Math.min(refs.controls.maxDistance, Math.max(6.5, focus.r * 2.6) * portrait);
       const elev = 0.8;
       const target = new THREE.Vector3(focus.x, focus.y, focus.z);
       refs.camTargetGoal = target;
@@ -1003,12 +1012,16 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
       return;
     }
 
+    if (mapOrbitBeforeAnalysis.current) {
+      refs.restoreOrbit = mapOrbitBeforeAnalysis.current;
+      mapOrbitBeforeAnalysis.current = null;
+    }
     const continent = selectedPlanet ? layout.continents.find((c) => c.projectId === selectedPlanet.summary.projectId) : null;
     if (continent) {
       const portrait = Math.min(2.1, Math.max(1, 1.15 / Math.max(0.35, cam.aspect)));
-      const dist = Math.max(8.5, continent.radius * 3.7) * portrait;
+      const dist = Math.min(refs.controls.maxDistance, Math.max(8.5, continent.radius * 3.7) * portrait);
       const target = new THREE.Vector3(continent.centerX, continent.maxElevation * 0.5, continent.centerZ);
-      const orbitOffset = cam.position.clone().sub(refs.controls.target).setLength(dist);
+      const orbitOffset = (refs.restoreOrbit?.clone() ?? cam.position.clone().sub(refs.controls.target)).setLength(dist);
       const pos = target.clone().add(orbitOffset);
       // 상세 카드(데스크톱: 우측, 모바일: 하단 시트)에 가리지 않도록 대륙을 화면 좌측/상단으로 비켜 둔다
       const offset = isMobile ? new THREE.Vector3(0, 0, dist * 0.22) : new THREE.Vector3(dist * 0.24, 0, 0);
@@ -1143,7 +1156,7 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
       projectHoverTimer.current = null;
       const refs = sceneRefs.current;
       const continent = refs?.map?.continents.find((item) => item.projectId === projectId);
-      if (!refs || !continent) return;
+      if (!refs || !continent || refs.restoreOrbit) return;
       const orbitOffset = refs.camera.position.clone().sub(refs.controls.target);
       refs.camTargetGoal = continent.center.clone();
       refs.camPosGoal = continent.center.clone().add(orbitOffset);
@@ -1891,7 +1904,7 @@ const AnalysisPanel: React.FC<{
       ) : (
         <>
           <div className="dim text-[12px]">
-            구역(폴더) {districts.length} · 파일 {total} · 도서관 {libraryCount}
+            구역 {districts.length} · 파일 {total} · 도서관 {libraryCount}
             {buildingCount > 0 ? ` · 건물 ${buildingCount}` : ''}
           </div>
 
@@ -1976,7 +1989,7 @@ const AnalysisPanel: React.FC<{
           )}
 
           <div className="flex flex-col gap-1">
-            <span className="sec">구역 (폴더)</span>
+            <span className="sec">기능·폴더 구역</span>
             {districts.map((d) => (
               <button
                 key={d.key}

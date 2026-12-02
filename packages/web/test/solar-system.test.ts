@@ -61,8 +61,8 @@ function makePlanet(services: ExternalService[]): SolarPlanetSummary {
 }
 
 describe('Solar System & External Service Satellites model', () => {
-  it('groups numbered files and large code-city categories while keeping every file browsable', () => {
-    const sizes = [28, 7, 4, 2, 1];
+  it('splits a crowded district by function and keeps a numbered series in one searchable building', () => {
+    const sizes = [28, 12, 4, 2, 1];
     const timestamp = '2026-12-01T00:00:00Z';
     const center = { x: 0, z: 0 };
     const planet = { ...makePlanet([]), fileCount: sizes.reduce((sum, count) => sum + count, 0), countryCount: sizes.length };
@@ -73,7 +73,8 @@ describe('Solar System & External Service Satellites model', () => {
         const key = `category:${i}`;
         const files = Array.from({ length: size }, (_, n): PersistedBuilding => {
           const name = i === 0 ? `page-${n + 100}.json` : `unit-${String.fromCharCode(97 + n)}.ts`;
-          const filePath = `${i}/${name}`;
+          const folder = i === 1 ? ['routes/', 'ui/', 'test/'][Math.floor(n / 4)] : '';
+          const filePath = `${i}/${folder}${name}`;
           return {
             id: filePath, canonicalKey: `file:${filePath}`, filePath, name,
             language: 'typescript', contentHash: null, isAuxiliary: i === 2, tile: center,
@@ -93,11 +94,12 @@ describe('Solar System & External Service Satellites model', () => {
     const models = buildSolarSystemRenderModels({ satelliteGroupThreshold: 4, planets: [planet] });
     const [island] = buildWorldMapLayout(models).continents;
     const city = buildCodeCityLayout(island!, world);
-    expect(city?.districts.map(({ files }) => files.length)).toEqual(sizes);
-    expect(city?.libraries).toHaveLength(sizes.length);
-    expect(city?.buildings).toHaveLength(9);
+    expect(city?.districts.map(({ files }) => files.length)).toEqual([28, 4, 4, 4, 4, 2, 1]);
+    expect(city?.districts.slice(1, 4).map(({ name }) => name)).toEqual(['category:1 · routes', 'category:1 · ui', 'category:1 · test']);
+    expect(city?.libraries).toHaveLength(7);
+    expect(city?.buildings).toHaveLength(20);
     const groups = city!.buildings.filter(({ kind }) => kind === 'group');
-    expect(groups.map(({ name, files }) => [name, files.length])).toEqual([['0/page-*.json', 28], ['category:1', 7]]);
+    expect(groups.map(({ name, files }) => [name, files.length])).toEqual([['0/page-*.json', 28]]);
     expect(groups[0]?.files.at(-1)?.filePath).toBe('0/page-127.json');
     const auxiliary = city!.buildings.filter((spot) => spot.kind === 'file' && spot.building.isAuxiliary);
     expect(auxiliary.map(({ model }) => model)).toEqual([
@@ -109,7 +111,7 @@ describe('Solar System & External Service Satellites model', () => {
       q === island!.port.city.q && r === island!.port.city.r,
     ) }, world);
     expect(constrained?.buildings).toHaveLength(0);
-    expect(constrained?.districts.map(({ files }) => files.length)).toEqual(sizes);
+    expect(constrained?.districts.map(({ files }) => files.length)).toEqual([28, 4, 4, 4, 4, 2, 1]);
     const separation = new Map(city!.districts.flatMap((district) => district.cells.map(({ x, z }) => {
       const { q, r } = worldToHex(x, z);
       return [`${q},${r}`, district.key] as const;
@@ -128,7 +130,7 @@ describe('Solar System & External Service Satellites model', () => {
 
     const roads = city!.streets;
     expect(roads.length).toBeGreaterThan(0);
-    expect(roads.length).toBeLessThanOrEqual((sizes.length - 1) * 8);
+    expect(roads.length).toBeLessThanOrEqual((city!.districts.length - 1) * 8);
     const tiles = new Map(island!.land.map((tile) => [`${tile.q},${tile.r}`, tile]));
     for (const { from, to } of roads) {
       const { q, r } = worldToHex((from.x + to.x) / 2, (from.z + to.z) / 2);

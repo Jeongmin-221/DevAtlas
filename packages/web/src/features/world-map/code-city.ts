@@ -164,10 +164,11 @@ function modelFor(file: PersistedBuilding, i: number): PropName {
 }
 
 // Keep a small district readable even when generated files share the same numbered name.
-const MAX_INDIVIDUAL_FILES = 6;
+const MAX_BUILDINGS_PER_DISTRICT = 8;
+const MAX_EXTRA_DISTRICTS = 12;
 const filePathOrder = new Intl.Collator(undefined, { numeric: true });
 
-function groupBuildings(name: string, files: PersistedBuilding[]): BuildingContents[] {
+function groupNumberedFiles(files: PersistedBuilding[]): BuildingContents[] {
   const series = new Map<string, PersistedBuilding[]>();
   const patternOf = (filePath: string) => {
     const match = filePath.match(/^(.+[-_])\d+(\.[^/]+)$/);
@@ -194,9 +195,74 @@ function groupBuildings(name: string, files: PersistedBuilding[]): BuildingConte
       units.push({ kind: 'file', building: file });
     }
   }
-  return units.length > MAX_INDIVIDUAL_FILES ? [{
-    kind: 'group', name, files: [...files].sort((a, b) => filePathOrder.compare(a.filePath, b.filePath)),
-  }] : units;
+  return units;
+}
+
+function fileCategory(file: PersistedBuilding): string {
+  const path = file.filePath.toLowerCase();
+  const name = file.name.toLowerCase();
+  if (/(^|\/)(tests?|spec|__tests__)(\/|$)|[._-](test|spec)\./.test(path)) return '테스트';
+  if (/(^|\/)(configs?|settings)(\/|$)/.test(path) || /(^|[._-])(config|settings|rc)(\.|$)|^(package|tsconfig|\.env)/.test(name)) return '설정';
+  if (/^(arm|block|chunk|digging|entity|physics|move|pathfinding|vehicle|world)/.test(name)) return '이동·월드';
+  if (/^(attack|chat|combat|command|craft|inventory|item|place|recipe|trade|villager|window)/.test(name)) return '상호작용';
+  if (/(^|\/)(scripts?|tools?|workflows?|deploy)(\/|$)/.test(path)) return '개발·운영 도구';
+  if (/\.(json|jsonl|csv|sql|ya?ml)$/.test(path)) return '데이터';
+  if (/\.(css|scss|html|jsx|tsx|vue|svelte)$/.test(path)) return '화면·스타일';
+  if (/\.(md|mdx|rst|txt)$/.test(path)) return '문서';
+  return file.isAuxiliary ? '보조 파일' : '소스 코드';
+}
+
+function collectBy<T>(items: T[], label: (item: T) => string): Map<string, T[]> {
+  const groups = new Map<string, T[]>();
+  for (const item of items) {
+    const name = label(item);
+    const group = groups.get(name);
+    if (group) group.push(item);
+    else groups.set(name, [item]);
+  }
+  return groups;
+}
+
+function groupBuildings(files: PersistedBuilding[]): BuildingContents[] {
+  const units = groupNumberedFiles(files);
+  if (units.length <= MAX_BUILDINGS_PER_DISTRICT) return units;
+  const series = units.filter((unit) => unit.kind === 'group');
+  const singles = units.flatMap((unit) => unit.kind === 'file' ? [unit.building] : []);
+  const byFunction = collectBy(singles, fileCategory);
+  const groups: BuildingContents[] = [...series, ...Array.from(byFunction, ([name, members]): BuildingContents =>
+    members.length === 1 ? { kind: 'file', building: members[0]! } : { kind: 'group', name, files: members },
+  )];
+  if (groups.length <= MAX_BUILDINGS_PER_DISTRICT) return groups;
+  const visible = groups.slice(0, MAX_BUILDINGS_PER_DISTRICT - 1);
+  const rest = groups.slice(visible.length).flatMap((unit) => unit.kind === 'group' ? unit.files : [unit.building]);
+  return [...visible, { kind: 'group', name: '기타 파일', files: rest }];
+}
+
+type DistrictContent = { key: string; name: string; files: PersistedBuilding[] };
+
+function splitDistrict(district: DistrictContent, limit: number): DistrictContent[] {
+  if (limit < 2 || groupNumberedFiles(district.files).length <= MAX_BUILDINGS_PER_DISTRICT) return [district];
+
+  // Find the nearest fork below the folder common to every file in this category.
+  const directories = district.files.map(({ filePath }) => filePath.split('/').slice(0, -1));
+  const first = directories[0]!;
+  let shared = 0;
+  while (shared < first.length && directories.every((parts) => parts[shared] === first[shared])) shared += 1;
+  const folderFor = new Map(district.files.map((file, i) => [file, directories[i]?.[shared]]));
+  const children = collectBy(district.files, (file) => {
+    const folder = folderFor.get(file);
+    return folder ? `/${folder}` : fileCategory(file);
+  });
+  const meaningful = [...children].filter(([, files]) => files.length >= 2).sort((a, b) => b[1].length - a[1].length);
+  if (!meaningful.length || children.size < 2) return [district];
+  const kept = meaningful.slice(0, children.size === meaningful.length && meaningful.length <= limit ? limit : limit - 1);
+  const remaining = new Set(district.files);
+  const result = kept.map(([label, files]): DistrictContent => {
+    files.forEach((file) => remaining.delete(file));
+    return { key: `${district.key}:district:${label}`, name: `${district.name} · ${label.replace(/^\//, '')}`, files };
+  });
+  if (remaining.size) result.push({ key: `${district.key}:district:other`, name: `${district.name} · 기타`, files: [...remaining] });
+  return result.length > 1 ? result : [district];
 }
 
 export function buildCodeCityLayout(continent: ContinentModel, world: PersistedCodeWorld): CodeCityLayout | null {
@@ -204,15 +270,21 @@ export function buildCodeCityLayout(continent: ContinentModel, world: PersistedC
   const top = (t: PlacedTile) => (t.elevation ?? 0) + LAND_TILE_HEIGHT;
 
   // 국가(최상위 폴더)별 파일 (보조 파일은 뒤로, 큰 파일부터)
-  const countries = Object.values(world.countries)
+  const sourceDistricts = Object.values(world.countries)
     .map((country) => {
       const files = Object.values(country.cities).flatMap((city) => Object.values(city.buildings));
       files.sort((a, b) => Number(a.isAuxiliary) - Number(b.isAuxiliary) || b.lineCount - a.lineCount);
-      return { key: country.key, name: country.name, files, units: groupBuildings(country.name, files) };
+      return { key: country.key, name: country.name, files };
     })
     .filter((c) => c.files.length > 0)
     .sort((a, b) => b.files.length - a.files.length);
-  if (countries.length === 0) return null;
+  if (sourceDistricts.length === 0) return null;
+  let remainingDistricts = MAX_EXTRA_DISTRICTS;
+  const countries = sourceDistricts.flatMap((district) => {
+    const children = splitDistrict(district, Math.min(4, remainingDistricts + 1));
+    remainingDistricts -= children.length - 1;
+    return children.map((child) => ({ ...child, units: groupBuildings(child.files) }));
+  });
   // Each category has a library occupying a full lot, in addition to its file lots.
   const requiredLots = countries.map(({ units }) => 1 + Math.ceil(units.length / SLOTS.length));
 
@@ -249,7 +321,9 @@ export function buildCodeCityLayout(continent: ContinentModel, world: PersistedC
           const next = tiles.get(key(tile.q + dq, tile.r + dr));
           return next && !TALL.has(next.asset) && canBuild(next, i);
         }).length;
-        const score = spread + neighbors * 0.18 - (tile.elevation ?? 0) * 0.25;
+        const distanceFromPort = portCity ? Math.hypot(tile.x - portCity.x, tile.z - portCity.z) : 0;
+        const score = Math.min(3.4, spread) + neighbors * 0.23
+          - distanceFromPort * 0.1 - (tile.elevation ?? 0) * 0.25;
         if (score > bestScore) { seed = tile; bestScore = score; }
       }
     }
@@ -314,7 +388,9 @@ export function buildCodeCityLayout(continent: ContinentModel, world: PersistedC
       buildings.push({
         ...unit,
         districtKey: country.key,
-        model: file ? modelFor(file, k) : 'commercial/building-k',
+        model: file ? modelFor(file, k)
+          : unit.kind === 'group' && unit.files.every((member) => member.isAuxiliary) ? WORKSHOP_MODELS[(i + k) % WORKSHOP_MODELS.length]!
+            : k % 2 === 0 ? 'commercial/building-k' : 'commercial/building-c',
         ...place(tile, slot),
         width: file?.level === 3 ? 0.3 : 0.34,
         heightMul: file ? THREE.MathUtils.clamp(0.75 + Math.log2(file.lineCount + 1) * 0.06, 0.8, 1.5) : 1.15,

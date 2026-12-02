@@ -1,5 +1,6 @@
 import type { SolarSystemOverview } from '@devatlas/shared';
 import { buildSolarSystemRenderModels } from '../solar-system/solar-model';
+import { advanceMapCamera } from '../world-map/map-camera';
 import { buildWorldMapLayout, mapAspectBucket } from '../world-map/map-layout';
 import { createTerrainClusterLimiter, SQUARE_NEIGHBORS } from '../terrain-clusters';
 import { buildContinentHorizon } from './continent-horizon';
@@ -395,6 +396,7 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
     onSelectionAnchor,
   };
 
+  const restoreHeadingOnFrame = useRef(false);
   const sceneRefs = useRef<{
     scene: THREE.Scene;
     camera: THREE.PerspectiveCamera;
@@ -411,6 +413,7 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
     labelAnchors: LabelAnchor[];
     camTargetGoal: THREE.Vector3 | null;
     camPosGoal: THREE.Vector3 | null;
+    restoreOrbit: THREE.Vector3 | null;
   } | null>(null);
 
   // 1. 렌더러·조명·하늘·바다 (행성 바이옴/품질 변경 시에만 재생성)
@@ -489,6 +492,7 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
       labelAnchors: [],
       camTargetGoal: null,
       camPosGoal: null,
+      restoreOrbit: null,
     };
 
     const raycaster = new THREE.Raycaster();
@@ -515,7 +519,12 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
 
     const onPointerDown = (e: PointerEvent) => {
       pointerDown = { x: e.clientX, y: e.clientY };
-      if (sceneRefs.current) sceneRefs.current.camPosGoal = null;
+      const refs = sceneRefs.current;
+      if (refs) {
+        refs.camPosGoal = null;
+        refs.camTargetGoal = null;
+        refs.restoreOrbit = null;
+      }
     };
 
     let lastMoveCheck = 0;
@@ -635,7 +644,8 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
       }
       rafId = requestAnimationFrame(animate);
       const now = performance.now();
-      const dt = Math.min(0.05, (now - prevTime) / 1000);
+      const frameSeconds = (now - prevTime) / 1000;
+      const dt = Math.min(0.05, frameSeconds);
       prevTime = now;
       elapsedSec += dt;
 
@@ -672,14 +682,7 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
         shadowDirty = true;
       }
 
-      if (refs.camTargetGoal) {
-        controls.target.lerp(refs.camTargetGoal, 0.085);
-        if (controls.target.distanceTo(refs.camTargetGoal) < 0.2) refs.camTargetGoal = null;
-      }
-      if (refs.camPosGoal) {
-        camera.position.lerp(refs.camPosGoal, 0.075);
-        if (camera.position.distanceTo(refs.camPosGoal) < 0.4) refs.camPosGoal = null;
-      }
+      advanceMapCamera(controls.target, camera.position, refs, frameSeconds);
 
       // 그림자 카메라가 시점을 따라다니며 화면에 보이는 범위에만 해상도를 집중
       const camDist = camera.position.distanceTo(controls.target);
@@ -1542,6 +1545,7 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
     if (selectedGov && capital) {
       const gx = capital.library.worldX;
       const gz = capital.library.worldZ;
+      refs.restoreOrbit = null;
       refs.camTargetGoal = new THREE.Vector3(gx, 2.2, gz);
       refs.camPosGoal = new THREE.Vector3(gx + 9, 12, gz + 17);
       return;
@@ -1580,6 +1584,10 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
       refs.camTargetGoal = new THREE.Vector3(centerX, 0, centerZ);
       refs.camPosGoal = new THREE.Vector3(centerX, d * 0.52, centerZ + d * 0.94);
     }
+    refs.restoreOrbit = restoreHeadingOnFrame.current
+      ? refs.camPosGoal.clone().sub(refs.camTargetGoal)
+      : null;
+    restoreHeadingOnFrame.current = false;
   }, [level, activeCountry, activeCity, selectedNodeKey, world, biomeTheme, quality, selectedGov, capitalCityId]);
 
   const resetSelections = () => {
@@ -1663,14 +1671,17 @@ export const CodeWorldCanvas: React.FC<CodeWorldCanvasProps> = ({
         setSelectedLibrary(null);
         setSelectedGov(false);
       } else if (action === 'clear-node') {
+        restoreHeadingOnFrame.current = true;
         current.onSelectNode(null);
       } else if (action === 'go-country') {
+        restoreHeadingOnFrame.current = true;
         setSelectedRoute(null);
         setSelectedLibrary(null);
         setSelectedGov(false);
         setLevel('country');
         setActiveCityId(null);
       } else if (action === 'go-world') {
+        restoreHeadingOnFrame.current = true;
         setSelectedRoute(null);
         setSelectedLibrary(null);
         setSelectedGov(false);
