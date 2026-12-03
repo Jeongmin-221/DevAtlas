@@ -1,383 +1,407 @@
-import React, { useState } from 'react';
-import type {
-  AiApproval,
-  AiMessage,
-  AiRun,
-  AiRunEvent,
-  AiRunIntent,
-  AiTask,
-  OrchestrationTaskStatus,
-} from '@devatlas/shared';
-import {
-  AlertCircle,
-  Check,
-  CheckCircle2,
-  Clock3,
-  FileCode2,
-  GitBranch,
-  GitCommitHorizontal,
-  History,
-  Loader2,
-  Play,
-  ShieldCheck,
-  Sparkles,
-  Terminal,
-  X,
-} from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import type { AiApproval, AiMessage, AiRun, AiRunEvent, AiTask } from '@devatlas/shared';
 import { api, type AiSessionDetailResponse } from '../../api/client';
 import { EntityMarkdown } from '../../components/EntityMarkdown';
-import { ActivityDisclosure, DiffViewer } from './ActivityDisclosure';
-import { isAiRunExecuting } from './workspace-session-model';
+import { isAiRunExecuting, parseDiffSummary, type ParsedDiffFile } from './workspace-session-model';
 
 interface AiSessionThreadProps {
   detail: AiSessionDetailResponse;
   actionBusy: string | null;
   actionError: string | null;
-  onResolveApproval: (approvalId: string, decision: 'approve' | 'reject', note?: string) => Promise<void>;
+  onResolveApproval: (
+    approvalId: string,
+    decision: 'approve' | 'reject',
+    note?: string,
+    commitMessage?: string,
+  ) => Promise<void>;
   onRequestCommit: () => Promise<void>;
 }
 
-const INTENT_LABELS: Record<AiRunIntent, string> = {
-  chat: '대화',
-  project_explain: '프로젝트 설명',
-  code_analysis: '코드 분석',
-  small_edit: '코드 수정',
-  dev_task: '개발 작업',
-  complex_dev: '복합 개발',
-  commit_request: '커밋 요청',
-  rework: '재작업',
-};
-
-function taskStatusDot(status: OrchestrationTaskStatus): string {
-  switch (status) {
-    case 'running':
-      return 'bg-[var(--info)] ws-dot-pulse';
-    case 'completed':
-      return 'bg-[var(--ok)]';
-    case 'failed':
-      return 'bg-[var(--err)]';
-    case 'skipped':
-      return 'bg-[var(--warn)]';
-    default:
-      return 'bg-[var(--fg-3)]';
-  }
+function formatDuration(startIso?: string | null, endIso?: string | null): string {
+  if (!startIso) return '';
+  const start = Date.parse(startIso);
+  const end = endIso ? Date.parse(endIso) : Date.now();
+  if (Number.isNaN(start) || Number.isNaN(end)) return '';
+  const sec = Math.max(1, Math.round((end - start) / 1000));
+  if (sec < 60) return `${sec}초`;
+  const min = Math.floor(sec / 60);
+  const rem = sec % 60;
+  return rem > 0 ? `${min}분 ${rem}초` : `${min}분`;
 }
 
-const LazySessionRunDiff: React.FC<{
+function eventCategoryLabel(phase: string): string {
+  if (phase.includes('verif') || phase.includes('test')) return '실행';
+  if (phase.includes('edit') || phase.includes('worker')) return '편집';
+  if (phase.includes('analy') || phase.includes('plan') || phase.includes('rout')) return '읽기';
+  if (phase.includes('review')) return '검토';
+  if (phase.includes('commit')) return '커밋';
+  return '단계';
+}
+
+function buildAgentSteps(run: AiRun, tasks: AiTask[]) {
+  const steps: Array<{ role: string; summary: string; detail: string[] }> = [];
+  if (run.plan) {
+    steps.push({
+      role: 'Planner',
+      summary: run.plan.summary,
+      detail: run.plan.tasks.map((t, i) => `${i + 1}. ${t.title}${t.ownedPaths.length ? ` (${t.ownedPaths.join(', ')})` : ''}`),
+    });
+  }
+  if (tasks.length > 0) {
+    const tools = [...new Set(tasks.map((t) => t.tool))];
+    steps.push({
+      role: 'Supervisor',
+      summary: `${tools.join(' · ')}에 작업 ${tasks.length}개 배정`,
+      detail: tasks.map((t) => `${t.taskKey} → ${t.tool}${t.model ? `/${t.model}` : ''} (${t.role})`),
+    });
+    const completedCount = tasks.filter((t) => t.status === 'completed').length;
+    const totalFiles = new Set(tasks.flatMap((t) => t.changedFiles)).size;
+    steps.push({
+      role: 'Worker',
+      summary: `작업 ${completedCount}/${tasks.length} 완료${totalFiles > 0 ? ` · 파일 ${totalFiles}개 수정` : ''}`,
+      detail: tasks.map((t) =>
+        `${t.taskKey}: ${t.errorMessage ? `실패 — ${t.errorMessage}` : (t.summary?.split('\n')[0]?.slice(0, 140) ?? t.status)}`,
+      ),
+    });
+  }
+  if (run.reviewSummary) {
+    steps.push({
+      role: 'Reviewer',
+      summary: `${run.reviewVerdict === 'approved' ? '요청 충족 확인 후 승인' : '보완 필요 지적'}`,
+      detail: run.reviewSummary.split('\n').filter(Boolean).slice(0, 4),
+    });
+  }
+  return steps;
+}
+
+const ChangesBlock: React.FC<{
   projectId: string;
   sessionId: string;
-  runId: string;
+  runId?: string;
   changedFiles: string[];
   truncated?: boolean;
-}> = ({ projectId, sessionId, runId, changedFiles, truncated }) => {
-  const [loaded, setLoaded] = useState<{ patch: string } | null>(null);
+  isOpen: boolean;
+  onToggleOpen: () => void;
+  isFileOpen: (filePath: string) => boolean;
+  onToggleFile: (filePath: string) => void;
+}> = ({ projectId, sessionId, runId, changedFiles, truncated, isOpen, onToggleOpen, isFileOpen, onToggleFile }) => {
+  const [patchText, setPatchText] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
-  const handleToggle = async (open: boolean) => {
-    if (!open || loaded || loading) return;
+  useEffect(() => {
+    if (!isOpen || patchText !== null || loading) return;
     setLoading(true);
-    try {
-      const res = await api.aiSessions.getRunPatch(projectId, sessionId, runId);
-      setLoaded({ patch: res.patch });
-    } catch {
-      setLoaded({ patch: '' });
-    } finally {
-      setLoading(false);
-    }
-  };
+    const loader = runId
+      ? api.aiSessions.getRunPatch(projectId, sessionId, runId).then((r) => r.patch)
+      : api.aiSessions.getWorkingPatch(projectId, sessionId).then((r) => r.patch);
+    void loader
+      .then((p) => setPatchText(p ?? ''))
+      .catch(() => setPatchText(''))
+      .finally(() => setLoading(false));
+  }, [isOpen, patchText, loading, projectId, sessionId, runId]);
+
+  const parsed = patchText ? parseDiffSummary(patchText) : null;
+  const files: ParsedDiffFile[] = parsed?.files.length
+    ? parsed.files
+    : changedFiles.map((path) => ({ path, added: 0, removed: 0, lines: [] }));
 
   return (
-    <ActivityDisclosure
-      icon={<FileCode2 size={13} />}
-      title={changedFiles.length ? `변경 파일 ${changedFiles.length}개` : '변경 Diff 보기'}
-      meta={changedFiles.slice(0, 2).join(', ') + (changedFiles.length > 2 ? '…' : '')}
-      onToggleOpen={(open) => void handleToggle(open)}
-    >
-      {changedFiles.length > 0 ? (
-        <div className="mb-2 flex flex-wrap gap-1.5">
-          {changedFiles.map((file) => (
-            <span key={file} className="rounded bg-[var(--bg-2)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--fg-2)]">
-              {file}
-            </span>
-          ))}
-        </div>
-      ) : null}
-      <DiffViewer patch={loaded?.patch ?? ''} truncated={truncated} loading={loading} />
-    </ActivityDisclosure>
-  );
-};
+    <div className="ws-chg">
+      <button type="button" className="ws-chg-h" aria-expanded={isOpen} onClick={onToggleOpen}>
+        <svg
+          className={isOpen ? 'ws-chev open' : 'ws-chev'}
+          width="12"
+          height="12"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <path d="m9 6 6 6-6 6" />
+        </svg>
+        <span className="lbl">파일 {files.length}개 변경</span>
+        {parsed && parsed.totalAdded > 0 ? <span className="ws-n-add">+{parsed.totalAdded}</span> : null}
+        {parsed && parsed.totalRemoved > 0 ? <span className="ws-n-del">−{parsed.totalRemoved}</span> : null}
+      </button>
 
-const LazyWorkingDiff: React.FC<{
-  projectId: string;
-  sessionId: string;
-  changedFiles: string[];
-  truncated?: boolean;
-}> = ({ projectId, sessionId, changedFiles, truncated }) => {
-  const [loaded, setLoaded] = useState<{ patch: string } | null>(null);
-  const [loading, setLoading] = useState(false);
-
-  const handleToggle = async (open: boolean) => {
-    if (!open || loaded || loading) return;
-    setLoading(true);
-    try {
-      const res = await api.aiSessions.getWorkingPatch(projectId, sessionId);
-      setLoaded({ patch: res.patch });
-    } catch {
-      setLoaded({ patch: '' });
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  return (
-    <ActivityDisclosure
-      icon={<FileCode2 size={13} />}
-      title={`세션 누적 변경 Diff (${changedFiles.length}개 파일)`}
-      meta={changedFiles.slice(0, 2).join(', ') + (changedFiles.length > 2 ? '…' : '')}
-      onToggleOpen={(open) => void handleToggle(open)}
-    >
-      <DiffViewer patch={loaded?.patch ?? ''} truncated={truncated} loading={loading} />
-    </ActivityDisclosure>
-  );
-};
-
-const RunActivityBlock: React.FC<{
-  projectId: string;
-  sessionId: string;
-  run: AiRun;
-  tasks: AiTask[];
-  events: AiRunEvent[];
-}> = ({ projectId, sessionId, run, tasks, events }) => {
-  const hasDetails =
-    tasks.length > 0 ||
-    events.length > 0 ||
-    Boolean(run.verifyOutput) ||
-    Boolean(run.reviewSummary) ||
-    run.hasPatch;
-
-  if (!hasDetails && !isAiRunExecuting(run.status)) return null;
-
-  const isRunning = isAiRunExecuting(run.status);
-  const label =
-    run.status === 'queued'
-      ? '대기 중 · 이전 실행 완료 후 자동 시작'
-      : run.status === 'routing'
-        ? '요청 유형 판단 중…'
-        : run.status === 'running'
-          ? `${run.tool ?? 'AI'} 작업 중…`
-          : run.status === 'verifying'
-            ? '테스트 검증 중…'
-            : run.status === 'reviewing'
-              ? 'Reviewer 검토 중…'
-              : `${INTENT_LABELS[run.intent]} · ${run.tool ?? 'AI'}${run.model ? ` (${run.model})` : ''}`;
-
-  return (
-    <div className="space-y-1.5">
-      <ActivityDisclosure
-        icon={
-          isRunning ? (
-            <Loader2 size={13} className="animate-spin text-[var(--info)]" />
-          ) : run.status === 'failed' ? (
-            <AlertCircle size={13} className="text-[var(--err)]" />
+      {isOpen ? (
+        <div>
+          {loading ? (
+            <div className="ws-f" style={{ color: 'var(--muted)' }}>
+              변경 내용을 불러오는 중…
+            </div>
           ) : (
-            <History size={13} />
-          )
-        }
-        title={label}
-        meta={
-          tasks.length > 0
-            ? `작업 ${tasks.length}개 · 로그 ${events.length}건`
-            : events.length > 0
-              ? `로그 ${events.length}건`
-              : undefined
-        }
-      >
-        <div className="space-y-2.5">
-          {tasks.length > 0 ? (
-            <div className="space-y-1.5">
-              <div className="text-[11px] font-semibold uppercase tracking-wide text-[var(--fg-3)]">
-                하위 작업 ({tasks.length})
-              </div>
-              {tasks.map((t) => (
-                <div
-                  key={t.id}
-                  className="flex items-start justify-between gap-2 rounded-lg border border-[var(--line)] bg-[var(--bg)] px-2.5 py-1.5 text-[12px]"
-                >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5">
-                      <span className={`inline-block h-1.5 w-1.5 rounded-full ${taskStatusDot(t.status)}`} />
-                      <span className="font-mono text-[11px] text-[var(--fg-3)]">{t.taskKey}</span>
-                      <span className="truncate font-medium text-[var(--fg)]">{t.title}</span>
-                    </div>
-                    {t.errorMessage ? (
-                      <div className="mt-1 text-[11.5px] text-[var(--err)]">{t.errorMessage}</div>
-                    ) : null}
-                  </div>
-                  <span className="shrink-0 font-mono text-[10.5px] text-[var(--fg-3)]">
-                    {t.tool}
-                  </span>
-                </div>
-              ))}
-            </div>
-          ) : null}
-
-          {run.verifyOutput ? (
-            <div className="space-y-1">
-              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[var(--fg-3)]">
-                <Terminal size={12} /> 검증 출력 ({run.verifyCommand ?? 'verify'})
-              </div>
-              <pre className="max-h-44 overflow-auto rounded-lg bg-[var(--bg)] p-2 font-mono text-[11px] text-[var(--fg-2)]">
-                {run.verifyOutput}
-              </pre>
-            </div>
-          ) : null}
-
-          {run.reviewSummary ? (
-            <div className="rounded-lg border border-[var(--line)] bg-[var(--bg)] px-2.5 py-2 text-[12px]">
-              <div className="mb-1 flex items-center gap-1.5 font-medium text-[var(--fg)]">
-                <ShieldCheck size={13} className={run.reviewVerdict === 'approved' ? 'text-[var(--ok)]' : 'text-[var(--warn)]'} />
-                <span>Reviewer ({run.reviewVerdict === 'approved' ? '요청 충족' : '보완 필요'})</span>
-              </div>
-              <p className="m-0 text-[var(--fg-2)]">{run.reviewSummary}</p>
-            </div>
-          ) : null}
-
-          {events.length > 0 ? (
-            <div className="space-y-1">
-              {events.map((ev) => (
-                <div key={ev.id} className="flex items-start gap-2 text-[11.5px] leading-snug">
-                  <span className="shrink-0 font-mono text-[10.5px] text-[var(--fg-3)]">
-                    {new Date(ev.createdAt).toLocaleTimeString('ko-KR', { hour12: false })}
-                  </span>
-                  <span className="shrink-0 font-mono text-[10.5px] text-[var(--fg-3)]">[{ev.phase}]</span>
-                  <span
-                    className={
-                      ev.level === 'error'
-                        ? 'text-[var(--err)]'
-                        : ev.level === 'warn'
-                          ? 'text-[var(--warn)]'
-                          : ev.level === 'success'
-                            ? 'text-[var(--ok)]'
-                            : 'text-[var(--fg-2)]'
-                    }
+            files.map((file) => {
+              const fileOpen = isFileOpen(file.path);
+              const isNew = file.lines.some((l) => l.startsWith('new file mode'));
+              const diffLines = file.lines.filter(
+                (l) => !l.startsWith('diff --git ') && !l.startsWith('index ') && !l.startsWith('--- ') && !l.startsWith('+++ ') && !l.startsWith('new file mode'),
+              );
+              return (
+                <div key={file.path}>
+                  <button
+                    type="button"
+                    className="ws-f"
+                    aria-expanded={fileOpen}
+                    onClick={() => onToggleFile(file.path)}
                   >
-                    {ev.message}
-                  </span>
+                    <span className="path">{file.path}</span>
+                    {isNew ? <span className="new">새 파일</span> : null}
+                    {file.added > 0 ? <span className="ws-n-add">+{file.added}</span> : null}
+                    {file.removed > 0 ? <span className="ws-n-del">−{file.removed}</span> : null}
+                  </button>
+                  {fileOpen && diffLines.length > 0 ? (
+                    <div className="ws-diff">
+                      {diffLines.map((line, idx) => {
+                        const isAdd = line.startsWith('+');
+                        const isDel = line.startsWith('-');
+                        const isHunk = line.startsWith('@@');
+                        const cls = isAdd ? 'ws-dl a' : isDel ? 'ws-dl d' : 'ws-dl';
+                        const sign = isAdd ? '+' : isDel ? '−' : '';
+                        const text = isAdd || isDel || line.startsWith(' ') ? line.slice(1) : line;
+                        return (
+                          <div key={idx} className={cls} style={isHunk ? { color: 'var(--faint)' } : undefined}>
+                            <span className="sg">{sign}</span>
+                            <span>{text}</span>
+                          </div>
+                        );
+                      })}
+                      {truncated ? (
+                        <div className="ws-dl" style={{ color: 'var(--muted)' }}>
+                          <span className="sg" />
+                          <span>… (긴 Diff 일부 생략)</span>
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
                 </div>
-              ))}
-            </div>
-          ) : null}
+              );
+            })
+          )}
         </div>
-      </ActivityDisclosure>
-
-      {run.hasPatch ? (
-        <LazySessionRunDiff
-          projectId={projectId}
-          sessionId={sessionId}
-          runId={run.id}
-          changedFiles={run.changedFiles}
-          truncated={run.patchTruncated}
-        />
       ) : null}
     </div>
   );
 };
 
-const ApprovalCard: React.FC<{
-  projectId: string;
-  sessionId: string;
-  approval: AiApproval;
-  workingChangedFiles: string[];
-  workingPatchTruncated: boolean;
-  actionBusy: string | null;
-  onResolveApproval: (approvalId: string, decision: 'approve' | 'reject', note?: string) => Promise<void>;
-}> = ({ projectId, sessionId, approval, workingChangedFiles, workingPatchTruncated, actionBusy, onResolveApproval }) => {
-  if (approval.status !== 'pending') {
-    const statusText =
-      approval.status === 'approved'
-        ? '승인 완료'
-        : approval.status === 'rejected'
-          ? '거절됨'
-          : approval.status === 'superseded'
-            ? '후속 지시로 대체됨'
-            : '만료됨';
+const RunningIndicator: React.FC<{ run: AiRun; tasks: AiTask[] }> = ({ run, tasks }) => {
+  const [elapsed, setElapsed] = useState(0);
+
+  useEffect(() => {
+    const startMs = run.startedAt ? Date.parse(run.startedAt) : Date.parse(run.createdAt);
+    const update = () => {
+      if (!Number.isNaN(startMs)) {
+        setElapsed(Math.max(0, Math.floor((Date.now() - startMs) / 1000)));
+      }
+    };
+    update();
+    const timer = setInterval(update, 1000);
+    return () => clearInterval(timer);
+  }, [run.id, run.startedAt, run.createdAt]);
+
+  const isMulti = run.executionMode === 'multi_agent' || tasks.length > 0;
+  if (isMulti) {
+    const stageIdx =
+      run.status === 'reviewing'
+        ? 3
+        : run.status === 'verifying' || tasks.some((t) => t.status === 'running' || t.status === 'completed')
+          ? 2
+          : run.plan
+            ? 1
+            : 0;
+    const stages = ['Planner', 'Supervisor', 'Worker', 'Reviewer'];
     return (
-      <div className="flex items-center gap-2 rounded-lg border border-[var(--line)] bg-[var(--bg-1)] px-3 py-1.5 text-[12px] text-[var(--fg-3)]">
-        {approval.status === 'approved' ? (
-          <CheckCircle2 size={13} className="shrink-0 text-[var(--ok)]" />
-        ) : (
-          <Clock3 size={13} className="shrink-0" />
-        )}
-        <span className="font-medium text-[var(--fg-2)]">{approval.title}</span>
-        <span>· {statusText}</span>
-        {approval.decisionNote ? <span className="truncate">— {approval.decisionNote}</span> : null}
+      <div className="ws-run" role="status">
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          {stages.map((label, i) => {
+            const isDone = i < stageIdx;
+            const isNow = i === stageIdx;
+            const cls = isDone ? 'ws-stg done' : isNow ? 'ws-stg now' : 'ws-stg wait';
+            return (
+              <div key={label} className={cls}>
+                {isDone ? (
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="m5 12 5 5 9-10" />
+                  </svg>
+                ) : isNow ? (
+                  <span className="ws-spin" />
+                ) : null}
+                <span>{label}</span>
+              </div>
+            );
+          })}
+        </div>
+        <span className="el">{elapsed}초</span>
       </div>
     );
   }
 
-  const busy = actionBusy === `approval:${approval.id}`;
-  const isCommit = approval.kind === 'git_commit';
-  const branchName = typeof approval.payload.branchName === 'string' ? approval.payload.branchName : null;
-  const files = Array.isArray(approval.payload.changedFiles)
-    ? approval.payload.changedFiles.filter((f): f is string => typeof f === 'string')
-    : workingChangedFiles;
+  const label =
+    run.status === 'queued'
+      ? '이전 작업 완료 후 자동 실행 대기 중'
+      : run.status === 'routing'
+        ? '생각하는 중'
+        : run.status === 'verifying'
+          ? '검증 명령 실행 중'
+          : run.status === 'reviewing'
+            ? '결과 검토 중'
+            : run.isWriteOperation
+              ? `${run.tool ?? 'AI'} 작업 중`
+              : run.streamingText
+                ? '답변 작성 중'
+                : '관련 파일 읽는 중';
 
   return (
-    <div className="rounded-xl border border-[var(--warn)]/45 bg-[var(--bg-1)] p-3.5 shadow-sm">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2 text-[13px] font-semibold text-[var(--fg)]">
-          {isCommit ? (
-            <GitCommitHorizontal size={15} className="text-[var(--warn)]" />
-          ) : (
-            <Play size={14} className="text-[var(--warn)]" />
-          )}
-          <span>{approval.title}</span>
-        </div>
-        {branchName ? (
-          <span className="inline-flex items-center gap-1 rounded-full bg-[var(--bg-2)] px-2 py-0.5 font-mono text-[11px] text-[var(--fg-2)]">
-            <GitBranch size={11} />
-            {branchName}
-          </span>
-        ) : null}
+    <div className="ws-run" role="status">
+      <div className="ws-stg now">
+        <span className="ws-spin" />
+        <span>{label}</span>
       </div>
+      <span className="el">{elapsed}초</span>
+    </div>
+  );
+};
 
-      <p className="mt-1.5 mb-2.5 text-[12.5px] leading-relaxed text-[var(--fg-2)]">{approval.summary}</p>
+const PendingApprovalCard: React.FC<{
+  approval: AiApproval;
+  workingChangedFiles: string[];
+  actionBusy: string | null;
+  onResolveApproval: (
+    approvalId: string,
+    decision: 'approve' | 'reject',
+    note?: string,
+    commitMessage?: string,
+  ) => Promise<void>;
+}> = ({ approval, workingChangedFiles, actionBusy, onResolveApproval }) => {
+  const defaultCommitMsg =
+    typeof approval.payload.commitMessage === 'string' && approval.payload.commitMessage.trim()
+      ? approval.payload.commitMessage
+      : approval.title;
+  const [commitMsg, setCommitMsg] = useState(defaultCommitMsg);
 
-      {isCommit && files.length > 0 ? (
-        <div className="mb-3">
-          <LazyWorkingDiff
-            projectId={projectId}
-            sessionId={sessionId}
-            changedFiles={files}
-            truncated={workingPatchTruncated}
+  useEffect(() => {
+    setCommitMsg(defaultCommitMsg);
+  }, [approval.id, defaultCommitMsg]);
+
+  const busy = actionBusy === `approval:${approval.id}`;
+
+  if (approval.kind === 'git_commit') {
+    const branchName = typeof approval.payload.branchName === 'string' ? approval.payload.branchName : 'devatlas/sess';
+    const files = Array.isArray(approval.payload.changedFiles)
+      ? approval.payload.changedFiles.filter((f): f is string => typeof f === 'string')
+      : workingChangedFiles;
+
+    return (
+      <section className="ws-ask" aria-label="커밋 승인">
+        <div className="ws-ask-h">
+          <svg
+            width="16"
+            height="16"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.8"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <circle cx="12" cy="12" r="3.5" />
+            <path d="M3 12h5.5" />
+            <path d="M15.5 12H21" />
+          </svg>
+          <span>이 내용으로 커밋할까요?</span>
+        </div>
+
+        <div>
+          <label className="ws-cm-l" htmlFor={`commit-msg-${approval.id}`}>
+            커밋 메시지
+          </label>
+          <textarea
+            id={`commit-msg-${approval.id}`}
+            className="ws-cm"
+            rows={4}
+            value={commitMsg}
+            onChange={(e) => setCommitMsg(e.target.value)}
           />
         </div>
-      ) : null}
 
-      <div className="flex flex-wrap items-center gap-2">
-        <button
-          type="button"
-          disabled={Boolean(actionBusy)}
-          onClick={() => void onResolveApproval(approval.id, 'approve')}
-          className="btn pri h-8 px-3 text-[12.5px]"
+        <div className="ws-ask-row">
+          <span className="ws-ask-meta">
+            <span className="br">{branchName}</span> · 파일 {files.length}개 · 원격 푸시 안 함
+          </span>
+          <button
+            type="button"
+            className="ws-btn ghost"
+            disabled={Boolean(actionBusy)}
+            onClick={() => void onResolveApproval(approval.id, 'reject')}
+          >
+            취소
+          </button>
+          <button
+            type="button"
+            className="ws-btn pri"
+            disabled={Boolean(actionBusy) || !commitMsg.trim()}
+            onClick={() => void onResolveApproval(approval.id, 'approve', undefined, commitMsg.trim())}
+          >
+            {busy ? '커밋 중…' : '로컬 브랜치 커밋 승인'}
+          </button>
+        </div>
+      </section>
+    );
+  }
+
+  // plan_execution 승인
+  const taskCount = typeof approval.payload.taskCount === 'number' ? approval.payload.taskCount : null;
+  const verifyCmd = typeof approval.payload.verifyCommand === 'string' ? approval.payload.verifyCommand : null;
+
+  return (
+    <section className="ws-ask" aria-label="실행 계획 승인">
+      <div className="ws-ask-h">
+        <svg
+          width="16"
+          height="16"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.8"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
         >
-          {busy ? <Loader2 size={13} className="animate-spin" /> : <Check size={13} />}
-          <span>{isCommit ? '로컬 브랜치 커밋 승인' : '계획 승인 및 실행'}</span>
-        </button>
+          <path d="m5 8 4 4-4 4" />
+          <path d="M12 16h7" />
+        </svg>
+        <span>이 계획으로 실행할까요?</span>
+      </div>
+      <div className="ws-cmd">
+        {approval.summary}
+        {verifyCmd ? `\n검증 명령: ${verifyCmd}` : ''}
+      </div>
+      <div className="ws-ask-row">
+        <span className="ws-ask-meta">
+          {taskCount ? `작업 ${taskCount}개 · 격리된 작업 공간에서 실행됩니다` : '격리된 작업 공간에서 실행됩니다'}
+        </span>
         <button
           type="button"
+          className="ws-btn ghost"
           disabled={Boolean(actionBusy)}
           onClick={() => void onResolveApproval(approval.id, 'reject')}
-          className="btn h-8 px-3 text-[12.5px]"
         >
-          <X size={13} />
-          <span>거절</span>
+          거부
         </button>
-        <span className="text-[11.5px] text-[var(--fg-3)]">
-          승인 대기 중에도 아래 입력창에서 바로 대화를 이어갈 수 있습니다.
-        </span>
+        <button
+          type="button"
+          className="ws-btn pri"
+          disabled={Boolean(actionBusy)}
+          onClick={() => void onResolveApproval(approval.id, 'approve')}
+        >
+          {busy ? '시작 중…' : '실행'}
+        </button>
       </div>
-    </div>
+    </section>
   );
 };
 
@@ -390,8 +414,11 @@ export const AiSessionThread: React.FC<AiSessionThreadProps> = ({
 }) => {
   const { session, messages, runs, tasks, approvals, events } = detail;
 
+  // 모든 펼침 요소는 기본 접힘 · 메시지 단위로 상태 기억 (스크롤 유발 없음)
+  const [openMap, setOpenMap] = useState<Record<string, boolean>>({});
+  const toggleKey = (key: string) => setOpenMap((prev) => ({ ...prev, [key]: !prev[key] }));
+
   const runById = new Map<string, AiRun>(runs.map((r) => [r.id, r]));
-  const runByUserMsgId = new Map<string, AiRun>(runs.map((r) => [r.userMessageId, r]));
   const tasksByRunId = new Map<string, AiTask[]>();
   for (const t of tasks) {
     const arr = tasksByRunId.get(t.runId) ?? [];
@@ -404,158 +431,255 @@ export const AiSessionThread: React.FC<AiSessionThreadProps> = ({
     arr.push(ev);
     eventsByRunId.set(ev.runId, arr);
   }
-  const approvalsByRunId = new Map<string, AiApproval[]>();
-  for (const a of approvals) {
-    const arr = approvalsByRunId.get(a.runId) ?? [];
-    arr.push(a);
-    approvalsByRunId.set(a.runId, arr);
-  }
 
-  const hasPendingCommitApproval = approvals.some((a) => a.kind === 'git_commit' && a.status === 'pending');
-  const renderedRunActivityIds = new Set<string>();
+  const activeRunningRun = [...runs].reverse().find((r) => isAiRunExecuting(r.status)) ?? null;
+  const pendingApproval = [...approvals].reverse().find((a) => a.status === 'pending') ?? null;
 
   return (
-    <div className="mx-auto w-full max-w-[760px] space-y-5 py-6">
+    <>
       {actionError ? (
-        <div className="flex items-start gap-2 rounded-xl border border-[var(--err)]/40 bg-[var(--err-bg)] px-3.5 py-2.5 text-[12.5px] text-[var(--err)]">
-          <AlertCircle size={15} className="mt-0.5 shrink-0" />
-          <span>{actionError}</span>
+        <div className="ws-turn first">
+          <div className="ws-note" style={{ color: 'var(--del)' }}>
+            {actionError}
+          </div>
         </div>
       ) : null}
 
-      {messages.length === 0 ? (
-        <div className="flex flex-col items-center justify-center py-12 text-center text-[var(--fg-3)]">
-          <Sparkles size={20} className="mb-2 text-[var(--accent)]" />
-          <p className="m-0 text-[13.5px]">대화를 시작해 보세요. 질문, 코드 분석, 수정, 재작업, 커밋을 한 세션에서 이어갈 수 있습니다.</p>
-        </div>
-      ) : null}
+      {messages.map((msg: AiMessage, idx: number) => {
+        const turnCls = idx === 0 ? 'ws-turn first' : 'ws-turn';
 
-      {messages.map((msg: AiMessage) => {
         if (msg.role === 'user') {
-          const triggeredRun = runByUserMsgId.get(msg.id) ?? null;
-          const isQueued = triggeredRun?.status === 'queued';
-          const isRunningWithoutReply =
-            triggeredRun && !triggeredRun.assistantMessageId && isAiRunExecuting(triggeredRun.status);
-
           return (
-            <div key={msg.id} className="space-y-2">
-              <div className="flex justify-end">
-                <div className="max-w-[85%] rounded-2xl border border-[var(--line)] bg-[var(--ws-user-bubble)] px-4 py-2.5 text-[14px] leading-relaxed text-[var(--fg)] whitespace-pre-wrap">
-                  {msg.content}
-                </div>
+            <div key={msg.id} className={turnCls}>
+              <div className="ws-u">
+                <div className="ws-bub">{msg.content}</div>
               </div>
+            </div>
+          );
+        }
 
-              {isQueued ? (
-                <div className="flex items-center gap-2 pl-1 text-[12px] text-[var(--fg-3)]">
-                  <Clock3 size={13} className="text-[var(--info)]" />
-                  <span>대기 중 — 앞선 작업이 완료되면 자동으로 이어서 실행됩니다.</span>
-                </div>
-              ) : isRunningWithoutReply && triggeredRun ? (
-                (() => {
-                  renderedRunActivityIds.add(triggeredRun.id);
-                  return (
-                    <RunActivityBlock
-                      projectId={session.projectId}
-                      sessionId={session.id}
-                      run={triggeredRun}
-                      tasks={tasksByRunId.get(triggeredRun.id) ?? []}
-                      events={eventsByRunId.get(triggeredRun.id) ?? []}
-                    />
-                  );
-                })()
-              ) : null}
+        if (msg.role === 'system') {
+          return (
+            <div key={msg.id} className={turnCls}>
+              <div className="ws-note">{msg.content}</div>
             </div>
           );
         }
 
         const run = msg.runId ? runById.get(msg.runId) ?? null : null;
-        const showRunActivity = Boolean(run && !renderedRunActivityIds.has(run.id));
-        if (run && showRunActivity) renderedRunActivityIds.add(run.id);
-        const runApprovals = run ? approvalsByRunId.get(run.id) ?? [] : [];
-        const isStreaming = Boolean(run && isAiRunExecuting(run.status) && run.assistantMessageId === msg.id);
+        const runTasks = run ? tasksByRunId.get(run.id) ?? [] : [];
+        const runEvents = run ? eventsByRunId.get(run.id) ?? [] : [];
+        const isStreamingThis = Boolean(run && isAiRunExecuting(run.status) && run.assistantMessageId === msg.id);
+
+        // 스트리밍 시작 직후 본문이 아직 비어 있으면 하단 RunningIndicator가 대신 표시
+        if (isStreamingThis && !msg.content.trim()) {
+          return null;
+        }
+
+        // 취소/중단 메모는 note 스타일
+        if (run?.status === 'cancelled' && !run.hasPatch) {
+          return (
+            <div key={msg.id} className={turnCls}>
+              <div className="ws-note">{msg.content || '작업을 중단했습니다.'}</div>
+            </div>
+          );
+        }
+
+        const agentSteps = run ? buildAgentSteps(run, runTasks) : [];
+        const hasAgents = agentSteps.length > 0;
+        const agentsOpen = Boolean(openMap[`${msg.id}:a`]);
+        const dur = run ? formatDuration(run.startedAt ?? run.createdAt, run.finishedAt) : '';
+        const agentsSummary = `멀티 에이전트 · ${agentSteps.length}단계 완료${dur ? ` · ${dur}` : ''}`;
+
+        const traceItems: Array<{ k: string; v: string; o?: string }> = runEvents.map((ev) => ({
+          k: eventCategoryLabel(ev.phase),
+          v: ev.message,
+        }));
+        if (run?.verifyCommand && run.verifyOutput) {
+          traceItems.push({
+            k: '실행',
+            v: run.verifyCommand,
+            o: run.verifyOutput.slice(0, 800),
+          });
+        }
+        const hasTrace = traceItems.length > 0 && !isStreamingThis;
+        const traceOpen = Boolean(openMap[`${msg.id}:t`]);
+        const traceSummary = run?.tool
+          ? `${run.tool}${run.model ? ` (${run.model})` : ''} · 로그 ${traceItems.length}건`
+          : `실행 내역 ${traceItems.length}건`;
+
+        const hasChanges = Boolean(run && run.hasPatch && run.changedFiles.length > 0);
+        const changesOpen = Boolean(openMap[`${msg.id}:c`]);
 
         return (
-          <div key={msg.id} className="space-y-2.5">
-            {run && showRunActivity ? (
-              <RunActivityBlock
-                projectId={session.projectId}
-                sessionId={session.id}
-                run={run}
-                tasks={tasksByRunId.get(run.id) ?? []}
-                events={eventsByRunId.get(run.id) ?? []}
-              />
-            ) : null}
-
-            <div className="space-y-2 pl-0.5 text-[14px] leading-[1.65] text-[var(--fg)]">
-              {msg.content.trim() ? (
-                <EntityMarkdown content={msg.content} />
-              ) : isStreaming ? (
-                <div className="flex items-center gap-2 text-[13px] text-[var(--fg-3)]">
-                  <Loader2 size={14} className="animate-spin text-[var(--info)]" />
-                  <span>{run?.tool ?? 'AI'}가 응답을 작성하고 있습니다…</span>
+          <div key={msg.id} className={turnCls}>
+            <div className="ws-ai">
+              {/* 1. 에이전트 과정 (멀티 에이전트일 때만) */}
+              {hasAgents ? (
+                <div>
+                  <button
+                    type="button"
+                    className="ws-fold"
+                    aria-expanded={agentsOpen}
+                    onClick={() => toggleKey(`${msg.id}:a`)}
+                  >
+                    <svg
+                      className={agentsOpen ? 'ws-chev open' : 'ws-chev'}
+                      width="12"
+                      height="12"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                    >
+                      <path d="m9 6 6 6-6 6" />
+                    </svg>
+                    <span>{agentsSummary}</span>
+                  </button>
+                  {agentsOpen ? (
+                    <div className="ws-agents">
+                      {agentSteps.map((st, sIdx) => {
+                        const stepKey = `${msg.id}:a:${sIdx}`;
+                        const stepOpen = Boolean(openMap[stepKey]);
+                        return (
+                          <div key={stepKey}>
+                            <button
+                              type="button"
+                              className="ws-ag"
+                              aria-expanded={stepOpen}
+                              onClick={() => toggleKey(stepKey)}
+                            >
+                              <span className="r">{st.role}</span>
+                              <span className="sm">{st.summary}</span>
+                              <svg
+                                className={stepOpen ? 'ws-chev open' : 'ws-chev'}
+                                width="12"
+                                height="12"
+                                viewBox="0 0 24 24"
+                                fill="none"
+                                stroke="currentColor"
+                                strokeWidth="2"
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                                aria-hidden="true"
+                              >
+                                <path d="m9 6 6 6-6 6" />
+                              </svg>
+                            </button>
+                            {stepOpen ? (
+                              <div className="ws-agd">
+                                {st.detail.map((line, dIdx) => (
+                                  <span key={dIdx}>{line}</span>
+                                ))}
+                              </div>
+                            ) : null}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : null}
                 </div>
               ) : null}
-              {isStreaming && msg.content.trim() ? (
-                <div className="inline-flex items-center gap-1.5 text-[11.5px] text-[var(--info)]">
-                  <Loader2 size={11} className="animate-spin" />
-                  <span>응답 생성 중</span>
+
+              {/* 2. 실행 내역 */}
+              {hasTrace ? (
+                <div>
+                  <button
+                    type="button"
+                    className="ws-fold"
+                    aria-expanded={traceOpen}
+                    onClick={() => toggleKey(`${msg.id}:t`)}
+                  >
+                    <svg
+                      className={traceOpen ? 'ws-chev open' : 'ws-chev'}
+                      width="12"
+                      height="12"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                    >
+                      <path d="m9 6 6 6-6 6" />
+                    </svg>
+                    <span>{traceSummary}</span>
+                  </button>
+                  {traceOpen ? (
+                    <div className="ws-trace">
+                      {traceItems.map((ti, tIdx) => (
+                        <div key={tIdx} className="ws-tr">
+                          <span className="k">{ti.k}</span>
+                          <span className="v">{ti.v}</span>
+                          {ti.o ? <span className="o">{ti.o}</span> : null}
+                        </div>
+                      ))}
+                    </div>
+                  ) : null}
                 </div>
+              ) : null}
+
+              {/* 3. AI 응답 본문 */}
+              {msg.content.trim() ? (
+                <div className="ws-md">
+                  <EntityMarkdown content={msg.content} />
+                </div>
+              ) : null}
+
+              {/* 4. 변경 사항 블록 */}
+              {hasChanges && run ? (
+                <ChangesBlock
+                  projectId={session.projectId}
+                  sessionId={session.id}
+                  runId={run.id}
+                  changedFiles={run.changedFiles}
+                  truncated={run.patchTruncated}
+                  isOpen={changesOpen}
+                  onToggleOpen={() => toggleKey(`${msg.id}:c`)}
+                  isFileOpen={(fp) => Boolean(openMap[`${msg.id}:f:${fp}`])}
+                  onToggleFile={(fp) => toggleKey(`${msg.id}:f:${fp}`)}
+                />
               ) : null}
             </div>
-
-            {runApprovals.length > 0 ? (
-              <div className="space-y-2 pt-1">
-                {runApprovals.map((appr) => (
-                  <ApprovalCard
-                    key={appr.id}
-                    projectId={session.projectId}
-                    sessionId={session.id}
-                    approval={appr}
-                    workingChangedFiles={session.workingChangedFiles}
-                    workingPatchTruncated={session.workingPatchTruncated}
-                    actionBusy={actionBusy}
-                    onResolveApproval={onResolveApproval}
-                  />
-                ))}
-              </div>
-            ) : null}
           </div>
         );
       })}
 
-      {/* 세션 내 미커밋 변경사항 요약 바 (커밋 승인이 아직 열리지 않았을 때만 표시 — 대화 차단 없음) */}
-      {session.hasWorkingPatch && session.workingChangedFiles.length > 0 && !hasPendingCommitApproval ? (
-        <div className="rounded-xl border border-[var(--line-2)] bg-[var(--bg-1)] px-3.5 py-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex min-w-0 items-center gap-2 text-[12.5px] text-[var(--fg-2)]">
-              <GitBranch size={14} className="shrink-0 text-[var(--accent)]" />
-              <span className="truncate">
-                미커밋 변경 <strong className="text-[var(--fg)]">{session.workingChangedFiles.length}개 파일</strong>
-                {session.workingBranchName ? (
-                  <span className="ml-1.5 font-mono text-[11px] text-[var(--fg-3)]">({session.workingBranchName})</span>
-                ) : null}
-              </span>
-            </div>
-            <button
-              type="button"
-              disabled={Boolean(actionBusy)}
-              onClick={() => void onRequestCommit()}
-              className="btn h-7 px-2.5 text-[12px]"
-            >
-              <GitCommitHorizontal size={13} />
-              <span>커밋 승인 준비</span>
-            </button>
-          </div>
-          <div className="mt-2">
-            <LazyWorkingDiff
-              projectId={session.projectId}
-              sessionId={session.id}
-              changedFiles={session.workingChangedFiles}
-              truncated={session.workingPatchTruncated}
-            />
-          </div>
+      {/* 실행 중 상태 (단일 AI 또는 멀티 에이전트 4단계 + 경과 초) */}
+      {activeRunningRun ? (
+        <RunningIndicator run={activeRunningRun} tasks={tasksByRunId.get(activeRunningRun.id) ?? []} />
+      ) : null}
+
+      {/* 미커밋 누적 변경사항이 있고 승인 카드가 없을 때 간결한 커밋 준비 행 */}
+      {!activeRunningRun && !pendingApproval && session.hasWorkingPatch && session.workingChangedFiles.length > 0 ? (
+        <div className="ws-turn" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+          <span className="ws-note">
+            커밋되지 않은 변경 파일 {session.workingChangedFiles.length}개 ({session.workingBranchName ?? '로컬 브랜치'})
+          </span>
+          <button
+            type="button"
+            className="ws-btn ghost"
+            disabled={Boolean(actionBusy)}
+            onClick={() => void onRequestCommit()}
+          >
+            커밋 준비
+          </button>
         </div>
       ) : null}
-    </div>
+
+      {/* 승인 카드 — 대기 중일 때만 대화 맨 끝에 표시 */}
+      {!activeRunningRun && pendingApproval ? (
+        <PendingApprovalCard
+          approval={pendingApproval}
+          workingChangedFiles={session.workingChangedFiles}
+          actionBusy={actionBusy}
+          onResolveApproval={onResolveApproval}
+        />
+      ) : null}
+    </>
   );
 };

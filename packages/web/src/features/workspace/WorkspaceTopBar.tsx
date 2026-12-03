@@ -1,84 +1,78 @@
 import React from 'react';
-import { Menu, X } from 'lucide-react';
-import type { WorkspaceSessionItem, WorkspaceVisualStatus } from './workspace-session-model';
+import type { WorkspaceSessionItem } from './workspace-session-model';
 
 interface WorkspaceTopBarProps {
   projectName: string;
   session: WorkspaceSessionItem | null;
-  onOpenMobileSidebar: () => void;
+  onToggleSidebar: () => void;
   onClose?: () => void;
-}
-
-function statusPillClasses(status: WorkspaceVisualStatus): string {
-  switch (status) {
-    case 'running':
-      return 'bg-[var(--info-bg)] text-[var(--info)]';
-    case 'awaiting':
-      return 'bg-[var(--warn-bg)] text-[var(--warn)]';
-    case 'completed':
-      return 'bg-[var(--ok-bg)] text-[var(--ok)]';
-    case 'failed':
-      return 'bg-[var(--err-bg)] text-[var(--err)]';
-    default:
-      return 'bg-[var(--bg-2)] text-[var(--fg-2)]';
-  }
 }
 
 export const WorkspaceTopBar: React.FC<WorkspaceTopBarProps> = ({
   projectName,
   session,
-  onOpenMobileSidebar,
+  onToggleSidebar,
   onClose,
 }) => {
   return (
-    <header className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-[var(--line)] bg-[var(--ws-main-bg)] px-3 sm:px-5 pt-[env(safe-area-inset-top)]">
-      <div className="flex min-w-0 items-center gap-2">
+    <header className="ws-head">
+      <div className="ws-head-left">
         <button
           type="button"
-          onClick={onOpenMobileSidebar}
-          aria-label="세션 목록 열기"
-          className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--fg-2)] hover:bg-[var(--bg-2)] hover:text-[var(--fg)] md:hidden"
+          className="ws-ib"
+          aria-label="사이드바 열기·닫기"
+          title="사이드바"
+          onClick={onToggleSidebar}
         >
-          <Menu size={17} />
+          <svg
+            width="18"
+            height="18"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.7"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <rect x="3" y="4" width="18" height="16" rx="3" />
+            <path d="M9 4v16" />
+          </svg>
         </button>
 
-        <div className="flex min-w-0 items-center gap-1.5 text-[13px]">
-          <span className="shrink-0 font-medium text-[var(--fg-3)]">{projectName || '프로젝트'}</span>
-          <span className="text-[var(--fg-3)]/60">/</span>
-          <h1 className="m-0 truncate text-[13.5px] font-semibold text-[var(--fg)]">
-            {session ? session.title : '새 작업'}
-          </h1>
+        <div className="ws-crumb">
+          <span className="p">{projectName || 'DevAtlas'}</span>
+          <span className="sep" aria-hidden="true">
+            /
+          </span>
+          <h1 className="s">{session ? session.title : '새 대화'}</h1>
         </div>
       </div>
 
-      <div className="flex shrink-0 items-center gap-2">
-        {session?.modelLabel ? (
-          <span className="hidden max-w-[240px] truncate font-mono text-[11.5px] text-[var(--fg-3)] lg:inline">
-            {session.modelLabel}
-          </span>
-        ) : null}
-        {session ? (
-          <span
-            className={`inline-flex h-6 items-center gap-1.5 rounded-full px-2.5 text-[11.5px] font-medium ${statusPillClasses(session.status)}`}
+      {onClose ? (
+        <button
+          type="button"
+          className="ws-ib"
+          onClick={onClose}
+          aria-label="작업 지시 팝업 닫기"
+          title="닫기 (Esc)"
+        >
+          <svg
+            width="16"
+            height="16"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.8"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
           >
-            <span
-              className={`h-1.5 w-1.5 rounded-full bg-current ${session.status === 'running' ? 'ws-dot-pulse' : ''}`}
-            />
-            {session.statusLabel}
-          </span>
-        ) : null}
-        {onClose ? (
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="작업 지시 팝업 닫기"
-            title="닫기 (Esc)"
-            className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-md text-[var(--fg-2)] transition-colors hover:bg-[var(--bg-2)] hover:text-[var(--fg)]"
-          >
-            <X size={16} />
-          </button>
-        ) : null}
-      </div>
+            <path d="M18 6 6 18" />
+            <path d="m6 6 12 12" />
+          </svg>
+        </button>
+      ) : null}
     </header>
   );
 };

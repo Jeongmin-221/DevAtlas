@@ -5,7 +5,6 @@ import {
   type OrchestrationSettings,
   type OrchestrationTool,
 } from '@devatlas/shared';
-import { ArrowUp, SlidersHorizontal, Square, Terminal } from 'lucide-react';
 import type { WorkspaceComposerMode, WorkspaceSessionItem } from './workspace-session-model';
 
 interface PromptComposerProps {
@@ -21,6 +20,8 @@ interface PromptComposerProps {
   supportedModels: Record<OrchestrationTool, readonly OrchestrationModelOption[]>;
   settings: OrchestrationSettings;
   activeSession: WorkspaceSessionItem | null;
+  hasPendingApproval?: boolean;
+  hasMessages?: boolean;
   canRunProject: boolean;
   isSubmitting: boolean;
   isExecuting: boolean;
@@ -29,7 +30,16 @@ interface PromptComposerProps {
   onOpenRoleSettings: () => void;
 }
 
-const SINGLE_AI_TOOLS: readonly OrchestrationTool[] = ['Antigravity', 'Codex', 'Claude Code'];
+const SINGLE_TOOLS: readonly OrchestrationTool[] = ['Antigravity', 'Codex', 'Claude Code'];
+
+function modelSubtext(tool: OrchestrationTool, modelId: string, ready: boolean): string {
+  if (!ready) return `${tool} · 미연결`;
+  if (modelId.includes('xhigh') || modelId.includes('high') || modelId.includes('opus')) {
+    return `${tool} · 깊은 추론 · 큰 작업`;
+  }
+  if (tool === 'Codex') return `${tool} · 코드 생성·수정 특화`;
+  return `${tool} · 빠른 응답 · 일상 작업`;
+}
 
 export const PromptComposer: React.FC<PromptComposerProps> = ({
   prompt,
@@ -38,12 +48,12 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   onModeChange,
   model,
   onModelChange,
-  verifyCommand,
-  onVerifyCommandChange,
   availableTools,
   supportedModels,
   settings,
   activeSession,
+  hasPendingApproval = false,
+  hasMessages = false,
   canRunProject,
   isSubmitting,
   isExecuting,
@@ -52,187 +62,380 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   onOpenRoleSettings,
 }) => {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
-  const [showVerifyInput, setShowVerifyInput] = useState(false);
+  const [menu, setMenu] = useState<'mode' | 'model' | null>(null);
 
-  // 자동 높이 조절 (최대 ~180px)
   useEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
     el.style.height = 'auto';
-    el.style.height = `${Math.min(180, Math.max(44, el.scrollHeight))}px`;
+    el.style.height = `${Math.min(240, Math.max(40, el.scrollHeight))}px`;
   }, [prompt]);
 
-  const isExistingChat = activeSession?.kind === 'chat';
+  const isLegacyChat = activeSession?.kind === 'chat';
   const isUnifiedSession = activeSession?.kind === 'session';
-  const lockedTool: OrchestrationTool | null = isExistingChat ? activeSession.chat?.tool ?? null : null;
-  const effectiveTool: OrchestrationTool | null = lockedTool ?? (mode === 'orchestration' ? null : mode);
-  const modelsForTool = effectiveTool ? supportedModels[effectiveTool] ?? SUPPORTED_ORCHESTRATION_MODELS[effectiveTool] : [];
+  const isMulti = !isLegacyChat && mode === 'orchestration';
+  const activeSingleTool: OrchestrationTool =
+    isLegacyChat && activeSession?.chat
+      ? activeSession.chat.tool
+      : mode !== 'orchestration'
+        ? mode
+        : availableTools[0] ?? 'Antigravity';
 
-  const isModeAvailable =
-    mode === 'orchestration'
-      ? availableTools.includes(settings.roles.supervisor.tool) ||
-        (availableTools.includes(settings.roles.planner.tool) && availableTools.includes(settings.roles.mainWorker.tool))
-      : availableTools.includes(mode);
+  const isModeAvailable = isMulti
+    ? availableTools.includes(settings.roles.supervisor.tool) ||
+      (availableTools.includes(settings.roles.planner.tool) && availableTools.includes(settings.roles.mainWorker.tool))
+    : availableTools.includes(activeSingleTool);
 
-  // 통합 세션에서는 실행 중이거나 승인 대기 중에도 후속 메시지를 계속 입력·대기열 전송할 수 있다.
   const canSend =
     Boolean(prompt.trim()) &&
     canRunProject &&
     !isSubmitting &&
     (isUnifiedSession || !isExecuting) &&
-    (isExistingChat ? (lockedTool ? availableTools.includes(lockedTool) : false) : isModeAvailable);
+    isModeAvailable;
+
+  // 단일 AI 모드에서 선택 가능한 전체 (도구, 모델) 옵션 목록
+  const singleModelOptions: Array<{
+    tool: OrchestrationTool;
+    id: string;
+    label: string;
+    sub: string;
+    ready: boolean;
+    selected: boolean;
+  }> = [];
+
+  const toolsToShow: readonly OrchestrationTool[] = isLegacyChat ? [activeSingleTool] : SINGLE_TOOLS;
+  for (const tool of toolsToShow) {
+    const ready = availableTools.includes(tool);
+    const models = supportedModels[tool] ?? SUPPORTED_ORCHESTRATION_MODELS[tool] ?? [];
+    for (const m of models) {
+      singleModelOptions.push({
+        tool,
+        id: m.id,
+        label: m.label,
+        sub: modelSubtext(tool, m.id, ready),
+        ready,
+        selected: !isMulti && activeSingleTool === tool && model === m.id,
+      });
+    }
+  }
+
+  const currentModelLabel = isMulti
+    ? `${(supportedModels[settings.roles.supervisor.tool]?.find((m) => m.id === settings.roles.supervisor.model)?.label ?? settings.roles.supervisor.model).replace(/\s*\([^)]*\)/, '')}`
+    : singleModelOptions.find((o) => o.selected)?.label ??
+      singleModelOptions.find((o) => o.tool === activeSingleTool)?.label ??
+      model;
 
   const placeholder = !canRunProject
-    ? '이 프로젝트는 홈서버 실행 허용 목록에 등록되지 않았습니다.'
-    : isUnifiedSession && isExecuting
-      ? '실행 중에도 후속 메시지를 보낼 수 있습니다 (완료 후 자동 실행)…'
-      : isExecuting
-        ? '실행 중입니다. 중단하려면 오른쪽 중지 버튼을 누르세요.'
-        : isUnifiedSession
-          ? '이어서 질문하거나 수정·재작업·커밋을 지시하세요… (Enter 전송, Shift+Enter 줄바꿈)'
-          : isExistingChat
-            ? `${lockedTool} 세션을 이어서 지시하세요… (Enter 전송, Shift+Enter 줄바꿈)`
-            : mode === 'orchestration'
-              ? '질문, 프로젝트 분석, 코드 수정, 개발 작업을 자유롭게 입력해 주세요…'
-              : `${mode}에게 작업을 지시하세요… (Enter 전송, Shift+Enter 줄바꿈)`;
+    ? '이 프로젝트는 홈서버 실행 허용 목록에 등록되지 않았습니다'
+    : hasPendingApproval
+      ? '승인 대기 중에도 후속 질문이나 지시를 바로 입력할 수 있습니다'
+      : isExecuting && isUnifiedSession
+        ? '실행 중에도 후속 메시지를 보낼 수 있습니다 (완료 후 자동 실행)'
+        : hasMessages
+          ? '후속 질문이나 지시를 입력하세요'
+          : '무엇이든 물어보거나 작업을 맡겨 보세요';
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+    const native = e.nativeEvent;
+    if (e.key === 'Enter' && !e.shiftKey && !native.isComposing && e.keyCode !== 229) {
       e.preventDefault();
       if (canSend) onSubmit();
     }
   };
 
+  const draftLines = Math.min(Math.max(prompt.split('\n').length, 1), 8);
+  const showStopPrimary = isExecuting && (!isUnifiedSession || !prompt.trim());
+
   return (
-    <div className="shrink-0 bg-[var(--ws-main-bg)] px-3 pb-[max(14px,env(safe-area-inset-bottom))] pt-2 sm:px-6">
-      <div className="mx-auto w-full max-w-[760px]">
-        {showVerifyInput && mode === 'orchestration' && !isExistingChat ? (
-          <div className="mb-2 flex items-center gap-2 rounded-lg border border-[var(--line)] bg-[var(--ws-composer-bg)] px-3 py-1.5">
-            <Terminal size={13} className="shrink-0 text-[var(--fg-3)]" />
-            <input
-              type="text"
-              value={verifyCommand}
-              onChange={(e) => onVerifyCommandChange(e.target.value)}
-              placeholder="선택: 검증 명령어 (예: npm test) — 비우면 Planner가 자동 제안"
-              className="w-full min-w-0 border-0 bg-transparent font-mono text-[12px] text-[var(--fg)] placeholder:text-[var(--fg-3)] focus:outline-none"
-            />
-          </div>
+    <div className="ws-dock">
+      <div className="ws-dock-in">
+        {menu ? (
+          <button
+            type="button"
+            className="ws-scrim"
+            aria-label="메뉴 닫기"
+            onClick={() => setMenu(null)}
+          />
         ) : null}
 
-        <div className="rounded-2xl border border-[var(--line-2)] bg-[var(--ws-composer-bg)] transition-colors focus-within:border-[var(--accent)]">
+        <div className="ws-box">
+          <label
+            htmlFor="ws-v1-composer"
+            style={{ position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0 0 0 0)' }}
+          >
+            메시지
+          </label>
           <textarea
+            id="ws-v1-composer"
             ref={textareaRef}
-            rows={1}
+            className="ws-ta"
+            rows={draftLines}
             value={prompt}
             disabled={!canRunProject || (!isUnifiedSession && isExecuting)}
             onChange={(e) => onPromptChange(e.target.value)}
             onKeyDown={handleKeyDown}
             placeholder={placeholder}
             aria-label="작업 프롬프트 입력"
-            className="block w-full resize-none border-0 bg-transparent px-4 pt-3.5 pb-2 text-[14px] leading-[1.55] text-[var(--fg)] placeholder:text-[var(--fg-3)] focus:outline-none disabled:opacity-60"
           />
 
-          <div className="flex items-end justify-between gap-2 px-3 pb-2.5 pt-1">
-            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-              {/* 모드 선택 (기존 단일 대화 중이면 도구 고정 표시) */}
-              {isExistingChat && lockedTool ? (
-                <span className="inline-flex h-7 items-center rounded-lg bg-[var(--bg-2)] px-2.5 text-[12px] font-medium text-[var(--fg-2)]">
-                  {lockedTool}
-                </span>
-              ) : (
-                <select
-                  aria-label="실행 모드"
-                  value={mode}
-                  onChange={(e) => onModeChange(e.target.value as WorkspaceComposerMode)}
-                  className="h-7 max-w-[205px] cursor-pointer rounded-lg border border-transparent bg-[var(--bg-2)] px-2 text-[12px] font-medium text-[var(--fg)] hover:border-[var(--line-2)] focus:border-[var(--accent)] focus:outline-none"
-                >
-                  <option value="orchestration">자동 (Supervisor · 오케스트레이션)</option>
-                  {SINGLE_AI_TOOLS.map((tool) => {
-                    const ready = availableTools.includes(tool);
-                    return (
-                      <option key={tool} value={tool} disabled={!ready}>
-                        {ready ? `${tool} (단일 AI)` : `${tool} (미연결)`}
-                      </option>
-                    );
-                  })}
-                </select>
-              )}
+          <div className="ws-bar">
+            {/* 모드 선택 칩 */}
+            <div className="ws-wrap">
+              <button
+                type="button"
+                className={menu === 'mode' ? 'ws-chip on' : 'ws-chip'}
+                aria-haspopup="menu"
+                aria-expanded={menu === 'mode'}
+                disabled={isLegacyChat}
+                onClick={() => setMenu((cur) => (cur === 'mode' ? null : 'mode'))}
+              >
+                {isMulti ? (
+                  <svg
+                    width="15"
+                    height="15"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.8"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <circle cx="6" cy="6" r="2.5" />
+                    <circle cx="18" cy="6" r="2.5" />
+                    <circle cx="6" cy="18" r="2.5" />
+                    <circle cx="18" cy="18" r="2.5" />
+                    <path d="M8.5 6h7" />
+                    <path d="M6 8.5v7" />
+                    <path d="M18 8.5v7" />
+                    <path d="M8.5 18h7" />
+                  </svg>
+                ) : (
+                  <svg
+                    width="15"
+                    height="15"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.8"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <circle cx="12" cy="12" r="8" />
+                    <circle cx="12" cy="12" r="2.5" />
+                  </svg>
+                )}
+                <span>{isMulti ? '멀티 에이전트' : '단일 AI'}</span>
+                {!isLegacyChat ? (
+                  <svg
+                    width="12"
+                    height="12"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="m6 9 6 6 6-6" />
+                  </svg>
+                ) : null}
+              </button>
 
-              {/* 모델 선택 또는 오케스트레이션 역할 요약 */}
-              {effectiveTool ? (
-                <select
-                  aria-label="모델 선택"
-                  value={model}
-                  onChange={(e) => onModelChange(e.target.value)}
-                  className="h-7 max-w-[210px] cursor-pointer rounded-lg border border-transparent bg-[var(--bg-2)] px-2 font-mono text-[11.5px] text-[var(--fg-2)] hover:border-[var(--line-2)] hover:text-[var(--fg)] focus:border-[var(--accent)] focus:outline-none"
-                >
-                  {modelsForTool.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.label}
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                <>
+              {menu === 'mode' ? (
+                <div className="ws-menu" role="menu">
                   <button
                     type="button"
-                    onClick={onOpenRoleSettings}
-                    className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--bg-2)] px-2.5 text-[11.5px] text-[var(--fg-2)] transition-colors hover:bg-[var(--bg-3)] hover:text-[var(--fg)]"
-                    title="역할별 모델 배정 변경"
+                    className="ws-opt"
+                    role="menuitemradio"
+                    aria-checked={!isMulti}
+                    onClick={() => {
+                      const nextTool = availableTools[0] ?? 'Antigravity';
+                      onModeChange(nextTool);
+                      const firstModel = supportedModels[nextTool]?.[0]?.id;
+                      if (firstModel) onModelChange(firstModel);
+                      setMenu(null);
+                    }}
                   >
-                    <SlidersHorizontal size={12} />
-                    <span className="truncate font-mono">
-                      {settings.roles.planner.model.replace(/^gemini-4-/, '')} → {settings.roles.mainWorker.model}
+                    <span className="lab">
+                      단일 AI
+                      <span className="sub">하나의 모델이 바로 답합니다</span>
+                    </span>
+                    <span className="ck">
+                      {!isMulti ? (
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <path d="m5 12 5 5 9-10" />
+                        </svg>
+                      ) : null}
                     </span>
                   </button>
+
                   <button
                     type="button"
-                    onClick={() => setShowVerifyInput((v) => !v)}
-                    className={`inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg px-2 text-[11.5px] transition-colors ${
-                      showVerifyInput || verifyCommand.trim()
-                        ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
-                        : 'text-[var(--fg-3)] hover:bg-[var(--bg-2)] hover:text-[var(--fg)]'
-                    }`}
-                    title="테스트·검증 명령어 지정"
+                    className="ws-opt"
+                    role="menuitemradio"
+                    aria-checked={isMulti}
+                    onClick={() => {
+                      onModeChange('orchestration');
+                      setMenu(null);
+                    }}
                   >
-                    <Terminal size={12} />
-                    <span className="hidden sm:inline">검증 명령</span>
+                    <span className="lab">
+                      멀티 에이전트
+                      <span className="sub">Planner · Supervisor · Worker · Reviewer</span>
+                    </span>
+                    <span className="ck">
+                      {isMulti ? (
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <path d="m5 12 5 5 9-10" />
+                        </svg>
+                      ) : null}
+                    </span>
                   </button>
-                </>
-              )}
+                </div>
+              ) : null}
             </div>
 
-            {/* 전송 및 중단 버튼 (통합 세션 실행 중에는 중단 + 대기열 전송 둘 다 지원) */}
-            <div className="flex shrink-0 items-center gap-1.5">
-              {isExecuting ? (
-                <button
-                  type="button"
-                  onClick={onCancel}
-                  aria-label="실행 중단"
-                  title="실행 중단"
-                  className="flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full bg-[var(--err)] px-3 text-[12px] font-medium text-white transition-opacity hover:opacity-90"
+            {/* 모델 / 역할 선택 칩 */}
+            <div className="ws-wrap">
+              <button
+                type="button"
+                className={menu === 'model' ? 'ws-chip on' : 'ws-chip'}
+                aria-haspopup="menu"
+                aria-expanded={menu === 'model'}
+                onClick={() => setMenu((cur) => (cur === 'model' ? null : 'model'))}
+              >
+                <span>{currentModelLabel}</span>
+                <svg
+                  width="12"
+                  height="12"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
                 >
-                  <Square size={12} fill="currentColor" />
-                  <span>중단</span>
-                </button>
-              ) : null}
-              {(!isExecuting || isUnifiedSession) ? (
-                <button
-                  type="button"
-                  disabled={!canSend}
-                  onClick={onSubmit}
-                  aria-label="전송"
-                  title={isExecuting ? '대기열에 추가 (Enter)' : '전송 (Enter)'}
-                  className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors ${
-                    canSend
-                      ? 'cursor-pointer bg-[var(--accent)] text-[var(--on-accent)] hover:bg-[var(--accent-2)]'
-                      : 'cursor-not-allowed bg-[var(--bg-3)] text-[var(--fg-3)]'
-                  }`}
-                >
-                  <ArrowUp size={16} />
-                </button>
+                  <path d="m6 9 6 6 6-6" />
+                </svg>
+              </button>
+
+              {menu === 'model' ? (
+                <div className="ws-menu" role="menu">
+                  {isMulti ? (
+                    <>
+                      <div style={{ padding: '6px 10px 8px', fontSize: 12, color: 'var(--muted)', lineHeight: 1.5 }}>
+                        <div style={{ fontWeight: 500, color: 'var(--text)', marginBottom: 4 }}>역할별 배정 모델</div>
+                        <div>Supervisor · Planner: {settings.roles.planner.model}</div>
+                        <div>Worker: {settings.roles.mainWorker.model}</div>
+                        <div>Reviewer: {settings.roles.reviewer.model}</div>
+                      </div>
+                      <button
+                        type="button"
+                        className="ws-opt"
+                        role="menuitem"
+                        onClick={() => {
+                          setMenu(null);
+                          onOpenRoleSettings();
+                        }}
+                      >
+                        <span className="lab">
+                          역할 · 모델 배정 설정
+                          <span className="sub">Planner, Worker, Reviewer 모델 변경</span>
+                        </span>
+                      </button>
+                    </>
+                  ) : (
+                    singleModelOptions.map((opt) => (
+                      <button
+                        key={`${opt.tool}:${opt.id}`}
+                        type="button"
+                        className="ws-opt"
+                        role="menuitemradio"
+                        aria-checked={opt.selected}
+                        disabled={!opt.ready}
+                        onClick={() => {
+                          if (!isLegacyChat) onModeChange(opt.tool);
+                          onModelChange(opt.id);
+                          setMenu(null);
+                        }}
+                      >
+                        <span className="lab">
+                          {opt.label}
+                          <span className="sub">{opt.sub}</span>
+                        </span>
+                        <span className="ck">
+                          {opt.selected ? (
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                              <path d="m5 12 5 5 9-10" />
+                            </svg>
+                          ) : null}
+                        </span>
+                      </button>
+                    ))
+                  )}
+                </div>
               ) : null}
             </div>
+
+            <div className="ws-grow" />
+
+            {/* 실행 중 중단 버튼 + 통합 세션 대기열 전송 버튼 */}
+            {showStopPrimary ? (
+              <button
+                type="button"
+                className="ws-send"
+                aria-label="작업 중단"
+                title="작업 중단"
+                onClick={onCancel}
+              >
+                <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
+                  <rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" />
+                </svg>
+              </button>
+            ) : (
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                {isExecuting ? (
+                  <button
+                    type="button"
+                    className="ws-ib"
+                    aria-label="작업 중단"
+                    title="현재 작업 중단"
+                    onClick={onCancel}
+                  >
+                    <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
+                      <rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" />
+                    </svg>
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  className="ws-send"
+                  aria-label="보내기"
+                  title={isExecuting ? '대기열에 보내기 (Enter)' : '보내기 (Enter)'}
+                  disabled={!canSend}
+                  onClick={onSubmit}
+                >
+                  <svg
+                    width="16"
+                    height="16"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M12 19V5" />
+                    <path d="m5 12 7-7 7 7" />
+                  </svg>
+                </button>
+              </div>
+            )}
           </div>
         </div>
       </div>

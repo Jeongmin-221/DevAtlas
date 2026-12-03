@@ -25,6 +25,7 @@ import { WorkspaceTopBar } from './WorkspaceTopBar';
 import { ConversationThread } from './ConversationThread';
 import { PromptComposer } from './PromptComposer';
 import { RoleSettingsModal } from './RoleSettingsModal';
+import './workspace-chat-v1.css';
 
 function makeRequestUuid(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -50,6 +51,8 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ variant = 'fulls
   const queryClient = useQueryClient();
   const goSpace = useWorkspaceStore((s) => s.goSpace);
   const openAppSettings = useWorkspaceStore((s) => s.openSettings);
+  const theme = useWorkspaceStore((s) => s.theme);
+  const setTheme = useWorkspaceStore((s) => s.setTheme);
   const selectedProjectSlug = useWorkspaceStore((s) => s.selectedProjectSlug);
   const workspaceProjectSlug = useWorkspaceStore((s) => s.workspaceProjectSlug);
   const workspaceSession = useWorkspaceStore((s) => s.workspaceSession);
@@ -60,8 +63,9 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ variant = 'fulls
   const pickStation = useStationStore((s) => s.pick);
 
   const [fallbackProjectId, setFallbackProjectId] = useState<string | null>(pickedProjectId);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const [sideOpen, setSideOpen] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth > 760 : true,
+  );
 
   const [prompt, setPrompt] = useState('');
   const [mode, setMode] = useState<WorkspaceComposerMode>('orchestration');
@@ -90,10 +94,10 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ variant = 'fulls
         setRoleSettingsOpen(false);
         return;
       }
-      if (mobileSidebarOpen) {
+      if (sideOpen && typeof window !== 'undefined' && window.innerWidth <= 760) {
         event.preventDefault();
         event.stopPropagation();
-        setMobileSidebarOpen(false);
+        setSideOpen(false);
         return;
       }
       if (isEditableEventTarget(event.target)) return;
@@ -103,7 +107,7 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ variant = 'fulls
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [variant, onClose, roleSettingsOpen, mobileSidebarOpen]);
+  }, [variant, onClose, roleSettingsOpen, sideOpen]);
 
   const sessionsQuery = useQuery({
     queryKey: ['workspace-sessions'],
@@ -128,8 +132,8 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ variant = 'fulls
   const settings = sessionsQuery.data?.settings ?? DEFAULT_ORCHESTRATION_SETTINGS;
 
   const projectGroups = useMemo(
-    () => buildProjectSessionGroups(projects, runs, chats, searchQuery, aiSessions),
-    [projects, runs, chats, searchQuery, aiSessions],
+    () => buildProjectSessionGroups(projects, runs, chats, '', aiSessions),
+    [projects, runs, chats, aiSessions],
   );
 
   const allSessions = useMemo(() => {
@@ -434,7 +438,12 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ variant = 'fulls
     }
   };
 
-  const handleResolveApproval = async (approvalId: string, decision: 'approve' | 'reject', note?: string) => {
+  const handleResolveApproval = async (
+    approvalId: string,
+    decision: 'approve' | 'reject',
+    note?: string,
+    commitMessage?: string,
+  ) => {
     if (activeSession?.kind !== 'session') return;
     setActionBusy(`approval:${approvalId}`);
     setActionError(null);
@@ -442,6 +451,7 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ variant = 'fulls
       await api.aiSessions.resolveApproval(activeSession.projectId, activeSession.id, approvalId, {
         decision,
         note,
+        commitMessage,
       });
       await refreshAll();
     } catch (error) {
@@ -547,12 +557,25 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ variant = 'fulls
   const activeKind: 'new' | 'session' | 'orchestration' | 'chat' = activeSession ? activeSession.kind : 'new';
   const missingWorkspaceSession = Boolean(workspaceSession && sessionsQuery.isSuccess && !activeSession);
 
+  const hasPendingApproval = Boolean(
+    activeSession?.kind === 'session'
+      ? aiSessionDetailQuery.data?.approvals.some((a) => a.status === 'pending')
+      : activeSession?.isAwaiting,
+  );
+  const hasMessages = Boolean(
+    activeSession?.kind === 'session'
+      ? (aiSessionDetailQuery.data?.messages.length ?? 0) > 0
+      : activeSession?.kind === 'chat'
+        ? (chatDetailQuery.data?.turns.length ?? 0) > 0
+        : activeSession?.kind === 'orchestration',
+  );
+
   const shellBody = (
     <div
       className={
         variant === 'modal'
-          ? 'anim-sheet relative z-10 flex h-full w-full overflow-hidden bg-[var(--ws-main-bg)] text-[var(--fg)] shadow-2xl md:h-[min(860px,calc(100vh-48px))] md:w-[min(1220px,calc(100vw-48px))] md:rounded-2xl md:border md:border-[var(--line-2)]'
-          : 'flex h-full w-full overflow-hidden bg-[var(--ws-main-bg)] text-[var(--fg)]'
+          ? `ws-v1 ${theme === 'dark' ? 'dark' : ''} anim-sheet relative z-10 h-full w-full overflow-hidden shadow-2xl md:h-[min(860px,calc(100vh-48px))] md:w-[min(1220px,calc(100vw-48px))] md:rounded-2xl md:border md:border-[var(--line2)]`
+          : `ws-v1 ${theme === 'dark' ? 'dark' : ''} h-full w-full`
       }
       role={variant === 'modal' ? 'dialog' : undefined}
       aria-modal={variant === 'modal' ? true : undefined}
@@ -562,41 +585,38 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ variant = 'fulls
         groups={projectGroups}
         selectedProjectId={effectiveProject?.id ?? null}
         activeSessionKey={activeSessionKey}
-        searchQuery={searchQuery}
-        onSearchChange={setSearchQuery}
+        open={sideOpen}
+        theme={theme}
+        onToggleTheme={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
         onSelectSession={handleSelectSession}
         onNewSession={handleNewSession}
         onRenameSession={handleRenameSession}
         onDeleteSession={handleDeleteSession}
-        onOpenRoleSettings={() => {
-          setRoleError(null);
-          setRoleSettingsOpen(true);
-        }}
         onOpenAppSettings={openAppSettings}
         onBackToMap={() => goSpace('solar')}
-        onBackToHeadquarters={() => goSpace('headquarters')}
-        mobileOpen={mobileSidebarOpen}
-        onCloseMobile={() => setMobileSidebarOpen(false)}
+        onCloseMobile={() => setSideOpen(false)}
       />
 
-      <main className="flex min-w-0 flex-1 flex-col bg-[var(--ws-main-bg)]">
+      <main className="ws-main">
         <WorkspaceTopBar
           projectName={effectiveProject?.name ?? ''}
           session={activeSession}
-          onOpenMobileSidebar={() => setMobileSidebarOpen(true)}
+          onToggleSidebar={() => setSideOpen((v) => !v)}
           onClose={variant === 'modal' ? onClose : undefined}
         />
 
         {missingWorkspaceSession ? (
-          <div className="mx-auto mt-3 flex w-full max-w-[760px] items-center justify-between gap-3 rounded-xl border border-[var(--line-2)] bg-[var(--bg-1)] px-4 py-2.5 text-[12.5px]">
-            <span className="text-[var(--fg-2)]">요청한 작업 세션을 찾을 수 없습니다. 삭제되었거나 잘못된 세션 주소입니다.</span>
-            <button
-              type="button"
-              className="btn shrink-0"
-              onClick={() => openWorkspace(effectiveProject?.slug ?? null, null)}
-            >
-              새 작업으로 이동
-            </button>
+          <div style={{ maxWidth: 704, width: '100%', margin: '12px auto 0', padding: '0 16px' }}>
+            <div className="ws-ask" style={{ marginTop: 0, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+              <span className="ws-note">요청한 대화 세션을 찾을 수 없습니다.</span>
+              <button
+                type="button"
+                className="ws-btn ghost"
+                onClick={() => openWorkspace(effectiveProject?.slug ?? null, null)}
+              >
+                새 대화로 이동
+              </button>
+            </div>
           </div>
         ) : null}
 
@@ -619,7 +639,6 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ variant = 'fulls
           actionBusy={actionBusy}
           actionError={actionError}
           reportSavedTitle={reportSavedTitle}
-          onPickStarter={(starter) => setPrompt(starter)}
           onResolveApproval={handleResolveApproval}
           onRequestCommit={handleRequestCommit}
           onApprovePlan={handleApprovePlan}
@@ -642,6 +661,8 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ variant = 'fulls
           supportedModels={supportedModels}
           settings={settings}
           activeSession={activeSession}
+          hasPendingApproval={hasPendingApproval}
+          hasMessages={hasMessages}
           canRunProject={Boolean(effectiveProject?.canRun)}
           isSubmitting={submitting}
           isExecuting={activeExecuting}
