@@ -209,7 +209,7 @@ async function runTests() {
     // SPA 페이지 리로드 없이 이동했는지 확인
     assert.equal(await browser.evalJs('return window.__spaMarker'), 'alive-1', 'SPA should not full-reload during navigation');
 
-    // 3. 중앙본부 -> 작업공간 -> 세션 선택 -> 뒤로가기/앞으로가기
+    // 3. 중앙본부 -> 작업실 메뉴 -> 작업 지시 팝업(URL 불변 확인) -> 작업 세션 상세 -> 세션 선택
     await browser.evalJs(`document.querySelector('button[aria-label="닫기 (Esc)"]').click();`);
     await browser.waitFor(`return window.location.pathname === '/'`, 'closed settings');
 
@@ -219,8 +219,25 @@ async function runTests() {
     `);
     await browser.waitFor(`return window.location.pathname === '/headquarters'`, 'headquarters url');
 
+    // 우측 상단 메뉴 -> '작업 지시' 팝업 열기 (일시 팝업이므로 URL은 /headquarters 유지)
+    await browser.evalJs(`document.querySelector('button[aria-label="작업실 메뉴"]')?.click();`);
+    await browser.waitFor(`return Boolean(document.querySelector('div[role="menu"]'))`, 'office menu opened');
     await browser.evalJs(`
-      const b = [...document.querySelectorAll('button')].find(el => el.textContent?.includes('작업공간'));
+      const b = [...document.querySelectorAll('div[role="menu"] button')].find(el => el.textContent?.includes('작업 지시'));
+      if (b) b.click();
+    `);
+    await browser.waitFor(
+      `return window.location.pathname === '/headquarters' && Boolean(document.querySelector('form[role="dialog"][aria-label="작업 지시"]'))`,
+      'work order modal opened without changing url',
+    );
+    await browser.evalJs(`document.querySelector('form[role="dialog"][aria-label="작업 지시"] button[aria-label="닫기"]')?.click();`);
+    await browser.waitFor(`return !document.querySelector('form[role="dialog"][aria-label="작업 지시"]')`, 'work order modal closed');
+
+    // 메뉴 -> '작업 세션 상세'로 /workspace 이동
+    await browser.evalJs(`document.querySelector('button[aria-label="작업실 메뉴"]')?.click();`);
+    await browser.waitFor(`return Boolean(document.querySelector('div[role="menu"]'))`, 'office menu reopened');
+    await browser.evalJs(`
+      const b = [...document.querySelectorAll('div[role="menu"] button')].find(el => el.textContent?.includes('작업 세션 상세'));
       if (b) b.click();
     `);
     await browser.waitFor(`return window.location.pathname === '/workspace'`, 'workspace url');

@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { OrchestrationRun, WorkspaceChat } from '@devatlas/shared';
 import type { RecentFinishedOrchestration, WorkspaceProjectSummary } from '../src/api/client';
+import { resolveLlmProfile, resolveResidentRunForTool } from '../src/features/workspace/dispatch-robot';
+import type { StationRun } from '../src/features/workspace/station-store';
 import { resolveStationDeparture } from '../src/features/workspace/useOrchestrationStationSync';
 import {
   buildProjectSessionGroups,
@@ -80,6 +82,72 @@ describe('resolveStationDeparture (HQ/WorldMap status bug fix)', () => {
     expect(resolveStationDeparture('orch:orch_deleted', [], recentFinished)).toEqual({
       action: 'remove',
     });
+  });
+
+  it('resolves single-AI chat final statuses accurately without faking completed on failed/interrupted', () => {
+    const chats: WorkspaceChat[] = [
+      {
+        id: 'c_fail',
+        projectId: 'p1',
+        name: '실패 대화',
+        tool: 'Antigravity',
+        model: 'gemini-4-neon-medium',
+        cliSessionId: null,
+        resumeMode: 'cli_native',
+        latestStatus: 'failed',
+        createdAt: '2026-12-03T00:00:00.000Z',
+        updatedAt: '2026-12-03T00:01:00.000Z',
+      },
+      {
+        id: 'c_stop',
+        projectId: 'p1',
+        name: '중단 대화',
+        tool: 'Codex',
+        model: 'gpt-6.2-sol',
+        cliSessionId: null,
+        resumeMode: 'history_replay',
+        latestStatus: 'interrupted',
+        createdAt: '2026-12-03T00:00:00.000Z',
+        updatedAt: '2026-12-03T00:01:00.000Z',
+      },
+      {
+        id: 'c_ok',
+        projectId: 'p1',
+        name: '완료 대화',
+        tool: 'Antigravity',
+        model: 'gemini-4-neon-medium',
+        cliSessionId: null,
+        resumeMode: 'cli_native',
+        latestStatus: 'completed',
+        createdAt: '2026-12-03T00:00:00.000Z',
+        updatedAt: '2026-12-03T00:01:00.000Z',
+      },
+    ];
+    expect(resolveStationDeparture('chat:c_fail', [], [], chats)).toEqual({ action: 'update', status: 'failed' });
+    expect(resolveStationDeparture('chat:c_stop', [], [], chats)).toEqual({ action: 'update', status: 'interrupted' });
+    expect(resolveStationDeparture('chat:c_ok', [], [], chats)).toEqual({ action: 'update', status: 'completed' });
+    expect(resolveStationDeparture('chat:c_missing', [], [], chats)).toEqual({ action: 'remove' });
+  });
+});
+
+describe('dispatch-robot LLM resident & affiliation mapping', () => {
+  it('maps each LLM tool to distinct resident identity and accent color', () => {
+    expect(resolveLlmProfile('Antigravity').name).toBe('Neon');
+    expect(resolveLlmProfile('Codex').name).toBe('Sol');
+    expect(resolveLlmProfile('Claude Code').name).toBe('Opus');
+    expect(resolveLlmProfile('Antigravity').accent).not.toBe(resolveLlmProfile('Codex').accent);
+    expect(resolveLlmProfile('Codex').accent).not.toBe(resolveLlmProfile('Claude Code').accent);
+  });
+
+  it('prioritizes active running jobs for resident LLM status across concurrent tasks', () => {
+    const runs: Record<string, StationRun> = {
+      'orch:1:t1': { sessionId: 'orch:1:t1', projectId: 'p1', title: '완료 작업', tool: 'Codex', status: 'completed', seenAt: 10 },
+      'orch:2:t1': { sessionId: 'orch:2:t1', projectId: 'p2', title: '실행 작업', tool: 'Codex', status: 'running', seenAt: 20 },
+      'chat:1': { sessionId: 'chat:1', projectId: 'p1', title: '실패 대화', tool: 'Antigravity', status: 'failed', seenAt: 30 },
+    };
+    expect(resolveResidentRunForTool('Codex', runs)?.sessionId).toBe('orch:2:t1');
+    expect(resolveResidentRunForTool('Antigravity', runs)?.status).toBe('failed');
+    expect(resolveResidentRunForTool('Claude Code', runs)).toBeNull();
   });
 });
 

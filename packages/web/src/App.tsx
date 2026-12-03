@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo } from 'react';
-import { ArrowLeft, ClipboardList, Search, Settings } from 'lucide-react';
+import { ArrowLeft, Search, Settings } from 'lucide-react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from './api/client';
 import { LoginView } from './components/LoginView';
@@ -7,7 +7,7 @@ import { CommandPalette } from './components/space/CommandPalette';
 import { NewProjectDialog } from './components/space/NewProjectDialog';
 import { RouteFallbackView } from './components/space/RouteFallbackView';
 import { SettingsDrawer } from './components/space/SettingsDrawer';
-import { LibraryIcon, Logo } from './components/space/primitives';
+import { Logo } from './components/space/primitives';
 import { isEditableEventTarget, isPlainEscapeEvent } from './components/space/escape-navigation';
 import { DeviceGateView } from './features/devices/DeviceGateView';
 import { GraphView } from './features/graph/GraphView';
@@ -318,21 +318,10 @@ export const App: React.FC = () => {
           </div>
         ) : space === 'headquarters' ? (
           <>
-            <OfficeView onOpenWork={openWork} showWorkStatus={false} />
+            <OfficeView onOpenWork={openWork} onOpenLibrary={openMainLibrary} showWorkStatus={false} />
             <button type="button" className="btn absolute left-3 top-[max(0.75rem,env(safe-area-inset-top))] z-40" onClick={() => goSpace('solar')}>
               <ArrowLeft size={16} /> 세계지도
             </button>
-            <nav
-              aria-label="중앙본부 시설"
-              className="absolute inset-x-3 bottom-[max(1.25rem,env(safe-area-inset-bottom))] z-30 mx-auto grid max-w-md grid-cols-2 gap-2"
-            >
-              <button type="button" className="panel flex min-h-14 cursor-pointer items-center justify-center gap-2.5 px-3 text-sm font-semibold hover:bg-[var(--bg-2)]" onClick={openMainLibrary}>
-                <LibraryIcon size={19} /> 메인 도서관
-              </button>
-              <button type="button" className="panel flex min-h-14 cursor-pointer items-center justify-center gap-2.5 px-3 text-sm font-semibold hover:bg-[var(--bg-2)]" onClick={openWork}>
-                <ClipboardList size={19} /> 작업공간
-              </button>
-            </nav>
           </>
         ) : inWorld ? (
           <>
@@ -357,7 +346,7 @@ export const App: React.FC = () => {
         )}
       </div>
 
-      {!routeNotFoundPath && !missingProjectRef && (activeView === 'solar' || activeView === 'headquarters') && (
+      {!routeNotFoundPath && !missingProjectRef && activeView === 'solar' && (
         <div className="absolute right-3 top-[max(0.75rem,env(safe-area-inset-top))] z-40 flex gap-1.5">
           <button type="button" className="btn ic" aria-label="통합 검색" title="통합 검색 (Ctrl K)" onClick={() => useWorkspaceStore.getState().setSearchModalOpen(true)}>
             <Search size={17} />

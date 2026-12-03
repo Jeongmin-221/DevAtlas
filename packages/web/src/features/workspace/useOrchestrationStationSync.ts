@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import type { OrchestrationRun, OrchestrationTask, OrchestrationTaskStatus } from '@devatlas/shared';
+import type { OrchestrationRun, OrchestrationTask, OrchestrationTaskStatus, WorkspaceChat } from '@devatlas/shared';
 import { api, type RecentFinishedOrchestration, type WorkspaceRun } from '../../api/client';
 import { useStationStore } from './station-store';
 
@@ -22,7 +22,7 @@ function mapRunFinalStatus(status: RecentFinishedOrchestration['status']): Works
 }
 
 /**
- * 활성 목록에서 사라진 세션 키(`orch:<runId>` 또는 `orch:<runId>:<taskId>`)의
+ * 활성 목록에서 사라진 세션 키(`orch:<runId>`, `orch:<runId>:<taskId>`, `chat:<chatId>`)의
  * 실제 서버 최종 상태를 판정한다.
  * 서버에서 확인되지 않은 항목은 임의로 'completed' 처리하지 않는다.
  */
@@ -30,7 +30,18 @@ export function resolveStationDeparture(
   oldKey: string,
   activeRuns: ReadonlyArray<{ run: OrchestrationRun; tasks: OrchestrationTask[] }>,
   recentFinished: ReadonlyArray<RecentFinishedOrchestration>,
+  chats: ReadonlyArray<WorkspaceChat> = [],
 ): StationDepartureResolution {
+  if (oldKey.startsWith('chat:')) {
+    const chatId = oldKey.slice('chat:'.length);
+    const chat = chats.find((c) => c.id === chatId);
+    if (!chat || !chat.latestStatus) return { action: 'remove' };
+    if (chat.latestStatus === 'failed') return { action: 'update', status: 'failed' };
+    if (chat.latestStatus === 'interrupted') return { action: 'update', status: 'interrupted' };
+    if (chat.latestStatus === 'completed') return { action: 'update', status: 'completed' };
+    return { action: 'remove' };
+  }
+
   if (!oldKey.startsWith('orch:')) {
     return { action: 'remove' };
   }
@@ -43,7 +54,6 @@ export function resolveStationDeparture(
   const activeEntry = activeRuns.find((entry) => entry.run.id === runId);
   if (activeEntry) {
     if (!taskId) {
-      // run-level 플레이스홀더가 개별 워커 키로 대체되었으므로 중복 제거
       return { action: 'remove' };
     }
     const task = activeEntry.tasks.find((t) => t.id === taskId);
@@ -68,8 +78,9 @@ export function resolveStationDeparture(
 }
 
 /**
- * 활성 오케스트레이션 실행과 워커 상태를 3D 중앙본부(OfficeView)와
- * 세계지도 선박(WorldMapView)에 실시간으로 동기화한다.
+ * 활성 오케스트레이션 및 단일 AI 대화의 실제 실행 상태를 3D 중앙본부(OfficeView)와
+ * 세계지도 선박·로봇(WorldMapView)에 실시간으로 동기화한다.
+ * 읽기 전용 GET 조회만 사용하므로 새로고침·화면 이동으로 작업이 중복 실행되지 않는다.
  */
 export function useOrchestrationStationSync(enabled: boolean): void {
   const seenKeysRef = useRef<Set<string>>(new Set());
@@ -80,7 +91,19 @@ export function useOrchestrationStationSync(enabled: boolean): void {
     enabled,
     refetchInterval: (query) => {
       const count = query.state.data?.runs?.length ?? 0;
-      return count > 0 ? 3000 : 12000;
+      return count > 0 ? 3000 : 10000;
+    },
+    staleTime: 2000,
+  });
+
+  const { data: sessionsData } = useQuery({
+    queryKey: ['workspace-sessions'],
+    queryFn: () => api.workspace.sessions(),
+    enabled,
+    refetchInterval: (query) => {
+      const chats = query.state.data?.chats ?? [];
+      const activeChats = chats.some((c) => c.latestStatus === 'queued' || c.latestStatus === 'running');
+      return activeChats ? 2500 : 12000;
     },
     staleTime: 2000,
   });
@@ -90,6 +113,7 @@ export function useOrchestrationStationSync(enabled: boolean): void {
     const store = useStationStore.getState();
     const currentKeys = new Set<string>();
     const recentFinished = data.recentFinished ?? [];
+    const chats = sessionsData?.chats ?? [];
 
     for (const { run, tasks } of data.runs) {
       const activeTasks = tasks.filter((t) => t.status === 'running' || t.status === 'queued');
@@ -134,12 +158,26 @@ export function useOrchestrationStationSync(enabled: boolean): void {
       }
     }
 
+    // 실행 중인 단일 AI 대화(Antigravity / Codex)도 작업 로봇 파견 연출에 연동
+    for (const chat of chats) {
+      if (chat.latestStatus !== 'queued' && chat.latestStatus !== 'running') continue;
+      const key = `chat:${chat.id}`;
+      currentKeys.add(key);
+      store.upsertRun({
+        sessionId: key,
+        projectId: chat.projectId,
+        title: chat.name.slice(0, 36),
+        tool: chat.tool,
+        status: chat.latestStatus,
+      });
+    }
+
     // 활성 목록에서 사라진 항목은 서버의 실제 최종 상태(completed/failed/cancelled)에 따라 반영
     for (const oldKey of seenKeysRef.current) {
       if (!currentKeys.has(oldKey)) {
         const existing = store.runs[oldKey];
         if (!existing) continue;
-        const resolution = resolveStationDeparture(oldKey, data.runs, recentFinished);
+        const resolution = resolveStationDeparture(oldKey, data.runs, recentFinished, chats);
         if (resolution.action === 'update') {
           store.upsertRun({ ...existing, status: resolution.status });
         } else {
@@ -149,5 +187,5 @@ export function useOrchestrationStationSync(enabled: boolean): void {
     }
 
     seenKeysRef.current = currentKeys;
-  }, [enabled, data]);
+  }, [enabled, data, sessionsData]);
 }

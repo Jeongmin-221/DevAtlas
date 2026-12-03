@@ -1,5 +1,16 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import {
+  buildResidentLlmAvatar,
+  buildWorkRobot,
+  DISPATCH_STATUS_COLOR,
+  RESIDENT_LLM_PROFILES,
+  resolveLlmProfile,
+  resolveResidentRunForTool,
+  type LlmResidentProfile,
+  type ResidentAvatarRig,
+  type WorkRobotRig,
+} from './dispatch-robot';
 import { isActiveRunStatus, type StationRun } from './station-store';
 
 /**
@@ -15,14 +26,6 @@ const K = 2;
 export const OFFICE = { halfX: 7, halfZ: 5, wallH: 3.2 };
 /** 1층 높이 (2층 바닥 = 이 높이) */
 export const FLOOR1_H = 3.4;
-
-const STATUS_COLOR: Record<StationRun['status'], string> = {
-  queued: '#fbbf24',
-  running: '#38bdf8',
-  completed: '#4ade80',
-  failed: '#f87171',
-  interrupted: '#f87171',
-};
 
 type OfficeFurniture =
   | 'desk'
@@ -262,68 +265,6 @@ function signTexture(): THREE.CanvasTexture {
   });
 }
 
-/** 도구별 로봇 몸 색 */
-function toolColor(tool: string): string {
-  const t = tool.toLowerCase();
-  if (t.includes('claude')) return '#e08a5f';
-  if (t.includes('codex')) return '#4f8ef7';
-  return '#8b9bb4';
-}
-
-interface Worker {
-  root: THREE.Group;
-  head: THREE.Group;
-  bulb: THREE.Mesh;
-  body: THREE.Mesh;
-}
-
-function makeWorker(color: string): Worker {
-  const root = new THREE.Group();
-  const bodyMat = new THREE.MeshStandardMaterial({ color, roughness: 0.45 });
-  const white = new THREE.MeshStandardMaterial({ color: '#f5f7fa', roughness: 0.35 });
-  const dark = new THREE.MeshStandardMaterial({ color: '#1c2333', roughness: 0.2, metalness: 0.3 });
-  const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.2, 0.26, 6, 14), bodyMat);
-  body.position.y = 0.33;
-  body.castShadow = true;
-  root.add(body);
-  const head = new THREE.Group();
-  head.position.y = 0.78;
-  const skull = new THREE.Mesh(new THREE.SphereGeometry(0.19, 20, 14), white);
-  skull.castShadow = true;
-  head.add(skull);
-  // 얼굴 화면(뒤통수 반대쪽 = -z, 책상을 본다)
-  const visor = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.11, 0.06), dark);
-  visor.position.set(0, 0.01, -0.16);
-  head.add(visor);
-  const antenna = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.16, 6), dark);
-  antenna.position.y = 0.24;
-  head.add(antenna);
-  const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.05, 12, 10), new THREE.MeshBasicMaterial({ color: '#38bdf8', toneMapped: false }));
-  bulb.position.y = 0.34;
-  head.add(bulb);
-  root.add(head);
-  // 팔 (키보드 쪽으로)
-  for (const sx of [-1, 1]) {
-    const arm = new THREE.Mesh(new THREE.CapsuleGeometry(0.05, 0.22, 4, 8), bodyMat);
-    arm.position.set(sx * 0.2, 0.42, -0.14);
-    arm.rotation.x = -1.1;
-    root.add(arm);
-  }
-  // 작업자 스툴 (의자 대신)
-  const stoolMat = new THREE.MeshStandardMaterial({ color: '#4b5563', roughness: 0.5, metalness: 0.3 });
-  const seat = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.2, 0.06, 18), stoolMat);
-  seat.position.y = -0.02;
-  root.add(seat);
-  const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.4, 8), stoolMat);
-  leg.position.y = -0.24;
-  root.add(leg);
-  const base = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.2, 0.04, 18), stoolMat);
-  base.position.y = -0.42;
-  root.add(base);
-  root.scale.setScalar(1.2);
-  return { root, head, bulb, body };
-}
-
 export interface DeskSlot {
   index: number;
   /** 의자(작업자) 위치 */
@@ -333,15 +274,40 @@ export interface DeskSlot {
   hit: THREE.Mesh;
   screen: THREE.Mesh;
   screenTex: THREE.CanvasTexture;
-  worker: Worker | null;
   run: StationRun | null;
-  /** 빈 책상의 사무 의자 (작업자가 앉으면 숨기고 작업자 스툴을 쓴다 — 등받이가 작업자를 가리지 않게) */
+  /** 빈 책상의 사무 의자 (상주 LLM 책상은 스툴을 쓴다 — 등받이가 캐릭터를 가리지 않게) */
   chair: THREE.Object3D | null;
+}
+
+export interface ResidentSlot {
+  profile: LlmResidentProfile;
+  deskIndex: number;
+  avatar: ResidentAvatarRig;
+  labelPos: THREE.Vector3;
+  run: StationRun | null;
+}
+
+export type OfficeDispatchPhase = 'boarding' | 'departing' | 'dispatched' | 'returning';
+
+export interface OfficeDispatchUnit {
+  sessionId: string;
+  run: StationRun;
+  root: THREE.Group;
+  boat: THREE.Group;
+  robot: WorkRobotRig;
+  hit: THREE.Mesh;
+  labelPos: THREE.Vector3;
+  phase: OfficeDispatchPhase;
+  t: number;
+  laneOffset: number;
+  finished: boolean;
 }
 
 export interface OfficeScene {
   root: THREE.Group;
   desks: DeskSlot[];
+  residents: ResidentSlot[];
+  dispatches: OfficeDispatchUnit[];
   pickables: () => THREE.Object3D[];
   syncRuns: (runs: Record<string, StationRun>) => void;
   update: (elapsed: number, dt: number) => void;
@@ -604,7 +570,7 @@ export function buildOfficeScene(): OfficeScene {
       );
       screen.position.set(x, 1.1, z - 0.085);
       floor2.add(screen);
-      desks.push({ index: idx, seat, labelPos: new THREE.Vector3(x, FLOOR1_H + 1.85, z + 0.85), hit, screen, screenTex, worker: null, run: null, chair: null });
+      desks.push({ index: idx, seat, labelPos: new THREE.Vector3(x, FLOOR1_H + 1.85, z + 0.85), hit, screen, screenTex, run: null, chair: null });
       idx += 1;
     }
   }
@@ -706,38 +672,159 @@ export function buildOfficeScene(): OfficeScene {
   coffee.position.set(6.6, 0.9, 2.6);
   floor2.add(coffee);
 
+  // 상주 LLM 직원 3명(Neon · Sol · Opus)을 2층 앞줄 책상(0, 1, 2)에 영구 배치한다.
+  // 작업을 파견해도 LLM 캐릭터는 작업실에서 사라지지 않고 원격 조종 상태를 표시한다.
+  const residents: ResidentSlot[] = RESIDENT_LLM_PROFILES.map((profile) => {
+    const desk = desks[profile.deskIndex]!;
+    const avatar = buildResidentLlmAvatar(profile);
+    avatar.root.position.copy(desk.seat).add(new THREE.Vector3(0, 0.52, -0.14));
+    avatar.root.userData = { pickType: 'desk', deskIndex: desk.index };
+    floor2.add(avatar.root);
+    return {
+      profile,
+      deskIndex: desk.index,
+      avatar,
+      labelPos: new THREE.Vector3(desk.seat.x, FLOOR1_H + 1.92, desk.seat.z + 0.85),
+      run: null,
+    };
+  });
+
+  // 1층 부두 앞 작업 로봇 파견 레이어 (LLM 캐릭터가 조종해 선박에 탑승·출항시키는 개체)
+  const dispatchLayer = new THREE.Group();
+  dispatchLayer.name = 'office-dispatch-layer';
+  root.add(dispatchLayer);
+  const dispatches: OfficeDispatchUnit[] = [];
+  const dispatchMap = new Map<string, OfficeDispatchUnit>();
+
+  const buildMiniDispatchBoat = (accentColor: string): THREE.Group => {
+    const boat = new THREE.Group();
+    const hullMat = new THREE.MeshStandardMaterial({ color: '#3b4a62', roughness: 0.55, metalness: 0.15 });
+    const deckMat = new THREE.MeshStandardMaterial({ color: '#d7c3a3', roughness: 0.75 });
+    const stripeMat = new THREE.MeshStandardMaterial({
+      color: accentColor,
+      emissive: accentColor,
+      emissiveIntensity: 0.18,
+      roughness: 0.4,
+    });
+    const hull = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.34, 2.0), hullMat);
+    hull.position.y = 0.14;
+    hull.castShadow = true;
+    boat.add(hull);
+    const bow = new THREE.Mesh(new THREE.ConeGeometry(0.62, 0.72, 4), hullMat);
+    bow.rotation.x = Math.PI / 2;
+    bow.rotation.y = Math.PI / 4;
+    bow.position.set(0, 0.16, 1.28);
+    bow.scale.set(1.15, 1, 0.52);
+    bow.castShadow = true;
+    boat.add(bow);
+    const deck = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.08, 1.7), deckMat);
+    deck.position.y = 0.33;
+    boat.add(deck);
+    const trim = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.08, 1.85), stripeMat);
+    trim.position.y = 0.28;
+    boat.add(trim);
+    return boat;
+  };
+
+  const removeDispatchUnit = (unit: OfficeDispatchUnit) => {
+    dispatchLayer.remove(unit.root);
+    unit.root.traverse((o) => {
+      if (o.userData.sharedAsset) return;
+      const m = o as THREE.Mesh;
+      if (m.geometry) m.geometry.dispose();
+      const mats = Array.isArray(m.material) ? m.material : m.material ? [m.material] : [];
+      for (const mat of mats) mat.dispose();
+    });
+    dispatchMap.delete(unit.sessionId);
+    const pos = dispatches.indexOf(unit);
+    if (pos >= 0) dispatches.splice(pos, 1);
+  };
+
+  const spawnDispatchUnit = (run: StationRun, laneIndex: number): OfficeDispatchUnit => {
+    const profile = resolveLlmProfile(run.tool);
+    const unitRoot = new THREE.Group();
+    const boat = buildMiniDispatchBoat(profile.accent);
+    const robot = buildWorkRobot(run.tool);
+    robot.root.scale.setScalar(1.35);
+    const laneOffset = ((laneIndex % 3) - 1) * 3.1;
+    boat.position.set(1.4 + laneOffset, -0.58, halfZ + 10.6);
+    unitRoot.add(boat);
+    robot.root.position.set(1.2 + laneOffset * 0.9, -0.05, halfZ + 1.8);
+    unitRoot.add(robot.root);
+
+    const hit = new THREE.Mesh(new THREE.BoxGeometry(1.6, 1.8, 2.2), new THREE.MeshBasicMaterial({ visible: false }));
+    hit.userData = { pickType: 'dispatch', sessionId: run.sessionId, projectId: run.projectId };
+    hit.position.copy(robot.root.position).add(new THREE.Vector3(0, 0.8, 0));
+    unitRoot.add(hit);
+
+    dispatchLayer.add(unitRoot);
+    const unit: OfficeDispatchUnit = {
+      sessionId: run.sessionId,
+      run,
+      root: unitRoot,
+      boat,
+      robot,
+      hit,
+      labelPos: robot.root.position.clone().add(new THREE.Vector3(0, 1.35, 0)),
+      phase: 'boarding',
+      t: 0,
+      laneOffset,
+      finished: !isActiveRunStatus(run.status),
+    };
+    dispatchMap.set(run.sessionId, unit);
+    dispatches.push(unit);
+    return unit;
+  };
+
   const syncRuns = (runs: Record<string, StationRun>) => {
     const list = Object.values(runs).sort((a, b) => a.seenAt - b.seenAt);
-    const keep = new Set(list.map((r) => r.sessionId));
-    // 끝났거나 목록에서 빠진 작업의 자리를 비운다
-    for (const d of desks) {
-      if (d.run && !keep.has(d.run.sessionId)) {
-        if (d.worker) floor2.remove(d.worker.root);
-        d.worker = null;
-        d.run = null;
-      }
+    const activeIds = new Set(list.map((r) => r.sessionId));
+
+    // 1. 상주 LLM 3명의 실제 담당 작업 상태를 갱신 (LLM은 항상 자리에 상주)
+    for (const res of residents) {
+      const matched = resolveResidentRunForTool(res.profile.tool, runs);
+      res.run = matched;
+      const desk = desks[res.deskIndex];
+      if (desk) desk.run = matched;
     }
-    for (const run of list) {
-      const existing = desks.find((d) => d.run?.sessionId === run.sessionId);
-      if (existing) {
-        existing.run = run;
+
+    // 2. 작업 로봇 파견 개체 동기화 (동시 다중 작업 지원, 실패/중단 상태는 실제 상태 반영 후 귀환)
+    for (const unit of [...dispatches]) {
+      const updated = runs[unit.sessionId];
+      if (!updated) {
+        unit.finished = true;
+        if (unit.phase !== 'returning') {
+          unit.phase = 'returning';
+          unit.t = 0;
+        }
         continue;
       }
-      const free = desks.find((d) => !d.run);
-      if (!free) break;
-      free.run = run;
-      const w = makeWorker(toolColor(run.tool));
-      w.root.position.copy(free.seat).add(new THREE.Vector3(0, 0.5, -0.15));
-      w.root.userData = { pickType: 'desk', deskIndex: free.index };
-      floor2.add(w.root);
-      free.worker = w;
+      unit.run = updated;
+      if (!isActiveRunStatus(updated.status)) {
+        unit.finished = true;
+        if (unit.phase !== 'returning') {
+          unit.phase = 'returning';
+          unit.t = 0;
+        }
+      }
+    }
+
+    let laneCounter = dispatches.length;
+    for (const run of list) {
+      if (!activeIds.has(run.sessionId)) continue;
+      if (!dispatchMap.has(run.sessionId) && isActiveRunStatus(run.status)) {
+        spawnDispatchUnit(run, laneCounter);
+        laneCounter += 1;
+      }
     }
   };
 
   return {
     root,
     desks,
-    pickables: () => desks.map((d) => d.hit),
+    residents,
+    dispatches,
+    pickables: () => [...desks.map((d) => d.hit), ...dispatches.map((u) => u.hit)],
     setNight: (k) => {
       const on = THREE.MathUtils.clamp(k, 0, 1);
       for (const l of ceilingLights) l.intensity = on * 5.5;
@@ -747,33 +834,129 @@ export function buildOfficeScene(): OfficeScene {
     },
     syncRuns,
     update: (elapsed, dt) => {
+      const residentDeskSet = new Set(residents.map((r) => r.deskIndex));
+
+      // 빈 보조 책상 의자 표시 유지 (상주 LLM 3명 책상은 스툴 사용)
       for (const d of desks) {
-        if (d.chair) d.chair.visible = !d.run;
-        const mat = d.screen.material as THREE.MeshBasicMaterial;
-        if (!d.run) {
-          mat.color.set('#3a4458');
-          continue;
+        if (d.chair) d.chair.visible = !residentDeskSet.has(d.index) && !d.run;
+        if (!residentDeskSet.has(d.index)) {
+          (d.screen.material as THREE.MeshBasicMaterial).color.set('#3a4458');
         }
-        const active = isActiveRunStatus(d.run.status);
-        mat.color.set(active ? '#ffffff' : '#9aa4b5');
-        if (d.run.status === 'running') d.screenTex.offset.y = (d.screenTex.offset.y + dt * 0.06) % 1;
-        const w = d.worker;
-        if (!w) continue;
-        const bm = w.bulb.material as THREE.MeshBasicMaterial;
-        bm.color.set(STATUS_COLOR[d.run.status]);
-        const blink = d.run.status === 'running' ? 5 : d.run.status === 'queued' ? 2 : 0;
-        w.bulb.scale.setScalar(blink ? 0.8 + Math.max(0, Math.sin(elapsed * blink + d.index)) * 0.5 : 1.1);
-        // 실행 중이면 타자 치듯 끄덕끄덕, 끝나면 뒤로 기대 쉰다
-        if (d.run.status === 'running') {
-          w.head.rotation.x = Math.sin(elapsed * 6 + d.index) * 0.06 - 0.08;
-          w.body.rotation.x = 0;
-        } else if (d.run.status === 'queued') {
-          w.head.rotation.x = 0;
-          w.head.rotation.y = Math.sin(elapsed * 0.8 + d.index) * 0.4;
+      }
+
+      // 1. 상주 LLM 캐릭터 애니메이션 (사라지지 않고 원격 조종/대기 상태 표현)
+      for (const res of residents) {
+        const desk = desks[res.deskIndex]!;
+        const mat = desk.screen.material as THREE.MeshBasicMaterial;
+        const run = res.run;
+        const active = Boolean(run && isActiveRunStatus(run.status));
+        const running = run?.status === 'running';
+        const av = res.avatar;
+        const bm = av.bulb.material as THREE.MeshBasicMaterial;
+        const hm = av.halo.material as THREE.MeshBasicMaterial;
+
+        mat.color.set(active ? '#ffffff' : run ? '#9aa4b5' : '#4a576e');
+        if (running) desk.screenTex.offset.y = (desk.screenTex.offset.y + dt * 0.07) % 1;
+
+        if (run) {
+          bm.color.set(DISPATCH_STATUS_COLOR[run.status]);
+          const blink = running ? 5.5 : run.status === 'queued' ? 2.2 : 0;
+          av.bulb.scale.setScalar(blink ? 0.85 + Math.max(0, Math.sin(elapsed * blink + res.deskIndex)) * 0.45 : 1.05);
+          hm.color.set(DISPATCH_STATUS_COLOR[run.status]);
+          hm.opacity = active ? 0.35 + 0.35 * Math.abs(Math.sin(elapsed * 2.6 + res.deskIndex)) : 0.2;
         } else {
-          w.head.rotation.x = 0.25;
-          w.body.rotation.x = 0.18;
+          bm.color.set(res.profile.accent);
+          av.bulb.scale.setScalar(0.75 + Math.sin(elapsed * 1.4 + res.deskIndex) * 0.08);
+          hm.opacity = 0;
         }
+        av.bulb.rotation.y = elapsed * (running ? 2.8 : 0.7);
+
+        if (running) {
+          av.torso.rotation.x = -0.1;
+          av.head.rotation.x = Math.sin(elapsed * 5.2 + res.deskIndex) * 0.05 - 0.06;
+          av.head.rotation.y = Math.sin(elapsed * 1.8 + res.deskIndex) * 0.08;
+          av.leftArm.rotation.x = Math.sin(elapsed * 14 + res.deskIndex) * 0.09;
+          av.rightArm.rotation.x = Math.cos(elapsed * 14 + res.deskIndex) * 0.09;
+        } else if (run?.status === 'queued') {
+          av.torso.rotation.x = -0.04;
+          av.head.rotation.x = 0;
+          av.head.rotation.y = Math.sin(elapsed * 1.1 + res.deskIndex) * 0.28;
+          av.leftArm.rotation.x = 0;
+          av.rightArm.rotation.x = 0;
+        } else {
+          // 대기 중: 차분한 호흡 및 가끔 주변 둘러보기
+          av.torso.rotation.x = Math.sin(elapsed * 1.2 + res.deskIndex * 1.7) * 0.025;
+          av.head.rotation.x = Math.sin(elapsed * 0.9 + res.deskIndex) * 0.03;
+          av.head.rotation.y = Math.sin(elapsed * 0.55 + res.deskIndex * 2.1) * 0.22;
+          av.leftArm.rotation.x = 0;
+          av.rightArm.rotation.x = 0;
+        }
+      }
+
+      // 2. 부두 앞 작업 로봇 탑승 · 출항 · 귀환 연출 (비차단 시각화)
+      const dockZ = halfZ + 10.6;
+      const offshoreZ = halfZ + 15.2;
+      for (const unit of [...dispatches]) {
+        const boatX = 1.4 + unit.laneOffset;
+        const botMat = unit.robot.beacon.material as THREE.MeshBasicMaterial;
+        botMat.color.set(DISPATCH_STATUS_COLOR[unit.run.status]);
+        const pulse = isActiveRunStatus(unit.run.status)
+          ? 0.85 + 0.4 * Math.abs(Math.sin(elapsed * (unit.run.status === 'running' ? 6 : 2.5)))
+          : 1.1;
+        unit.robot.beacon.scale.setScalar(pulse);
+        unit.robot.leftArm.rotation.x = Math.sin(elapsed * 7 + unit.laneOffset) * 0.25;
+        unit.robot.rightArm.rotation.x = -Math.sin(elapsed * 7 + unit.laneOffset) * 0.25;
+
+        if (unit.phase === 'boarding') {
+          unit.t = Math.min(1, unit.t + dt / 2.2);
+          const k = unit.t * unit.t * (3 - 2 * unit.t);
+          const startZ = halfZ + 1.8;
+          const rz = THREE.MathUtils.lerp(startZ, dockZ - 0.1, k);
+          const rx = THREE.MathUtils.lerp(1.2 + unit.laneOffset * 0.9, boatX, k);
+          const ry = k < 0.8 ? THREE.MathUtils.lerp(-0.04, -0.35, k / 0.8) : THREE.MathUtils.lerp(-0.35, -0.22, (k - 0.8) / 0.2) + Math.sin(((k - 0.8) / 0.2) * Math.PI) * 0.35;
+          unit.boat.position.set(boatX, -0.58 + Math.sin(elapsed * 2.2 + unit.laneOffset) * 0.03, dockZ);
+          unit.robot.root.position.set(rx, ry, rz);
+          unit.robot.root.rotation.y = 0;
+          if (unit.t >= 1) {
+            unit.phase = 'departing';
+            unit.t = 0;
+          }
+        } else if (unit.phase === 'departing') {
+          unit.t = Math.min(1, unit.t + dt / 2.4);
+          const k = unit.t * unit.t * (3 - 2 * unit.t);
+          const bz = THREE.MathUtils.lerp(dockZ, offshoreZ, k);
+          const by = -0.58 + Math.sin(elapsed * 2.4 + unit.laneOffset) * 0.035;
+          unit.boat.position.set(boatX, by, bz);
+          unit.boat.rotation.z = Math.sin(elapsed * 2.1 + unit.laneOffset) * 0.04;
+          unit.robot.root.position.set(boatX, by + 0.37, bz - 0.05);
+          if (unit.t >= 1) {
+            unit.phase = 'dispatched';
+            unit.t = 0;
+          }
+        } else if (unit.phase === 'dispatched') {
+          const by = -0.58 + Math.sin(elapsed * 2.2 + unit.laneOffset) * 0.04;
+          const swayX = boatX + Math.sin(elapsed * 0.7 + unit.laneOffset) * 0.25;
+          unit.boat.position.set(swayX, by, offshoreZ);
+          unit.boat.rotation.z = Math.sin(elapsed * 1.9 + unit.laneOffset) * 0.05;
+          unit.robot.root.position.set(swayX, by + 0.37, offshoreZ - 0.05);
+          unit.robot.head.rotation.y = Math.sin(elapsed * 1.6 + unit.laneOffset) * 0.35;
+        } else if (unit.phase === 'returning') {
+          unit.t = Math.min(1, unit.t + dt / 2.2);
+          const k = unit.t * unit.t * (3 - 2 * unit.t);
+          const bz = THREE.MathUtils.lerp(unit.boat.position.z, dockZ, Math.min(1, dt * 2.2 + k * 0.08));
+          const by = -0.58 + Math.sin(elapsed * 2.0 + unit.laneOffset) * 0.03;
+          unit.boat.position.set(boatX, by, bz);
+          unit.boat.rotation.y = Math.PI;
+          unit.robot.root.position.set(boatX, by + 0.37, bz + 0.05);
+          if (unit.t >= 1) {
+            removeDispatchUnit(unit);
+            continue;
+          }
+        }
+
+        unit.hit.position.copy(unit.robot.root.position).add(new THREE.Vector3(0, 0.55, 0));
+        const labelLift = unit.laneOffset >= 0 ? 1.95 : 1.25;
+        unit.labelPos.copy(unit.robot.root.position).add(new THREE.Vector3(0, labelLift, 0));
       }
     },
   };

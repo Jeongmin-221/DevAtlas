@@ -1,4 +1,10 @@
 import * as THREE from 'three';
+import {
+  buildWorkRobot,
+  DISPATCH_STATUS_COLOR,
+  resolveLlmProfile,
+  type WorkRobotRig,
+} from '../workspace/dispatch-robot';
 import { isActiveRunStatus, type StationRun } from '../workspace/station-store';
 import type { StationLabelAnchor, StationLayer, StationLayerContext } from '../workspace/station-layer';
 import { cloneProp, loadMapAssets, type MapAssetPack, type PropName } from './map-assets';
@@ -172,14 +178,16 @@ function buildHq(pack: MapAssetPack): { group: THREE.Group; flag: THREE.Object3D
 interface Ship {
   run: StationRun;
   root: THREE.Group;
+  robot: WorkRobotRig;
   beacon: THREE.Sprite;
   pulse: THREE.Mesh;
   trail: THREE.Line;
   trailPts: THREE.Vector3[];
-  phase: 'transit' | 'work' | 'signal' | 'return';
+  phase: 'boarding' | 'transit' | 'work' | 'signal' | 'return';
   t: number;
   duration: number;
   from: THREE.Vector3;
+  dockOffset: number;
   orbitAngle: number;
   finished: boolean;
   displayScale: number;
@@ -288,6 +296,12 @@ export function createHqLayer(hqDock: { x: number; z: number }): HqLayer {
     shipRoot.userData = { pickType: 'ship', sessionId: run.sessionId, projectId: run.projectId };
     shipRoot.add(fitModel(model, SHIP_LENGTH));
 
+    // 담당 LLM 소속 색상·식별 코어를 갖춘 로우폴리 작업 로봇 (선박 갑판에 탑승)
+    const robot = buildWorkRobot(run.tool);
+    robot.root.scale.setScalar(0.58);
+    robot.root.position.set(0, 0.34, -0.55);
+    shipRoot.add(robot.root);
+
     // 프로젝트 색 깃발(작은 삼각기) + 상태 표지등
     const pennant = new THREE.Mesh(
       new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, -0.12, 0), new THREE.Vector3(0, -0.06, -0.22)]),
@@ -311,7 +325,8 @@ export function createHqLayer(hqDock: { x: number; z: number }): HqLayer {
     root.add(pulse);
 
     // 물 위 항적 (흰 물보라)
-    const start = dockPoint.clone();
+    const dockOffset = ((ships.size % 3) - 1) * 0.42;
+    const start = dockPoint.clone().add(new THREE.Vector3(dockOffset, 0, 0));
     const trailPts = Array.from({ length: TRAIL_POINTS }, () => start.clone());
     const trailGeom = new THREE.BufferGeometry().setFromPoints(trailPts);
     const trailCol = new Float32Array(TRAIL_POINTS * 4);
@@ -326,14 +341,16 @@ export function createHqLayer(hqDock: { x: number; z: number }): HqLayer {
     ships.set(run.sessionId, {
       run,
       root: shipRoot,
+      robot,
       beacon,
       pulse,
       trail,
       trailPts,
-      phase: 'transit',
+      phase: 'boarding',
       t: 0,
-      duration: 6,
+      duration: 1.2,
       from: start.clone(),
+      dockOffset,
       orbitAngle: 0,
       finished: !isActiveRunStatus(run.status),
       displayScale: 1,
@@ -375,9 +392,11 @@ export function createHqLayer(hqDock: { x: number; z: number }): HqLayer {
   const update = (dt: number, elapsed: number, ctx: StationLayerContext) => {
     if (hq?.flag) hq.flag.rotation.y = Math.sin(elapsed * 0.8) * 0.25;
 
-    while (launchQueue.length > 0) {
-      const run = launchQueue.shift()!;
-      if (!ships.has(run.sessionId)) launch(run, ctx.projectColor(run.projectId));
+    if (pack) {
+      while (launchQueue.length > 0) {
+        const run = launchQueue.shift()!;
+        if (!ships.has(run.sessionId)) launch(run, ctx.projectColor(run.projectId));
+      }
     }
 
     for (const ship of [...ships.values()]) {
@@ -392,30 +411,49 @@ export function createHqLayer(hqDock: { x: number; z: number }): HqLayer {
       ship.displayScale += (sGoal - ship.displayScale) * 0.2;
       ship.root.scale.setScalar(ship.displayScale);
 
-      if (!land && ship.phase !== 'return') {
-        ship.finished = true;
-        ship.phase = 'return';
-        ship.t = 0;
-        ship.duration = 4;
+      let route = routes.get(ship.run.projectId);
+      if (!route && land) {
+        const dirToLand = tmp.set(land.x - dockPoint.x, 0, land.z - dockPoint.z);
+        const dist = dirToLand.length();
+        const coastDist = Math.max(0.5, dist - lr - 0.45);
+        const coast = dist > 0.01
+          ? new THREE.Vector3(dockPoint.x + (dirToLand.x / dist) * coastDist, WATER_Y, dockPoint.z + (dirToLand.z / dist) * coastDist)
+          : new THREE.Vector3(land.x, WATER_Y, land.z);
+        route = makeRoute([dockPoint.clone(), coast]);
       }
-
-      const route = routes.get(ship.run.projectId);
-      if (!route) {
+      // 지도 대륙/항로가 아직 준비되지 않은 초기 프레임에서는 활성 선박을 제거하지 않고 대기한다.
+      if (!land || !route) {
         ship.root.visible = false;
         ship.trail.visible = false;
         ship.pulse.visible = false;
-        if (ship.finished) removeShip(ship);
+        if (ship.finished && !isActiveRunStatus(ship.run.status)) removeShip(ship);
         continue;
       }
       ship.root.visible = true;
       ship.trail.visible = true;
       const anchorAt = (out: THREE.Vector3) => pointOnRoute(route, route.length, out);
 
-      if (ship.phase === 'transit' && route) {
+      if (ship.phase === 'boarding' && route) {
+        ship.t = Math.min(1, ship.t + dt / Math.max(0.4, ship.duration));
+        const k = ease(ship.t);
+        ship.root.position.set(dockPoint.x + ship.dockOffset, WATER_Y, dockPoint.z);
+        // 작업 로봇이 본부 부두에서 선박 갑판으로 탑승하는 연출
+        ship.robot.root.position.set(
+          0,
+          0.34 + Math.sin(k * Math.PI) * 0.18,
+          THREE.MathUtils.lerp(-0.55, 0.04, k),
+        );
+        if (ship.t >= 1) {
+          ship.phase = ship.finished ? 'return' : 'transit';
+          ship.t = 0;
+          ship.duration = THREE.MathUtils.clamp(route.length / 3.2, 2.5, 14);
+        }
+      } else if (ship.phase === 'transit' && route) {
         if (ship.t === 0) ship.duration = THREE.MathUtils.clamp(route.length / 3.2, 2.5, 14);
         ship.t = Math.min(1, ship.t + dt / ship.duration);
         pointOnRoute(route, ease(ship.t) * route.length, ship.root.position);
         ship.root.position.y = WATER_Y;
+        ship.robot.root.position.set(0, 0.34, 0.04);
         if (ship.t >= 1) {
           ship.phase = 'work';
           ship.t = 0;
@@ -424,6 +462,7 @@ export function createHqLayer(hqDock: { x: number; z: number }): HqLayer {
         ship.orbitAngle += dt * (ship.run.status === 'queued' ? 0.4 : 0.9);
         anchorAt(ship.root.position);
         ship.root.position.y = WATER_Y;
+        ship.robot.root.position.set(0, 0.34, 0.04);
         if (ship.finished) {
           ship.t = 0;
           if (isActiveRunStatus(ship.run.status)) {
@@ -473,6 +512,17 @@ export function createHqLayer(hqDock: { x: number; z: number }): HqLayer {
       const blinkSpeed = ship.run.status === 'running' ? 5 : 2;
       bm.opacity = isActiveRunStatus(ship.run.status) ? 0.45 + 0.55 * Math.max(0, Math.sin(elapsed * blinkSpeed)) : 1;
 
+      // 갑판 위 작업 로봇 애니메이션 및 실제 상태 비컨 동기화
+      const rbm = ship.robot.beacon.material as THREE.MeshBasicMaterial;
+      rbm.color.set(DISPATCH_STATUS_COLOR[ship.run.status]);
+      ship.robot.beacon.scale.setScalar(
+        isActiveRunStatus(ship.run.status) ? 0.85 + 0.4 * Math.abs(Math.sin(elapsed * blinkSpeed)) : 1.1,
+      );
+      const working = ship.phase === 'work' && ship.run.status === 'running';
+      ship.robot.leftArm.rotation.x = working ? Math.sin(elapsed * 9) * 0.45 : Math.sin(elapsed * 3) * 0.12;
+      ship.robot.rightArm.rotation.x = working ? -Math.sin(elapsed * 9) * 0.45 : -Math.sin(elapsed * 3) * 0.12;
+      ship.robot.head.rotation.y = working ? Math.sin(elapsed * 2.2) * 0.4 : 0;
+
       ship.trailPts.shift();
       ship.trailPts.push(tmp.set(ship.root.position.x, WATER_Y, ship.root.position.z).clone());
       const pos = ship.trail.geometry.getAttribute('position') as THREE.BufferAttribute;
@@ -482,10 +532,11 @@ export function createHqLayer(hqDock: { x: number; z: number }): HqLayer {
   };
 
   const phaseLabel = (ship: Ship) => {
-    if (ship.phase === 'transit') return '출항 · 항해 중';
-    if (ship.phase === 'return') return '귀항 중';
+    if (ship.phase === 'boarding') return '로봇 탑승 중';
+    if (ship.phase === 'transit') return '로봇 파견 항해 중';
+    if (ship.phase === 'return') return '로봇 귀항 중';
     const s = ship.run.status;
-    return s === 'queued' ? '대기 중' : s === 'running' ? '작업 중' : s === 'completed' ? '완료' : s === 'failed' ? '실패' : '중단됨';
+    return s === 'queued' ? '대기 중' : s === 'running' ? '현장 작업 중' : s === 'completed' ? '완료' : s === 'failed' ? '실패' : '중단됨';
   };
 
   return {
@@ -510,13 +561,14 @@ export function createHqLayer(hqDock: { x: number; z: number }): HqLayer {
       ];
       for (const ship of ships.values()) {
         if (!ship.root.visible) continue;
+        const profile = resolveLlmProfile(ship.run.tool);
         anchors.push({
           id: ship.run.sessionId,
           kind: 'ship',
           text: ship.run.title,
-          sub: `${ship.run.tool} · ${phaseLabel(ship)}`,
+          sub: `${profile.name} 로봇 · ${phaseLabel(ship)}`,
           status: ship.run.status,
-          position: ship.root.position.clone().setY(ship.root.position.y + 0.9 * ship.displayScale),
+          position: ship.root.position.clone().setY(ship.root.position.y + 0.95 * ship.displayScale),
           worldRadius: (SHIP_LENGTH / 2) * ship.displayScale,
         });
       }
