@@ -852,7 +852,7 @@ export const LibrarySpace: React.FC = () => {
         listView
       )}
 
-      <div className="absolute left-3 top-[max(0.75rem,env(safe-area-inset-top))] z-30 flex max-w-[calc(100%-5rem)] items-center gap-2">
+      <div className="absolute left-3 top-[max(0.75rem,env(safe-area-inset-top))] z-30 flex max-w-[calc(100%-8.5rem)] items-center gap-2">
         <button type="button" className="btn ic shrink-0" title="도서관 나가기" aria-label="도서관 나가기" onClick={returnFromLibrary}>
           <ArrowLeft size={16} />
         </button>
@@ -866,7 +866,7 @@ export const LibrarySpace: React.FC = () => {
         )}
       </div>
       {ensurePersonal.isError && (
-        <p role="alert" className="panel absolute right-3 top-3 z-30 m-0 max-w-56 p-2 text-sm text-[var(--err)]">개인 지식을 열 수 없습니다. 저장 권한과 서버 연결을 확인해 주세요.</p>
+        <p role="alert" className="panel absolute right-3 top-14 z-30 m-0 max-w-56 p-2 text-sm text-[var(--err)]">개인 지식을 열 수 없습니다. 저장 권한과 서버 연결을 확인해 주세요.</p>
       )}
       {chips}
       {searchDock}

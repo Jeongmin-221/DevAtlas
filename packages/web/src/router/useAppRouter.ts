@@ -77,12 +77,11 @@ export function useAppRouter(authenticated: boolean, projectNameResolver?: (slug
 
     const syncNow = (mode: 'push' | 'replace') => {
       const state = useWorkspaceStore.getState();
-      const targetSlug =
-        state.activeView === 'knowledge'
+      const targetSlug = state.workspaceOpen
+        ? state.workspaceProjectSlug
+        : state.activeView === 'knowledge'
           ? state.libraryProjectSlug
-          : state.activeView === 'work'
-            ? state.workspaceProjectSlug
-            : state.selectedProjectSlug;
+          : state.selectedProjectSlug;
       document.title = titleForRoute(state, projectNameResolver?.(targetSlug));
 
       if (applyingPopstateRef.current || suppressNextPush) return;
@@ -104,12 +103,11 @@ export function useAppRouter(authenticated: boolean, projectNameResolver?: (slug
     const unsubscribe = useWorkspaceStore.subscribe((state, prev) => {
       const prevUrl = formatAppRoute(prev);
       const nextUrl = formatAppRoute(state);
-      const targetSlug =
-        state.activeView === 'knowledge'
+      const targetSlug = state.workspaceOpen
+        ? state.workspaceProjectSlug
+        : state.activeView === 'knowledge'
           ? state.libraryProjectSlug
-          : state.activeView === 'work'
-            ? state.workspaceProjectSlug
-            : state.selectedProjectSlug;
+          : state.selectedProjectSlug;
       document.title = titleForRoute(state, projectNameResolver?.(targetSlug));
 
       if (applyingPopstateRef.current || suppressNextPush) return;

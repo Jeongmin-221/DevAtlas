@@ -1,40 +1,21 @@
 import { useEffect, useRef, useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
-import {
-  DEFAULT_ORCHESTRATION_SETTINGS,
-  SUPPORTED_ORCHESTRATION_MODELS,
-  type OrchestrationSettings,
-} from '@devatlas/shared';
-import {
-  ArrowUpRight,
-  BookOpen,
-  ClipboardList,
-  Menu,
-  PenSquare,
-  Search,
-  Settings,
-  SlidersHorizontal,
-  X,
-} from 'lucide-react';
+import { useQuery } from '@tanstack/react-query';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { api } from '../../api/client';
 import { useIsMobile } from '../../components/space/primitives';
-import { useWorkspaceStore } from '../../stores/workspace';
 import { buildOceanScene, HORIZON_COLOR } from '../world-map/ocean-scene';
 import { createSceneLighting } from '../world-map/scene-lighting';
 import { DISPATCH_STATUS_COLOR, resolveLlmProfile } from './dispatch-robot';
 import { buildOfficeGrounds, SEA_Y } from './office-grounds';
 import { buildOfficeScene, FLOOR1_H, OFFICE, type OfficeDispatchPhase, type OfficeScene } from './office-scene';
-import { RoleSettingsModal } from './RoleSettingsModal';
 import { isActiveRunStatus, useStationStore, type StationRun } from './station-store';
-import { WorkOrderModal, type WorkOrderSubmission } from './WorkOrderModal';
 
 /**
  * 중앙본부 3D 작업실.
  * - LLM 캐릭터(Neon · Sol · Opus)는 2층 작업실에 상주하며 원격 콘솔을 조작한다.
  * - 실제 작업이 실행되면 해당 LLM 소속의 저폴리 작업 로봇이 부두에서 선박에 탑승해 출항한다.
- * - 작업 지시 입력은 우측 상단 메뉴의 '작업 지시' 팝업으로 분리하고, 상세 세션 화면은 /workspace로 연결한다.
+ * - 작업 지시 및 세션 관리는 우측 상단 버튼으로 열리는 Codex 스타일 팝업에서 수행한다.
  */
 
 const STATUS_LABEL: Record<StationRun['status'], string> = {
@@ -82,32 +63,19 @@ interface DispatchLabel {
 
 interface OfficeViewProps {
   onOpenWork: () => void;
-  onOpenLibrary?: () => void;
   showWorkStatus?: boolean;
 }
 
-export function OfficeView({ onOpenWork, onOpenLibrary, showWorkStatus = false }: OfficeViewProps) {
+export function OfficeView({ onOpenWork, showWorkStatus = false }: OfficeViewProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const queryClient = useQueryClient();
   const isMobile = useIsMobile();
 
   const [residentLabels, setResidentLabels] = useState<ResidentLabel[]>([]);
   const [dispatchLabels, setDispatchLabels] = useState<DispatchLabel[]>([]);
-  const [menuOpen, setMenuOpen] = useState(false);
-  const [orderModalOpen, setOrderModalOpen] = useState(false);
-  const [roleSettingsOpen, setRoleSettingsOpen] = useState(false);
-  const [roleSaving, setRoleSaving] = useState(false);
-  const [roleError, setRoleError] = useState<string | null>(null);
-  const [submittedNotice, setSubmittedNotice] = useState<WorkOrderSubmission | null>(null);
 
   const runs = useStationStore((s) => s.runs);
   const pick = useStationStore((s) => s.pick);
   const pickedSession = useStationStore((s) => s.pickedSessionId);
-  const pickedProjectId = useStationStore((s) => s.pickedProjectId);
-
-  const openWorkspace = useWorkspaceStore((s) => s.openWorkspace);
-  const openAppSettings = useWorkspaceStore((s) => s.openSettings);
-  const setSearchOpen = useWorkspaceStore((s) => s.setSearchModalOpen);
 
   const sessionsQuery = useQuery({
     queryKey: ['workspace-sessions'],
@@ -117,8 +85,6 @@ export function OfficeView({ onOpenWork, onOpenLibrary, showWorkStatus = false }
 
   const projects = sessionsQuery.data?.projects ?? [];
   const availableTools = sessionsQuery.data?.tools ?? [];
-  const supportedModels = sessionsQuery.data?.supportedModels ?? SUPPORTED_ORCHESTRATION_MODELS;
-  const settings = sessionsQuery.data?.settings ?? DEFAULT_ORCHESTRATION_SETTINGS;
 
   const projectNamesRef = useRef(new Map<string, string>());
   projectNamesRef.current = new Map(projects.map((p) => [p.id, p.name]));
@@ -132,30 +98,6 @@ export function OfficeView({ onOpenWork, onOpenLibrary, showWorkStatus = false }
   const hasWorkPanel = useRef(showWorkStatus);
   hasWorkPanel.current = showWorkStatus;
   const fitCameraRef = useRef<(() => void) | null>(null);
-  const menuRef = useRef<HTMLDivElement | null>(null);
-
-  // 메뉴 외부 클릭 및 Esc 닫기
-  useEffect(() => {
-    if (!menuOpen) return;
-    const onPointer = (e: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
-        setMenuOpen(false);
-      }
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        setMenuOpen(false);
-      }
-    };
-    window.addEventListener('mousedown', onPointer);
-    window.addEventListener('keydown', onKey, true);
-    return () => {
-      window.removeEventListener('mousedown', onPointer);
-      window.removeEventListener('keydown', onKey, true);
-    };
-  }, [menuOpen]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -467,20 +409,6 @@ export function OfficeView({ onOpenWork, onOpenLibrary, showWorkStatus = false }
 
   const activeCount = Object.values(runs).filter((r) => isActiveRunStatus(r.status)).length;
 
-  const handleSaveRoleSettings = async (next: OrchestrationSettings) => {
-    setRoleSaving(true);
-    setRoleError(null);
-    try {
-      await api.orchestration.updateSettings(next);
-      await queryClient.invalidateQueries({ queryKey: ['workspace-sessions'] });
-      setRoleSettingsOpen(false);
-    } catch (err) {
-      setRoleError(err instanceof Error ? err.message : '설정을 저장하지 못했습니다.');
-    } finally {
-      setRoleSaving(false);
-    }
-  };
-
   return (
     <div className="absolute inset-0">
       <div ref={containerRef} className="absolute inset-0" />
@@ -548,198 +476,19 @@ export function OfficeView({ onOpenWork, onOpenLibrary, showWorkStatus = false }
         ))}
       </div>
 
-      {/* 우측 상단 간결한 작업실 메뉴 버튼 */}
-      <div
-        ref={menuRef}
-        className="absolute right-3 top-[max(0.75rem,env(safe-area-inset-top))] z-40 flex items-center gap-1.5"
-      >
-        <button
-          type="button"
-          className="btn ic"
-          aria-label="통합 검색"
-          title="통합 검색 (Ctrl K)"
-          onClick={() => setSearchOpen(true)}
-        >
-          <Search size={16} />
-        </button>
-
-        <div className="relative">
-          <button
-            type="button"
-            aria-haspopup="menu"
-            aria-expanded={menuOpen}
-            aria-label="작업실 메뉴"
-            onClick={() => setMenuOpen((v) => !v)}
-            className="btn font-medium"
-          >
-            {menuOpen ? <X size={15} /> : <Menu size={15} />}
-            <span>메뉴</span>
-            {activeCount > 0 ? (
-              <span className="ml-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[var(--info-bg)] px-1 text-[10.5px] font-semibold text-[var(--info)]">
-                {activeCount}
-              </span>
-            ) : null}
-          </button>
-
-          {menuOpen ? (
-            <div
-              role="menu"
-              aria-label="작업실 메뉴 항목"
-              className="panel anim-card absolute right-0 top-[calc(100%+6px)] w-52 overflow-hidden p-1.5 shadow-2xl"
-            >
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setMenuOpen(false);
-                  setOrderModalOpen(true);
-                }}
-                className="ni h-9 font-medium text-[var(--fg)]"
-              >
-                <PenSquare size={15} className="text-[var(--accent)]" />
-                <span>작업 지시</span>
-              </button>
-
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setMenuOpen(false);
-                  onOpenWork();
-                }}
-                className="ni h-9"
-              >
-                <ClipboardList size={15} />
-                <span className="flex-1">작업 세션 상세</span>
-                {activeCount > 0 ? (
-                  <span className="rounded-full bg-[var(--info-bg)] px-1.5 py-0.5 text-[10.5px] font-semibold text-[var(--info)]">
-                    {activeCount}
-                  </span>
-                ) : null}
-              </button>
-
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setMenuOpen(false);
-                  setRoleError(null);
-                  setRoleSettingsOpen(true);
-                }}
-                className="ni h-9"
-              >
-                <SlidersHorizontal size={15} />
-                <span>역할 · 모델 설정</span>
-              </button>
-
-              <div className="my-1 border-t border-[var(--line)]" />
-
-              {onOpenLibrary ? (
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    onOpenLibrary();
-                  }}
-                  className="ni h-9"
-                >
-                  <BookOpen size={15} />
-                  <span>메인 도서관</span>
-                </button>
-              ) : null}
-
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setMenuOpen(false);
-                  openAppSettings();
-                }}
-                className="ni h-9"
-              >
-                <Settings size={15} />
-                <span>DevAtlas 설정</span>
-              </button>
-            </div>
-          ) : null}
-        </div>
-      </div>
-
       {/* 하단 초간결 파견 현황 바 (3D 시야 방해 최소화) */}
       <div className="pointer-events-none absolute inset-x-3 bottom-[max(1rem,env(safe-area-inset-bottom))] z-30 flex flex-col items-center gap-2">
-        {submittedNotice ? (
-          <div className="pointer-events-auto panel anim-card flex max-w-lg items-center gap-3 px-3.5 py-2 text-[12.5px] shadow-xl">
-            <span className="inline-block h-2 w-2 shrink-0 rounded-full bg-[var(--info)] ws-dot-pulse" />
-            <span className="min-w-0 flex-1 truncate text-[var(--fg)]">
-              <strong>{submittedNotice.projectName}</strong> · {submittedNotice.toolLabel} 로봇 파견 시작
-            </span>
-            <button
-              type="button"
-              onClick={() => {
-                const target = submittedNotice;
-                setSubmittedNotice(null);
-                openWorkspace(target.projectSlug, target.session);
-              }}
-              className="btn pri h-7 px-2.5 text-[11.5px]"
-            >
-              <span>상세 보기</span>
-              <ArrowUpRight size={12} />
-            </button>
-            <button
-              type="button"
-              aria-label="알림 닫기"
-              onClick={() => setSubmittedNotice(null)}
-              className="btn ghost ic h-6 w-6"
-            >
-              <X size={13} />
-            </button>
-          </div>
-        ) : null}
-
         <div className="pointer-events-auto flex items-center gap-2 rounded-full border border-[var(--line)] bg-[color-mix(in_srgb,var(--bg-1)_88%,transparent)] px-3.5 py-1.5 text-[12px] text-[var(--fg-2)] shadow-lg backdrop-blur-md">
           <span
             className={`h-2 w-2 rounded-full ${activeCount > 0 ? 'bg-[var(--info)] ws-dot-pulse' : 'bg-[var(--ok)]'}`}
           />
           <span>
             {activeCount > 0
-              ? `파견 로봇 ${activeCount}대 활동 중 · 로봇 또는 LLM 클릭 시 상세 보기`
-              : 'LLM 직원 3명 상주 중 · 우측 상단 메뉴에서 작업을 지시하세요'}
+              ? `파견 로봇 ${activeCount}대 활동 중 · 로봇 또는 LLM 클릭 시 세션 열기`
+              : 'LLM 직원 3명 상주 중 · 우측 상단 작업 지시 버튼으로 AI 작업을 시작하세요'}
           </span>
         </div>
       </div>
-
-      {/* 작업 지시 팝업 */}
-      <WorkOrderModal
-        open={orderModalOpen}
-        projects={projects}
-        availableTools={availableTools}
-        supportedModels={supportedModels}
-        settings={settings}
-        initialProjectId={pickedProjectId}
-        onClose={() => setOrderModalOpen(false)}
-        onSubmitted={(submission) => {
-          setOrderModalOpen(false);
-          setSubmittedNotice(submission);
-        }}
-        onOpenRoleSettings={() => {
-          setRoleError(null);
-          setRoleSettingsOpen(true);
-        }}
-        onOpenSessionsDetail={onOpenWork}
-      />
-
-      {/* 역할 · 모델 설정 모달 */}
-      <RoleSettingsModal
-        open={roleSettingsOpen}
-        settings={settings}
-        supportedModels={supportedModels}
-        availableTools={availableTools}
-        saving={roleSaving}
-        error={roleError}
-        onSave={handleSaveRoleSettings}
-        onClose={() => setRoleSettingsOpen(false)}
-      />
     </div>
   );
 }

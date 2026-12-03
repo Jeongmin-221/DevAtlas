@@ -12,6 +12,7 @@ function snapshotFromStore(): RouteStateSnapshot {
     libraryProjectSlug: s.libraryProjectSlug,
     libraryFloor: s.libraryFloor,
     libraryViewMode: s.libraryViewMode,
+    workspaceOpen: s.workspaceOpen,
     workspaceProjectSlug: s.workspaceProjectSlug,
     workspaceSession: s.workspaceSession,
     codeNodeUrlKey: s.codeNodeUrlKey,
@@ -25,15 +26,15 @@ describe('URL router parse & format round-trip', () => {
   const cases: Array<[string, Partial<RouteStateSnapshot>, string?]> = [
     ['/', { activeView: 'solar' }],
     ['/headquarters', { activeView: 'headquarters' }],
-    ['/workspace', { activeView: 'work', workspaceProjectSlug: null, workspaceSession: null }],
-    ['/workspace/devatlas', { activeView: 'work', workspaceProjectSlug: 'devatlas', workspaceSession: null }],
+    ['/workspace', { workspaceOpen: true, workspaceProjectSlug: null, workspaceSession: null }],
+    ['/workspace/devatlas', { workspaceOpen: true, workspaceProjectSlug: 'devatlas', workspaceSession: null }],
     [
       '/workspace/devatlas/orchestrations/orch_123',
-      { activeView: 'work', workspaceProjectSlug: 'devatlas', workspaceSession: { kind: 'orchestration', id: 'orch_123' } },
+      { workspaceOpen: true, workspaceProjectSlug: 'devatlas', workspaceSession: { kind: 'orchestration', id: 'orch_123' } },
     ],
     [
       '/workspace/devatlas/chats/chat_456',
-      { activeView: 'work', workspaceProjectSlug: 'devatlas', workspaceSession: { kind: 'chat', id: 'chat_456' } },
+      { workspaceOpen: true, workspaceProjectSlug: 'devatlas', workspaceSession: { kind: 'chat', id: 'chat_456' } },
     ],
     ['/groups/arena', { activeView: 'group', selectedProjectSlug: 'arena' }],
     ['/projects/devatlas', { activeView: 'graph', selectedProjectSlug: 'devatlas' }, '/projects/devatlas/codebase'],

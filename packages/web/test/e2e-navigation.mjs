@@ -209,38 +209,34 @@ async function runTests() {
     // SPA 페이지 리로드 없이 이동했는지 확인
     assert.equal(await browser.evalJs('return window.__spaMarker'), 'alive-1', 'SPA should not full-reload during navigation');
 
-    // 3. 중앙본부 -> 작업실 메뉴 -> 작업 지시 팝업(URL 불변 확인) -> 작업 세션 상세 -> 세션 선택
+    // 3. 세계지도 및 중앙본부 우측 상단 '작업 지시' 버튼 -> Codex 스타일 팝업 열기 -> 세션 선택
     await browser.evalJs(`document.querySelector('button[aria-label="닫기 (Esc)"]').click();`);
     await browser.waitFor(`return window.location.pathname === '/'`, 'closed settings');
 
+    // 세계지도(/) 우측 상단에서 바로 Codex 팝업 열기 & 닫기
+    await browser.evalJs(`document.querySelector('button[aria-label="작업 지시"]')?.click();`);
+    await browser.waitFor(
+      `return window.location.pathname === '/workspace' && Boolean(document.querySelector('div[role="dialog"][aria-label="작업 지시"] aside[aria-label="작업공간 세션 목록"]'))`,
+      'codex popup opened from world map',
+    );
+    await browser.evalJs(`document.querySelector('div[role="dialog"][aria-label="작업 지시"] button[aria-label="작업 지시 팝업 닫기"]')?.click();`);
+    await browser.waitFor(
+      `return window.location.pathname === '/' && !document.querySelector('div[role="dialog"][aria-label="작업 지시"]')`,
+      'codex popup closed back to world map',
+    );
+
+    // 중앙본부(/headquarters)로 이동 후 우측 상단 '작업 지시' 버튼 클릭 -> Codex 팝업 열기
     await browser.evalJs(`
       const el = document.querySelector('.station-label');
       if (el) el.click();
     `);
     await browser.waitFor(`return window.location.pathname === '/headquarters'`, 'headquarters url');
 
-    // 우측 상단 메뉴 -> '작업 지시' 팝업 열기 (일시 팝업이므로 URL은 /headquarters 유지)
-    await browser.evalJs(`document.querySelector('button[aria-label="작업실 메뉴"]')?.click();`);
-    await browser.waitFor(`return Boolean(document.querySelector('div[role="menu"]'))`, 'office menu opened');
-    await browser.evalJs(`
-      const b = [...document.querySelectorAll('div[role="menu"] button')].find(el => el.textContent?.includes('작업 지시'));
-      if (b) b.click();
-    `);
+    await browser.evalJs(`document.querySelector('button[aria-label="작업 지시"]')?.click();`);
     await browser.waitFor(
-      `return window.location.pathname === '/headquarters' && Boolean(document.querySelector('form[role="dialog"][aria-label="작업 지시"]'))`,
-      'work order modal opened without changing url',
+      `return window.location.pathname === '/workspace' && Boolean(document.querySelector('div[role="dialog"][aria-label="작업 지시"] aside[aria-label="작업공간 세션 목록"]'))`,
+      'codex popup opened directly from headquarters',
     );
-    await browser.evalJs(`document.querySelector('form[role="dialog"][aria-label="작업 지시"] button[aria-label="닫기"]')?.click();`);
-    await browser.waitFor(`return !document.querySelector('form[role="dialog"][aria-label="작업 지시"]')`, 'work order modal closed');
-
-    // 메뉴 -> '작업 세션 상세'로 /workspace 이동
-    await browser.evalJs(`document.querySelector('button[aria-label="작업실 메뉴"]')?.click();`);
-    await browser.waitFor(`return Boolean(document.querySelector('div[role="menu"]'))`, 'office menu reopened');
-    await browser.evalJs(`
-      const b = [...document.querySelectorAll('div[role="menu"] button')].find(el => el.textContent?.includes('작업 세션 상세'));
-      if (b) b.click();
-    `);
-    await browser.waitFor(`return window.location.pathname === '/workspace'`, 'workspace url');
 
     await browser.waitFor(
       `return [...document.querySelectorAll('aside button')].some(el => el.textContent?.includes('라우팅 테스트 세션'))`,
@@ -284,11 +280,26 @@ async function runTests() {
       'project id normalized to slug',
     );
 
-    // 프로젝트 간 이동 뒤로가기
+    // 프로젝트 간 이동 뒤로가기 + 하위 화면에서도 우측 상단 '작업 지시' 팝업 버튼 상시 노출 확인
     await browser.goto(`${baseUrl}/projects/devatlas/codebase`);
-    await browser.waitFor(`return window.location.pathname === '/projects/devatlas/codebase'`, 'project 1 codebase');
+    await browser.waitFor(
+      `return window.location.pathname === '/projects/devatlas/codebase' && Boolean(document.querySelector('button[aria-label="작업 지시"]'))`,
+      'project 1 codebase with global work popup button',
+    );
+    await browser.evalJs(`document.querySelector('button[aria-label="작업 지시"]')?.click();`);
+    await browser.waitFor(
+      `return window.location.pathname === '/workspace/devatlas' && Boolean(document.querySelector('div[role="dialog"][aria-label="작업 지시"]'))`,
+      'codex popup opened from codebase with project context',
+    );
+    await browser.evalJs(`document.querySelector('div[role="dialog"][aria-label="작업 지시"] button[aria-label="작업 지시 팝업 닫기"]')?.click();`);
+    await browser.waitFor(
+      `return window.location.pathname === '/projects/devatlas/codebase' && !document.querySelector('div[role="dialog"][aria-label="작업 지시"]')`,
+      'codex popup closed back to codebase',
+    );
+    await browser.goto(`${baseUrl}/projects/personal-blog/codebase`);
+    await browser.waitFor(`return window.location.pathname === '/projects/personal-blog/codebase'`, 'project 2 codebase');
     await browser.evalJs('window.history.back();');
-    await browser.waitFor(`return window.location.pathname === '/projects/personal-blog/codebase'`, 'back to project 2 codebase');
+    await browser.waitFor(`return window.location.pathname === '/projects/devatlas/codebase'`, 'back to project 1 codebase');
 
     // 6. 잘못된 URL 및 존재하지 않는/삭제된 프로젝트 안전 처리
     await browser.goto(`${baseUrl}/this-url-does-not-exist`);

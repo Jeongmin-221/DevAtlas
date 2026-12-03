@@ -8,6 +8,7 @@ import {
   type OrchestrationTool,
 } from '@devatlas/shared';
 import { api } from '../../api/client';
+import { isEditableEventTarget, isPlainEscapeEvent } from '../../components/space/escape-navigation';
 import { useWorkspaceStore } from '../../stores/workspace';
 import { useStationStore } from './station-store';
 import {
@@ -36,11 +37,16 @@ function makeRequestUuid(): string {
   });
 }
 
+interface WorkspaceShellProps {
+  variant?: 'fullscreen' | 'modal';
+  onClose?: () => void;
+}
+
 /**
- * Codex 데스크톱 앱 스타일의 독립 전체 화면 AI 개발 작업공간.
- * 좌측 프로젝트별 세션 트리 + 중앙 대화 스레드 + 하단 고정 프롬프트 컴포저로 구성된다.
+ * Codex 데스크톱 앱 스타일의 AI 개발 작업공간.
+ * 3D 중앙본부 작업실 위 팝업(modal) 또는 전체 화면으로 렌더링된다.
  */
-export const WorkspaceShell: React.FC = () => {
+export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ variant = 'fullscreen', onClose }) => {
   const queryClient = useQueryClient();
   const goSpace = useWorkspaceStore((s) => s.goSpace);
   const openAppSettings = useWorkspaceStore((s) => s.openSettings);
@@ -70,6 +76,34 @@ export const WorkspaceShell: React.FC = () => {
   const [actionBusy, setActionBusy] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [reportSavedTitle, setReportSavedTitle] = useState<string | null>(null);
+
+  // 모달 팝업에서 Esc 키 처리: 역할 설정 -> 모바일 사이드바 -> 팝업 닫기 순으로 정리하고 하위 화면으로 전파 차단
+  useEffect(() => {
+    if (variant !== 'modal' || !onClose) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!isPlainEscapeEvent(event) || event.defaultPrevented) return;
+      const ws = useWorkspaceStore.getState();
+      if (ws.newProjectOpen || ws.searchModalOpen || ws.settingsOpen) return;
+      if (roleSettingsOpen) {
+        event.preventDefault();
+        event.stopPropagation();
+        setRoleSettingsOpen(false);
+        return;
+      }
+      if (mobileSidebarOpen) {
+        event.preventDefault();
+        event.stopPropagation();
+        setMobileSidebarOpen(false);
+        return;
+      }
+      if (isEditableEventTarget(event.target)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      onClose();
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [variant, onClose, roleSettingsOpen, mobileSidebarOpen]);
 
   const sessionsQuery = useQuery({
     queryKey: ['workspace-sessions'],
@@ -442,8 +476,17 @@ export const WorkspaceShell: React.FC = () => {
   const activeKind: 'new' | 'orchestration' | 'chat' = activeSession ? activeSession.kind : 'new';
   const missingWorkspaceSession = Boolean(workspaceSession && sessionsQuery.isSuccess && !activeSession);
 
-  return (
-    <div className="flex h-full w-full overflow-hidden bg-[var(--ws-main-bg)] text-[var(--fg)]">
+  const shellBody = (
+    <div
+      className={
+        variant === 'modal'
+          ? 'anim-sheet relative z-10 flex h-full w-full overflow-hidden bg-[var(--ws-main-bg)] text-[var(--fg)] shadow-2xl md:h-[min(860px,calc(100vh-48px))] md:w-[min(1220px,calc(100vw-48px))] md:rounded-2xl md:border md:border-[var(--line-2)]'
+          : 'flex h-full w-full overflow-hidden bg-[var(--ws-main-bg)] text-[var(--fg)]'
+      }
+      role={variant === 'modal' ? 'dialog' : undefined}
+      aria-modal={variant === 'modal' ? true : undefined}
+      aria-label={variant === 'modal' ? '작업 지시' : undefined}
+    >
       <WorkspaceSidebar
         groups={projectGroups}
         selectedProjectId={effectiveProject?.id ?? null}
@@ -470,6 +513,7 @@ export const WorkspaceShell: React.FC = () => {
           projectName={effectiveProject?.name ?? ''}
           session={activeSession}
           onOpenMobileSidebar={() => setMobileSidebarOpen(true)}
+          onClose={variant === 'modal' ? onClose : undefined}
         />
 
         {missingWorkspaceSession ? (
@@ -547,4 +591,20 @@ export const WorkspaceShell: React.FC = () => {
       />
     </div>
   );
+
+  if (variant === 'modal') {
+    return (
+      <div className="fixed inset-0 z-50 flex items-center justify-center p-0 md:p-6">
+        <button
+          type="button"
+          aria-label="작업 지시 팝업 닫기"
+          onClick={() => onClose?.()}
+          className="fixed inset-0 bg-black/55 backdrop-blur-[2px]"
+        />
+        {shellBody}
+      </div>
+    );
+  }
+
+  return shellBody;
 };

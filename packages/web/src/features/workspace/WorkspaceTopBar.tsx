@@ -1,11 +1,12 @@
 import React from 'react';
-import { Menu } from 'lucide-react';
+import { Menu, X } from 'lucide-react';
 import type { WorkspaceSessionItem, WorkspaceVisualStatus } from './workspace-session-model';
 
 interface WorkspaceTopBarProps {
   projectName: string;
   session: WorkspaceSessionItem | null;
   onOpenMobileSidebar: () => void;
+  onClose?: () => void;
 }
 
 function statusPillClasses(status: WorkspaceVisualStatus): string {
@@ -27,6 +28,7 @@ export const WorkspaceTopBar: React.FC<WorkspaceTopBarProps> = ({
   projectName,
   session,
   onOpenMobileSidebar,
+  onClose,
 }) => {
   return (
     <header className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-[var(--line)] bg-[var(--ws-main-bg)] px-3 sm:px-5 pt-[env(safe-area-inset-top)]">
@@ -64,6 +66,17 @@ export const WorkspaceTopBar: React.FC<WorkspaceTopBarProps> = ({
             />
             {session.statusLabel}
           </span>
+        ) : null}
+        {onClose ? (
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="작업 지시 팝업 닫기"
+            title="닫기 (Esc)"
+            className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-md text-[var(--fg-2)] transition-colors hover:bg-[var(--bg-2)] hover:text-[var(--fg)]"
+          >
+            <X size={16} />
+          </button>
         ) : null}
       </div>
     </header>

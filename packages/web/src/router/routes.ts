@@ -15,6 +15,7 @@ export interface RouteStateSnapshot {
   libraryProjectSlug: string | null;
   libraryFloor: number | null;
   libraryViewMode: LibraryViewMode;
+  workspaceOpen: boolean;
   workspaceProjectSlug: string | null;
   workspaceSession: WorkspaceSessionRouteRef | null;
   codeNodeUrlKey: string | null;
@@ -33,6 +34,7 @@ export interface ParsedRoute {
   libraryProjectSlug: string | null;
   libraryFloor: number | null;
   libraryViewMode: LibraryViewMode;
+  workspaceOpen: boolean;
   workspaceProjectSlug: string | null;
   workspaceSession: WorkspaceSessionRouteRef | null;
   codeNodeUrlKey: string | null;
@@ -71,6 +73,7 @@ function baseRoute(overrides: Partial<ParsedRoute> = {}): ParsedRoute {
     libraryProjectSlug: null,
     libraryFloor: null,
     libraryViewMode: '3d',
+    workspaceOpen: false,
     workspaceProjectSlug: null,
     workspaceSession: null,
     codeNodeUrlKey: null,
@@ -112,17 +115,17 @@ export function parseAppUrl(pathname: string, search = ''): ParsedRoute {
   // /workspace/:projectSlug/chats/:chatId
   if (s0 === 'workspace') {
     if (segments.length === 1) {
-      return baseRoute({ activeView: 'work' });
+      return baseRoute({ workspaceOpen: true });
     }
     if (segments.length === 2 && s1) {
       return baseRoute({
-        activeView: 'work',
+        workspaceOpen: true,
         workspaceProjectSlug: s1,
       });
     }
     if (segments.length === 4 && s1 && s3 && (s2 === 'orchestrations' || s2 === 'chats')) {
       return baseRoute({
-        activeView: 'work',
+        workspaceOpen: true,
         workspaceProjectSlug: s1,
         workspaceSession: {
           kind: s2 === 'orchestrations' ? 'orchestration' : 'chat',
@@ -267,6 +270,16 @@ export function formatAppRoute(state: RouteStateSnapshot): string {
       : `/settings/${encodeSeg(state.settingsSection)}`;
   }
 
+  if (state.workspaceOpen || state.activeView === 'work') {
+    if (!state.workspaceProjectSlug) return '/workspace';
+    const base = `/workspace/${encodeSeg(state.workspaceProjectSlug)}`;
+    if (state.workspaceSession) {
+      const seg = state.workspaceSession.kind === 'orchestration' ? 'orchestrations' : 'chats';
+      return `${base}/${seg}/${encodeSeg(state.workspaceSession.id)}`;
+    }
+    return base;
+  }
+
   switch (state.activeView) {
     case 'solar':
       return '/';
@@ -303,15 +316,6 @@ export function formatAppRoute(state: RouteStateSnapshot): string {
       }
       return `/knowledge${viewQuery}`;
     }
-    case 'work': {
-      if (!state.workspaceProjectSlug) return '/workspace';
-      const base = `/workspace/${encodeSeg(state.workspaceProjectSlug)}`;
-      if (state.workspaceSession) {
-        const seg = state.workspaceSession.kind === 'orchestration' ? 'orchestrations' : 'chats';
-        return `${base}/${seg}/${encodeSeg(state.workspaceSession.id)}`;
-      }
-      return base;
-    }
   }
 }
 
@@ -326,14 +330,17 @@ const SETTINGS_TITLE: Record<SettingsSection, string> = {
 export function titleForRoute(state: RouteStateSnapshot, projectName?: string): string {
   if (state.routeNotFoundPath) return '페이지를 찾을 수 없음 — DevAtlas';
   if (state.settingsOpen) return `${SETTINGS_TITLE[state.settingsSection]} — DevAtlas`;
+  if (state.workspaceOpen || state.activeView === 'work') {
+    return state.workspaceProjectSlug
+      ? `작업공간 · ${projectName || state.workspaceProjectSlug} — DevAtlas`
+      : '작업공간 — DevAtlas';
+  }
   const pLabel = projectName || state.selectedProjectSlug || '';
   switch (state.activeView) {
     case 'solar':
       return 'DevAtlas — 통합 개발 지식 & 코드 워크스페이스';
     case 'headquarters':
       return '중앙본부 — DevAtlas';
-    case 'work':
-      return state.workspaceProjectSlug ? `작업공간 · ${projectName || state.workspaceProjectSlug} — DevAtlas` : '작업공간 — DevAtlas';
     case 'group':
       return pLabel ? `${pLabel} · 통합 대륙 — DevAtlas` : '통합 대륙 — DevAtlas';
     case 'graph':

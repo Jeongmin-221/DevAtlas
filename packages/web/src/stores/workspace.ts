@@ -57,7 +57,8 @@ interface WorkspaceState {
   libraryViewMode: LibraryViewMode;
   /** 도서관 진입 직전 뷰 (Esc 뒤로가기용) */
   libraryReturnView: Exclude<WorkspaceView, 'knowledge'>;
-  /** AI 작업공간 선택 프로젝트 slug & 활성 세션 (URL /workspace/... 연동) */
+  /** AI 작업공간 팝업 열림 여부 및 선택 프로젝트/세션 (URL /workspace/... 연동) */
+  workspaceOpen: boolean;
   workspaceProjectSlug: string | null;
   workspaceSession: WorkspaceSessionRouteRef | null;
   /** 알 수 없는 URL 경로 접근 시 404 안내 화면 표시용 */
@@ -77,6 +78,7 @@ interface WorkspaceState {
   setLibraryFloor: (floor: number | null) => void;
   setLibraryViewMode: (mode: LibraryViewMode) => void;
   openWorkspace: (projectSlug?: string | null, session?: WorkspaceSessionRouteRef | null) => void;
+  closeWorkspace: () => void;
   setSearchModalOpen: (open: boolean) => void;
   openSettings: (section?: SettingsSection) => void;
   closeSettings: () => void;
@@ -134,6 +136,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
   libraryFloor: null,
   libraryViewMode: '3d',
   libraryReturnView: 'solar',
+  workspaceOpen: false,
   workspaceProjectSlug: null,
   workspaceSession: null,
   routeNotFoundPath: null,
@@ -148,6 +151,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
       activeView: view,
       routeNotFoundPath: null,
       settingsOpen: false,
+      workspaceOpen: view === 'work',
       ...(view !== 'graph' ? { codeNodeUrlKey: null } : {}),
       ...(view === 'knowledge' && state.activeView !== 'knowledge' ? { libraryReturnView: state.activeView } : {}),
     })),
@@ -157,6 +161,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
       activeView: space,
       routeNotFoundPath: null,
       settingsOpen: false,
+      workspaceOpen: false,
       codeNodeUrlKey: null,
     }),
 
@@ -190,12 +195,18 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
 
   openWorkspace: (projectSlug, session = null) =>
     set((state) => ({
-      activeView: 'work',
+      workspaceOpen: true,
       routeNotFoundPath: null,
       settingsOpen: false,
       searchModalOpen: false,
       workspaceProjectSlug: projectSlug !== undefined ? projectSlug : state.workspaceProjectSlug,
       workspaceSession: session,
+    })),
+  closeWorkspace: () =>
+    set((state) => ({
+      workspaceOpen: false,
+      routeNotFoundPath: null,
+      ...(state.activeView === 'work' ? { activeView: 'headquarters' as const } : {}),
     })),
 
   setSearchModalOpen: (open) => set({ searchModalOpen: open }),
@@ -203,6 +214,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
     set((state) => ({
       settingsOpen: true,
       settingsSection: section ?? state.settingsSection,
+      workspaceOpen: false,
       searchModalOpen: false,
       routeNotFoundPath: null,
     })),
@@ -225,6 +237,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
         return {
           routeNotFoundPath: route.routeNotFoundPath,
           settingsOpen: false,
+          workspaceOpen: false,
           searchModalOpen: false,
         };
       }
@@ -233,7 +246,18 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
           routeNotFoundPath: null,
           settingsOpen: true,
           settingsSection: route.settingsSection,
+          workspaceOpen: false,
           searchModalOpen: false,
+        };
+      }
+      if (route.workspaceOpen) {
+        return {
+          routeNotFoundPath: null,
+          settingsOpen: false,
+          workspaceOpen: true,
+          searchModalOpen: false,
+          workspaceProjectSlug: route.workspaceProjectSlug,
+          workspaceSession: route.workspaceSession,
         };
       }
       const projectChanged =
@@ -241,6 +265,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
       return {
         routeNotFoundPath: null,
         settingsOpen: false,
+        workspaceOpen: false,
         searchModalOpen: false,
         activeView: route.activeView,
         ...(route.selectedProjectSlug !== null
@@ -272,6 +297,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
       ...freshProjectState,
       routeNotFoundPath: null,
       settingsOpen: false,
+      workspaceOpen: false,
       searchModalOpen: false,
     }),
 
@@ -282,6 +308,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
       ...(state.selectedProjectSlug === slug ? { codeNodeUrlKey: null } : freshProjectState),
       routeNotFoundPath: null,
       settingsOpen: false,
+      workspaceOpen: false,
       searchModalOpen: false,
     })),
 
@@ -294,6 +321,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
       codeNodeUrlKey: canonicalKey,
       routeNotFoundPath: null,
       settingsOpen: false,
+      workspaceOpen: false,
       searchModalOpen: false,
     }),
 
@@ -322,6 +350,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
         expandedFiles: nextFiles,
         routeNotFoundPath: null,
         settingsOpen: false,
+        workspaceOpen: false,
         searchModalOpen: false,
       };
     }),
@@ -332,6 +361,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
       selectedWikiRef: pageRef,
       routeNotFoundPath: null,
       settingsOpen: false,
+      workspaceOpen: false,
       searchModalOpen: false,
     }),
 
@@ -343,6 +373,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
       selectedWikiRef: pageRef,
       routeNotFoundPath: null,
       settingsOpen: false,
+      workspaceOpen: false,
       searchModalOpen: false,
     })),
 
@@ -356,6 +387,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
       selectedKnowledgeId: null,
       routeNotFoundPath: null,
       settingsOpen: false,
+      workspaceOpen: false,
       searchModalOpen: false,
     })),
 
@@ -375,6 +407,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
       selectedSessionId: null,
       routeNotFoundPath: null,
       settingsOpen: false,
+      workspaceOpen: false,
       searchModalOpen: false,
     })),
 
@@ -387,6 +420,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
       selectedKnowledgeId: null,
       routeNotFoundPath: null,
       settingsOpen: false,
+      workspaceOpen: false,
       searchModalOpen: false,
     })),
 
@@ -400,6 +434,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
       selectedKnowledgeId: null,
       routeNotFoundPath: null,
       settingsOpen: false,
+      workspaceOpen: false,
       searchModalOpen: false,
     })),
 

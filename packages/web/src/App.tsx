@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo } from 'react';
-import { ArrowLeft, Search, Settings } from 'lucide-react';
+import { ArrowLeft, BookOpen, PenSquare, Search, Settings } from 'lucide-react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from './api/client';
 import { LoginView } from './components/LoginView';
@@ -17,7 +17,7 @@ import { getSolarProjectGroups } from './features/solar-system/solar-model';
 import { WorldMapView } from './features/world-map/WorldMapView';
 import { OfficeView } from './features/workspace/OfficeView';
 import { WorkspaceShell } from './features/workspace/WorkspaceShell';
-import { useStationStore } from './features/workspace/station-store';
+import { isActiveRunStatus, useStationStore } from './features/workspace/station-store';
 import { useOrchestrationStationSync } from './features/workspace/useOrchestrationStationSync';
 import { parseStationSessionKey } from './features/workspace/workspace-session-model';
 import { WikiSheet } from './features/wiki/WikiView';
@@ -44,11 +44,15 @@ export const App: React.FC = () => {
   const libraryProjectSlug = useWorkspaceStore((s) => s.libraryProjectSlug);
   const openProjectLibrary = useWorkspaceStore((s) => s.openProjectLibrary);
   const openWorkspace = useWorkspaceStore((s) => s.openWorkspace);
+  const closeWorkspace = useWorkspaceStore((s) => s.closeWorkspace);
+  const workspaceOpen = useWorkspaceStore((s) => s.workspaceOpen);
+  const settingsOpen = useWorkspaceStore((s) => s.settingsOpen);
   const workspaceProjectSlug = useWorkspaceStore((s) => s.workspaceProjectSlug);
   const routeNotFoundPath = useWorkspaceStore((s) => s.routeNotFoundPath);
   const theme = useWorkspaceStore((s) => s.theme);
   const goSpace = useWorkspaceStore((s) => s.goSpace);
   const pickStation = useStationStore((s) => s.pick);
+  const stationRuns = useStationStore((s) => s.runs);
 
   const queryClient = useQueryClient();
   useEffect(() => applyTheme(theme), [theme]);
@@ -158,7 +162,7 @@ export const App: React.FC = () => {
     }
   }, [authenticated, projectsQuery.isSuccess, projectsList, selectedProjectSlug, libraryProjectSlug, workspaceProjectSlug]);
 
-  const openWork = useCallback(() => {
+  const openWorkFromStation = useCallback(() => {
     const { pickedProjectId, pickedSessionId } = useStationStore.getState();
     const projectSlug = pickedProjectId
       ? projectsList.find((p) => p.id === pickedProjectId || p.slug === pickedProjectId)?.slug ?? null
@@ -166,6 +170,22 @@ export const App: React.FC = () => {
     const parsedSession = parseStationSessionKey(pickedSessionId);
     openWorkspace(projectSlug, parsedSession);
   }, [openWorkspace, projectsList]);
+
+  const openWorkQuickPopup = useCallback(() => {
+    const contextSlug =
+      activeView === 'graph' || activeView === 'wiki' || activeView === 'group'
+        ? selectedProjectSlug
+        : activeView === 'knowledge'
+          ? libraryProjectSlug
+          : null;
+    pickStation(null, null);
+    openWorkspace(contextSlug ?? null, null);
+  }, [activeView, selectedProjectSlug, libraryProjectSlug, pickStation, openWorkspace]);
+
+  const activeRunCount = useMemo(
+    () => Object.values(stationRuns).filter((r) => isActiveRunStatus(r.status)).length,
+    [stationRuns],
+  );
 
   const groups = useMemo(() => getSolarProjectGroups(solarData?.planets ?? []), [solarData]);
   const projectGroup = selectedProjectSlug
@@ -183,7 +203,7 @@ export const App: React.FC = () => {
     if (activeView === 'knowledge' && libraryProjectSlug && !exists(libraryProjectSlug)) {
       return libraryProjectSlug;
     }
-    if (activeView === 'work' && workspaceProjectSlug && !exists(workspaceProjectSlug)) {
+    if (workspaceOpen && workspaceProjectSlug && !exists(workspaceProjectSlug)) {
       return workspaceProjectSlug;
     }
     if (activeView === 'group' && selectedProjectSlug) {
@@ -197,6 +217,7 @@ export const App: React.FC = () => {
     routeNotFoundPath,
     projectsList,
     activeView,
+    workspaceOpen,
     selectedProjectSlug,
     libraryProjectSlug,
     workspaceProjectSlug,
@@ -210,11 +231,10 @@ export const App: React.FC = () => {
       if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented) return;
       const workspace = useWorkspaceStore.getState();
       if (!workspace.newProjectOpen && !workspace.searchModalOpen && !workspace.settingsOpen) {
+        // workspaceOpen 팝업이 열려 있을 때는 WorkspaceShell 자체 Esc 핸들러에 위임한다.
+        if (workspace.workspaceOpen) return;
         if (isPlainEscapeEvent(event) && !isEditableEventTarget(event.target)) {
-          if (workspace.activeView === 'work') {
-            event.preventDefault();
-            workspace.goSpace('headquarters');
-          } else if (workspace.activeView === 'headquarters') {
+          if (workspace.activeView === 'headquarters') {
             event.preventDefault();
             workspace.goSpace('solar');
           }
@@ -281,11 +301,9 @@ export const App: React.FC = () => {
                   ? `group:${inGroup.anchor.project.slug}`
                   : activeView === 'knowledge'
                     ? 'library'
-                    : activeView === 'work'
-                      ? 'workspace'
-                      : space === 'headquarters'
-                        ? 'office'
-                        : 'map'
+                    : space === 'headquarters'
+                      ? 'office'
+                      : 'map'
         }
         className="anim-fade absolute inset-0"
       >
@@ -303,8 +321,6 @@ export const App: React.FC = () => {
           />
         ) : activeView === 'knowledge' ? (
           <LibrarySpace key={libraryProjectSlug ? `project:${libraryProjectSlug}` : 'main'} />
-        ) : activeView === 'work' ? (
-          <WorkspaceShell />
         ) : inGroup ? (
           <ProjectGroupView
             group={inGroup}
@@ -318,7 +334,7 @@ export const App: React.FC = () => {
           </div>
         ) : space === 'headquarters' ? (
           <>
-            <OfficeView onOpenWork={openWork} onOpenLibrary={openMainLibrary} showWorkStatus={false} />
+            <OfficeView onOpenWork={openWorkFromStation} showWorkStatus={false} />
             <button type="button" className="btn absolute left-3 top-[max(0.75rem,env(safe-area-inset-top))] z-40" onClick={() => goSpace('solar')}>
               <ArrowLeft size={16} /> 세계지도
             </button>
@@ -346,15 +362,51 @@ export const App: React.FC = () => {
         )}
       </div>
 
-      {!routeNotFoundPath && !missingProjectRef && activeView === 'solar' && (
-        <div className="absolute right-3 top-[max(0.75rem,env(safe-area-inset-top))] z-40 flex gap-1.5">
-          <button type="button" className="btn ic" aria-label="통합 검색" title="통합 검색 (Ctrl K)" onClick={() => useWorkspaceStore.getState().setSearchModalOpen(true)}>
-            <Search size={17} />
+      {/* 어느 화면에서든 우측 상단에 떠 있는 작업 지시 팝업 버튼 및 공통 컨트롤 */}
+      {!routeNotFoundPath && !missingProjectRef && !workspaceOpen && !settingsOpen && (
+        <div className="absolute right-3 top-[max(0.75rem,env(safe-area-inset-top))] z-40 flex items-center gap-1.5">
+          {space === 'headquarters' && activeView !== 'knowledge' && (
+            <button
+              type="button"
+              className="btn"
+              aria-label="메인 도서관"
+              title="메인 도서관"
+              onClick={openMainLibrary}
+            >
+              <BookOpen size={15} />
+              <span className="hidden sm:inline">도서관</span>
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn pri font-medium shadow-lg"
+            aria-label="작업 지시"
+            title="AI 작업 지시 및 세션 팝업 열기"
+            onClick={openWorkQuickPopup}
+          >
+            <PenSquare size={15} />
+            <span>작업 지시</span>
+            {activeRunCount > 0 ? (
+              <span className="ml-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-white/20 px-1 text-[10.5px] font-semibold text-white">
+                {activeRunCount}
+              </span>
+            ) : null}
           </button>
-          <button type="button" className="btn ic" aria-label="설정" title="설정" onClick={() => useWorkspaceStore.getState().openSettings()}>
-            <Settings size={17} />
-          </button>
+          {(activeView === 'solar' || (space === 'headquarters' && activeView !== 'knowledge')) && (
+            <>
+              <button type="button" className="btn ic" aria-label="통합 검색" title="통합 검색 (Ctrl K)" onClick={() => useWorkspaceStore.getState().setSearchModalOpen(true)}>
+                <Search size={17} />
+              </button>
+              <button type="button" className="btn ic" aria-label="설정" title="설정" onClick={() => useWorkspaceStore.getState().openSettings()}>
+                <Settings size={17} />
+              </button>
+            </>
+          )}
         </div>
+      )}
+
+      {!routeNotFoundPath && !missingProjectRef && workspaceOpen && (
+        <WorkspaceShell variant="modal" onClose={closeWorkspace} />
       )}
       <CommandPalette />
       <SettingsDrawer auth={authData} isAdmin={isAdmin} />
