@@ -96,7 +96,7 @@ describe('Solar System & External Service Satellites model', () => {
     const city = buildCodeCityLayout(island!, world);
     expect(city?.districts.map(({ files }) => files.length)).toEqual([28, 4, 4, 4, 4, 2, 1]);
     expect(city?.districts.slice(1, 4).map(({ name }) => name)).toEqual(['category:1 · routes', 'category:1 · ui', 'category:1 · test']);
-    expect(city?.libraries).toHaveLength(7);
+    expect(city?.libraries).toHaveLength(1);
     expect(city?.buildings).toHaveLength(20);
     const groups = city!.buildings.filter(({ kind }) => kind === 'group');
     expect(groups.map(({ name, files }) => [name, files.length])).toEqual([['0/page-*.json', 28]]);

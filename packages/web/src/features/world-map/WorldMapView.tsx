@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import {
+  Anchor,
   CheckCircle2,
   Code2,
   ExternalLink,
@@ -20,8 +21,15 @@ import {
 } from 'lucide-react';
 import { BottomSheet, LibraryIcon, Logo, useIsMobile } from '../../components/space/primitives';
 import { isFindShortcut } from '../../components/space/find-shortcut';
-import type { ExternalService, ExternalServiceCategory, PersistedBuilding } from '@devatlas/shared';
+import {
+  CodeOverviewSchema,
+  type CodeNodeDescription,
+  type ExternalService,
+  type ExternalServiceCategory,
+  type PersistedBuilding,
+} from '@devatlas/shared';
 import { api } from '../../api/client';
+import { describeCodeNode } from '../../components/space/code-summary';
 import { useWorkspaceStore } from '../../stores/workspace';
 import {
   buildSolarSystemRenderModels,
@@ -32,12 +40,21 @@ import {
 import type { StationLabelAnchor } from '../workspace/station-layer';
 import { useStationStore } from '../workspace/station-store';
 import { disposeMapTree, loadMapAssets, type MapAssetPack } from './map-assets';
-import { advanceMapCamera } from './map-camera';
-import { buildWorldMapLayout, hexToWorld, type WorldMapLayout, mapAspectBucket } from './map-layout';
+import { advanceMapCamera, clampTargetToPanBounds, computeAnalysisPanBounds, type MapPanBounds } from './map-camera';
+import { buildWorldMapLayout, hexToWorld, LAND_TILE_HEIGHT, type WorldMapLayout, mapAspectBucket } from './map-layout';
 import { buildWorldMapScene, type WorldMapScene } from './map-scene';
 import { createHqLayer, HQ_POSITION, type HqLayer } from './hq-layer';
 import { createSceneLighting } from './scene-lighting';
-import { buildCodeCityLayout, buildCodeCityScene, type CodeCityScene, type CodeDistrict, type CodePick } from './code-city';
+import {
+  buildCodeCityLayout,
+  buildCodeCityScene,
+  resolveCodeCityConnections,
+  type BuildingConnection,
+  type CodeBuildingSpot,
+  type CodeCityScene,
+  type CodeDistrict,
+  type CodePick,
+} from './code-city';
 import { buildStreetMesh } from './map-scene';
 import { readStoredTimeOfDayMode, TIME_OF_DAY_STORAGE_KEY, type TimeOfDayMode } from '../code-world/world-environment';
 
@@ -108,6 +125,16 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
 }) => {
   const queryClient = useQueryClient();
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const labelEls = useRef(new Map<string, HTMLElement>());
+  const stationLabelEls = useRef(new Map<string, HTMLElement>());
+  const districtLabelEls = useRef(new Map<string, HTMLElement>());
+  const portLabelEl = useRef<HTMLButtonElement | null>(null);
+  const selectionCardWrapEl = useRef<HTMLDivElement | null>(null);
+  const selectionCardPanelEl = useRef<HTMLDivElement | null>(null);
+  const bindEl = (map: Map<string, HTMLElement>, id: string, el: HTMLElement | null) => {
+    if (el) map.set(id, el);
+    else map.delete(id);
+  };
 
   const [viewMode, setViewMode] = useState<'3d' | 'list'>('3d');
   const [animateMotion, setAnimateMotion] = useState<boolean>(true);
@@ -143,13 +170,18 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
   const focusFinderWhenOpen = useRef(false);
   const [overviewRequest, setOverviewRequest] = useState(0);
   const projectHoverTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const listScrollingUntil = useRef(0);
+  const listPointerDown = useRef(false);
   const [showHint, setShowHint] = useState(true);
   // 분석 모드: 대륙 하나에 시점을 고정하고 그 위에 코드베이스 도시를 세운다
   const [analysisId, setAnalysisId] = useState<string | null>(null);
   const mapOrbitBeforeAnalysis = useRef<THREE.Vector3 | null>(null);
   const [codePick, setCodePick] = useState<CodePick | null>(null);
+  const [analysisPort, setAnalysisPort] = useState<{ satId: string | null } | null>(null);
+  const [listedFile, setListedFile] = useState<PersistedBuilding | null>(null);
   const [focusDistrict, setFocusDistrict] = useState<string | null>(null);
   const [districtLabels, setDistrictLabels] = useState<Array<{ key: string; name: string; color: string; x: number; y: number }>>([]);
+  const [portLabel, setPortLabel] = useState<{ label: string; title: string; x: number; y: number } | null>(null);
 
   useEffect(() => {
     if (!showFinder || !focusFinderWhenOpen.current) return;
@@ -192,6 +224,8 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
       if (event.key !== 'Escape' || event.repeat || event.isComposing || event.defaultPrevented) return;
       if (showFinder) setShowFinder(false);
       else if (showViewOptions) setShowViewOptions(false);
+      else if (listedFile) setListedFile(null);
+      else if (analysisPort) setAnalysisPort(null);
       else if (codePick) setCodePick(null);
       else if (focusDistrict) setFocusDistrict(null);
       else if (analysisId) setAnalysisId(null);
@@ -203,7 +237,7 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
     }
     window.addEventListener('keydown', onEscape);
     return () => window.removeEventListener('keydown', onEscape);
-  }, [showFinder, showViewOptions, showAddService, selectedSatelliteId, selectedPlanetId, codePick, focusDistrict, analysisId]);
+  }, [showFinder, showViewOptions, showAddService, selectedSatelliteId, selectedPlanetId, listedFile, analysisPort, codePick, focusDistrict, analysisId]);
 
   // 외부 서비스 추가 폼 상태
   const [svcName, setSvcName] = useState('');
@@ -315,11 +349,50 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
     queryFn: () => api.analysis.getCodeWorld(analysisSlug!),
     enabled: Boolean(analysisSlug),
   });
+  const { data: analysisGraphData } = useQuery({
+    queryKey: ['graph', analysisSlug],
+    queryFn: () => api.analysis.getGraph(analysisSlug!),
+    enabled: Boolean(analysisSlug),
+  });
+  const { data: analysisDescriptionsData } = useQuery({
+    queryKey: ['node-descriptions', analysisSlug],
+    queryFn: () => api.analysis.listNodeDescriptions(analysisSlug!),
+    enabled: Boolean(analysisSlug),
+  });
+  const descriptionByKey = useMemo(
+    () => new Map((analysisDescriptionsData?.descriptions ?? []).map((d) => [d.canonicalKey, d])),
+    [analysisDescriptionsData],
+  );
   const codeLayout = useMemo(() => {
     const continent = layout?.continents.find((c) => c.projectId === analysisId);
     const world = codeWorldData?.world;
     return continent && world ? buildCodeCityLayout(continent, world) : null;
   }, [layout, analysisId, codeWorldData]);
+
+  const activeBuildingPick = useMemo<CodePick | null>(() => {
+    if (listedFile && codeLayout) {
+      const match = codeLayout.buildings.find((b) =>
+        b.kind === 'file'
+          ? b.building.canonicalKey === listedFile.canonicalKey
+          : b.files.some((f) => f.canonicalKey === listedFile.canonicalKey),
+      );
+      if (match) return match;
+    }
+    return codePick;
+  }, [listedFile, codeLayout, codePick]);
+
+  const codeConnections = useMemo(
+    () =>
+      codeLayout && analysisGraphData?.graph
+        ? resolveCodeCityConnections(
+            codeLayout,
+            analysisGraphData.graph.edges,
+            activeBuildingPick,
+            listedFile,
+          )
+        : [],
+    [codeLayout, analysisGraphData, activeBuildingPick, listedFile],
+  );
 
   const startAnalysis = (projectId: string) => {
     const planet = planets.find(({ summary }) => summary.projectId === projectId);
@@ -331,6 +404,8 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
     if (refs) mapOrbitBeforeAnalysis.current = refs.camera.position.clone().sub(refs.controls.target);
     setAnalysisId(projectId);
     setCodePick(null);
+    setAnalysisPort(null);
+    setListedFile(null);
     setFocusDistrict(null);
     setSelectedSatelliteId(null);
     setShowAddService(false);
@@ -339,7 +414,15 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
   const stopAnalysis = () => {
     setAnalysisId(null);
     setCodePick(null);
+    setAnalysisPort(null);
+    setListedFile(null);
     setFocusDistrict(null);
+  };
+
+  const selectCodePick = (next: CodePick | null) => {
+    setCodePick(next);
+    if (next) setAnalysisPort(null);
+    setListedFile(null);
   };
 
   const sceneRefs = useRef<{
@@ -365,10 +448,13 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
     station: HqLayer;
     codeCity: CodeCityScene | null;
     districtAnchors: Array<{ key: string; name: string; color: string; pos: THREE.Vector3 }>;
-    /** 분석 시점에 도착하면 위아래 각도를 지금 값으로 잠근다 (회전은 좌우만) */
-    lockPolarPending: boolean;
+    portAnchor: { label: string; title: string; pos: THREE.Vector3 } | null;
     /** 지도 밖으로 끌고 나가지 못하게 하는 시점 중심 범위 */
-    panBounds: { minX: number; maxX: number; minZ: number; maxZ: number } | null;
+    panBounds: MapPanBounds | null;
+    /** 분석 모드에서 대륙이 화면 안에 잘 보이게 유지하는 상하좌우 이동 범위 */
+    analysisPanBounds: MapPanBounds | null;
+    /** 전체 지도에서 허용하는 최대 줌아웃 거리 */
+    worldMaxDistance: number;
   } | null>(null);
 
   const stateRef = useRef({
@@ -382,7 +468,8 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
     onPickProject,
     onPickRun,
     analysisId,
-    setCodePick,
+    setCodePick: selectCodePick,
+    setAnalysisPort,
     startAnalysis,
   });
   stateRef.current = {
@@ -396,7 +483,8 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
     onPickProject,
     onPickRun,
     analysisId,
-    setCodePick,
+    setCodePick: selectCodePick,
+    setAnalysisPort,
     startAnalysis,
   };
 
@@ -506,8 +594,10 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
       hoveredSatId: null,
       codeCity: null,
       districtAnchors: [],
-      lockPolarPending: false,
+      portAnchor: null,
       panBounds: null,
+      analysisPanBounds: null,
+      worldMaxDistance: 220,
       camTargetGoal: null,
       camPosGoal: null,
       restoreOrbit: null,
@@ -566,10 +656,38 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
       return null;
     };
 
+    const pickAnalysisPort = (clientX: number, clientY: number): { satId: string | null } | null => {
+      const refs = sceneRefs.current;
+      const projectId = stateRef.current.analysisId;
+      if (!refs?.map || !projectId) return null;
+      const handle = refs.map.continents.find((c) => c.projectId === projectId);
+      const targets: THREE.Object3D[] = [];
+      for (const h of refs.map.harbors) {
+        if (h.projectId === projectId) targets.push(h.object);
+      }
+      if (handle?.port) targets.push(handle.port);
+      if (!targets.length) return null;
+      const rect = renderer.domElement.getBoundingClientRect();
+      pointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+      pointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(pointer, camera);
+      for (const hit of raycaster.intersectObjects(targets, true)) {
+        let obj: THREE.Object3D | null = hit.object;
+        while (obj) {
+          if (obj.userData?.pickType === 'satellite') return { satId: String(obj.userData.satId) };
+          if (obj.userData?.analysisPort) return { satId: null };
+          obj = obj.parent;
+        }
+      }
+      return null;
+    };
+
     const onPointerMove = (e: PointerEvent) => {
       if (e.buttons !== 0) return;
       if (stateRef.current.analysisId) {
-        renderer.domElement.style.cursor = pickCode(e.clientX, e.clientY) ? 'pointer' : 'grab';
+        const overCode = Boolean(pickCode(e.clientX, e.clientY));
+        const overPort = !overCode && Boolean(pickAnalysisPort(e.clientX, e.clientY));
+        renderer.domElement.style.cursor = overCode || overPort ? 'pointer' : 'grab';
         return;
       }
       const hit = pickHit(e.clientX, e.clientY);
@@ -583,9 +701,22 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
 
     const onClick = (e: MouseEvent) => {
       if (Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y) > 6) return;
-      // 분석 모드: 건물(파일)만 고른다. 빈 곳을 누르면 선택 해제
+      // 분석 모드: 코드 건물·도서관·해안 항구를 선택한다. 빈 곳을 누르면 선택 해제
       if (stateRef.current.analysisId) {
-        stateRef.current.setCodePick(pickCode(e.clientX, e.clientY));
+        const codeHit = pickCode(e.clientX, e.clientY);
+        if (codeHit) {
+          stateRef.current.setAnalysisPort(null);
+          stateRef.current.setCodePick(codeHit);
+          return;
+        }
+        const portHit = pickAnalysisPort(e.clientX, e.clientY);
+        if (portHit) {
+          stateRef.current.setCodePick(null);
+          stateRef.current.setAnalysisPort(portHit);
+          return;
+        }
+        stateRef.current.setCodePick(null);
+        stateRef.current.setAnalysisPort(null);
         return;
       }
       const hit = pickHit(e.clientX, e.clientY);
@@ -665,8 +796,13 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
       const framing = advanceMapCamera(controls.target, camera.position, refs, frameSeconds);
       if (!stateRef.current.analysisId && !framing) controls.minDistance = 3.5;
       controls.update();
-      // At either zoom limit, keep incidental dragging close to the framed point.
-      if (refs.panBounds && !stateRef.current.analysisId) {
+      if (stateRef.current.analysisId) {
+        panEdge = null;
+        if (refs.analysisPanBounds && !framing) {
+          clampTargetToPanBounds(controls.target, camera.position, refs.analysisPanBounds);
+        }
+      } else if (refs.panBounds) {
+        // At either zoom limit, keep incidental dragging close to the framed point.
         const b = refs.panBounds;
         const t = controls.target;
         const distance = controls.getDistance();
@@ -686,12 +822,6 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
         }
       } else {
         panEdge = null;
-      }
-      if (refs.lockPolarPending && !refs.camPosGoal && !refs.camTargetGoal) {
-        const polar = controls.getPolarAngle();
-        controls.minPolarAngle = polar;
-        controls.maxPolarAngle = polar;
-        refs.lockPolarPending = false;
       }
 
       if (stateRef.current.animateMotion) elapsedSec += dt;
@@ -744,90 +874,176 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
 
       renderer.render(scene, camera);
 
-      // 4프레임마다 라벨 투영: 우선순위(선택 > 호버 > 가까움) 순으로 겹침 없이 배치
-      frame += 1;
-      if (frame % 4 === 0) {
-        const fontPx = isSmallScreen ? 12.5 : 13;
-        const labelH = isSmallScreen ? 24 : 25;
-        const candidates: Array<ProjectedSolarLabel & { priority: number; w: number }> = [];
+      // 매 프레임 직접 DOM transform 갱신(60fps 밀착 추적) + 목록/상태가 바뀔 때만 React 재렌더
+      const fontPx = isSmallScreen ? 12.5 : 13;
+      const labelH = isSmallScreen ? 24 : 25;
+      const candidates: Array<ProjectedSolarLabel & { priority: number; w: number }> = [];
 
-        const analyzing = Boolean(stateRef.current.analysisId);
-        const nextDistricts: Array<{ key: string; name: string; color: string; x: number; y: number }> = [];
-        for (const d of refs.districtAnchors) {
-          tmpProj.copy(d.pos).project(camera);
-          if (tmpProj.z > 1) continue;
-          nextDistricts.push({ key: d.key, name: d.name, color: d.color, x: (tmpProj.x * 0.5 + 0.5) * cw, y: (-tmpProj.y * 0.5 + 0.5) * ch });
-        }
-        setDistrictLabels(nextDistricts);
-        for (const a of analyzing ? [] : refs.labelAnchors) {
-          const dist = camera.position.distanceTo(a.pos);
-          const highlighted = a.kind === 'planet' ? a.projectId === selPlanet : a.id === selSat;
-          const isHover = a.kind === 'planet' && a.projectId === hoverPlanet;
-
-          if (a.kind === 'satellite') {
-            // 항구 이름: 고른 대륙이거나 충분히 가까울 때만
-            if (a.projectId !== selPlanet && !highlighted && dist > 18) continue;
-            if (isSmallScreen && !highlighted && a.projectId !== selPlanet) continue;
-          }
-
-          tmpProj.copy(a.pos).project(camera);
-          if (tmpProj.z > 1) continue;
-          const sx = (tmpProj.x * 0.5 + 0.5) * cw;
-          const sy = (-tmpProj.y * 0.5 + 0.5) * ch - (a.kind === 'satellite' ? 8 : 0);
-          if (sx < -40 || sx > cw + 40 || sy < -20 || sy > ch + 20) continue;
-
-          const priority =
-            a.kind === 'planet'
-              ? (highlighted ? 1000 : 0) + (isHover ? 500 : 0) + 200 / Math.max(1, dist)
-              : highlighted
-                ? 900
-                : 100;
-          const w = a.kind === 'planet' ? estimateLabelWidth(a.text, fontPx) : estimateLabelWidth(a.text, 11.5);
-          candidates.push({
-            id: a.id,
-            projectId: a.projectId,
-            text: a.text,
-            x: sx,
-            y: sy,
-            kind: a.kind,
-            highlighted,
-            hovered: isHover,
-            opacity: selPlanet && a.kind === 'planet' && !highlighted ? 0.6 : 1,
-            priority,
-            w,
-          });
-        }
-
-        candidates.sort((a, b) => b.priority - a.priority);
-        const placed: Array<{ l: number; r: number; t: number; b: number }> = [];
-        const nextLabels: ProjectedSolarLabel[] = [];
-        const maxLabels = isSmallScreen ? 10 : 30;
-        for (const c of candidates) {
-          if (nextLabels.length >= maxLabels) break;
-          const h = c.kind === 'planet' ? labelH : 20;
-          const top = c.kind === 'planet' ? c.y : c.y - h;
-          const rect = { l: c.x - c.w / 2 - 3, r: c.x + c.w / 2 + 3, t: top - 2, b: top + h + 2 };
-          const overlaps = placed.some((p) => rect.l < p.r && rect.r > p.l && rect.t < p.b && rect.b > p.t);
-          if (overlaps && !c.highlighted && !c.hovered) continue;
-          placed.push(rect);
-          const { priority: _p, w: _w, ...label } = c;
-          nextLabels.push(label);
-        }
-        setLabels(nextLabels);
-
-        // 본부 · 작업 배 라벨 (대륙 라벨과 별도 층: 항상 표시)
-        const nextStation: ProjectedStationLabel[] = [];
-        for (const a of refs.station.labelAnchors()) {
-          tmpProj.copy(a.position).project(camera);
-          if (tmpProj.z > 1) continue;
-          const sx = (tmpProj.x * 0.5 + 0.5) * cw;
-          const sy = (-tmpProj.y * 0.5 + 0.5) * ch;
-          if (sx < -60 || sx > cw + 60 || sy < -30 || sy > ch + 30) continue;
-          const r = (a.worldRadius * focalPx) / Math.max(0.001, camera.position.distanceTo(a.position));
-          nextStation.push({ id: a.id, kind: a.kind, text: a.text, sub: a.sub, status: a.status, x: sx, y: a.kind === 'station' ? sy + Math.max(r * 0.6, 14) + 6 : sy - 6 });
-        }
-        setStationLabels(nextStation);
+      const analyzing = Boolean(stateRef.current.analysisId);
+      const nextDistricts: Array<{ key: string; name: string; color: string; x: number; y: number }> = [];
+      for (const d of refs.districtAnchors) {
+        tmpProj.copy(d.pos).project(camera);
+        if (tmpProj.z > 1) continue;
+        const dx = (tmpProj.x * 0.5 + 0.5) * cw;
+        const dy = (-tmpProj.y * 0.5 + 0.5) * ch;
+        nextDistricts.push({ key: d.key, name: d.name, color: d.color, x: dx, y: dy });
+        const el = districtLabelEls.current.get(d.key);
+        if (el) el.style.transform = `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0) translate(-50%, -100%)`;
       }
+      setDistrictLabels((prev) =>
+        prev.length === nextDistricts.length &&
+        prev.every((p, i) => p.key === nextDistricts[i]!.key && p.name === nextDistricts[i]!.name && p.color === nextDistricts[i]!.color)
+          ? prev
+          : nextDistricts,
+      );
+
+      if (refs.portAnchor && analyzing) {
+        tmpProj.copy(refs.portAnchor.pos).project(camera);
+        if (tmpProj.z <= 1) {
+          const px = (tmpProj.x * 0.5 + 0.5) * cw;
+          const py = (-tmpProj.y * 0.5 + 0.5) * ch;
+          if (portLabelEl.current) {
+            portLabelEl.current.style.transform = `translate3d(${px.toFixed(1)}px, ${py.toFixed(1)}px, 0) translate(-50%, -100%)`;
+          }
+          const nextPort = { label: refs.portAnchor.label, title: refs.portAnchor.title, x: px, y: py };
+          setPortLabel((prev) => (prev && prev.label === nextPort.label && prev.title === nextPort.title ? prev : nextPort));
+        } else {
+          setPortLabel((prev) => (prev === null ? prev : null));
+        }
+      } else {
+        setPortLabel((prev) => (prev === null ? prev : null));
+      }
+
+      for (const a of analyzing ? [] : refs.labelAnchors) {
+        const dist = camera.position.distanceTo(a.pos);
+        const highlighted = a.kind === 'planet' ? a.projectId === selPlanet : a.id === selSat;
+        const isHover = a.kind === 'planet' && a.projectId === hoverPlanet;
+
+        if (a.kind === 'satellite') {
+          // 항구 이름: 고른 대륙이거나 충분히 가까울 때만
+          if (a.projectId !== selPlanet && !highlighted && dist > 18) continue;
+          if (isSmallScreen && !highlighted && a.projectId !== selPlanet) continue;
+        }
+
+        tmpProj.copy(a.pos).project(camera);
+        if (tmpProj.z > 1) continue;
+        const sx = (tmpProj.x * 0.5 + 0.5) * cw;
+        const sy = (-tmpProj.y * 0.5 + 0.5) * ch - (a.kind === 'satellite' ? 8 : 0);
+        if (sx < -40 || sx > cw + 40 || sy < -20 || sy > ch + 20) continue;
+
+        const priority =
+          a.kind === 'planet'
+            ? (highlighted ? 1000 : 0) + (isHover ? 500 : 0) + 200 / Math.max(1, dist)
+            : highlighted
+              ? 900
+              : 100;
+        const w = a.kind === 'planet' ? estimateLabelWidth(a.text, fontPx) : estimateLabelWidth(a.text, 11.5);
+        candidates.push({
+          id: a.id,
+          projectId: a.projectId,
+          text: a.text,
+          x: sx,
+          y: sy,
+          kind: a.kind,
+          highlighted,
+          hovered: isHover,
+          opacity: selPlanet && a.kind === 'planet' && !highlighted ? 0.6 : 1,
+          priority,
+          w,
+        });
+      }
+
+      candidates.sort((a, b) => b.priority - a.priority);
+      const placed: Array<{ l: number; r: number; t: number; b: number }> = [];
+      const nextLabels: ProjectedSolarLabel[] = [];
+      const maxLabels = isSmallScreen ? 10 : 30;
+      for (const c of candidates) {
+        if (nextLabels.length >= maxLabels) break;
+        const h = c.kind === 'planet' ? labelH : 20;
+        const top = c.kind === 'planet' ? c.y : c.y - h;
+        const rect = { l: c.x - c.w / 2 - 3, r: c.x + c.w / 2 + 3, t: top - 2, b: top + h + 2 };
+        const overlaps = placed.some((p) => rect.l < p.r && rect.r > p.l && rect.t < p.b && rect.b > p.t);
+        if (overlaps && !c.highlighted && !c.hovered) continue;
+        placed.push(rect);
+        const { priority: _p, w: _w, ...label } = c;
+        nextLabels.push(label);
+        const el = labelEls.current.get(label.id);
+        if (el) {
+          el.style.transform =
+            label.kind === 'satellite'
+              ? `translate3d(${label.x.toFixed(1)}px, ${label.y.toFixed(1)}px, 0) translate(-50%, -100%)`
+              : `translate3d(${label.x.toFixed(1)}px, ${label.y.toFixed(1)}px, 0) translate(-50%, 0)`;
+        }
+      }
+      setLabels((prev) =>
+        prev.length === nextLabels.length &&
+        prev.every(
+          (p, i) =>
+            p.id === nextLabels[i]!.id &&
+            p.text === nextLabels[i]!.text &&
+            p.highlighted === nextLabels[i]!.highlighted &&
+            p.hovered === nextLabels[i]!.hovered &&
+            p.opacity === nextLabels[i]!.opacity,
+        )
+          ? prev
+          : nextLabels,
+      );
+
+      // 선택된 대륙 상세 카드도 60fps로 즉시 위치 최신화
+      const cardWrap = selectionCardWrapEl.current;
+      if (cardWrap && selPlanet && !analyzing && !stateRef.current.stationMode) {
+        const anchor = refs.labelAnchors.find((a) => a.kind === 'planet' && a.projectId === selPlanet);
+        const hasSat = Boolean(selSat);
+        const cardW = hasSat ? 340 : 268;
+        let left = Math.max(14, cw - cardW - 14);
+        let top = 70;
+        if (anchor) {
+          tmpProj.copy(anchor.pos).project(camera);
+          if (tmpProj.z <= 1) {
+            const sx = (tmpProj.x * 0.5 + 0.5) * cw;
+            const sy = (-tmpProj.y * 0.5 + 0.5) * ch;
+            const baseLeft = Math.max(isSmallScreen ? 14 : 204, Math.min(cw - 268 - 14, sx + Math.max(90, ch * 0.23)));
+            left = hasSat ? Math.min(baseLeft, cw - 354) : baseLeft;
+            top = Math.max(60, Math.min(ch - 330, sy - 40));
+          }
+        }
+        cardWrap.style.transform = `translate3d(${left.toFixed(1)}px, ${top.toFixed(1)}px, 0)`;
+        const panelEl = selectionCardPanelEl.current;
+        if (panelEl) panelEl.style.maxHeight = `calc(100vh - ${Math.round(top) + 70}px)`;
+      }
+
+      // 본부 · 작업 배 라벨 (대륙 라벨과 별도 층: 항상 표시)
+      const nextStation: ProjectedStationLabel[] = [];
+      for (const a of refs.station.labelAnchors()) {
+        tmpProj.copy(a.position).project(camera);
+        if (tmpProj.z > 1) continue;
+        const sx = (tmpProj.x * 0.5 + 0.5) * cw;
+        const sy = (-tmpProj.y * 0.5 + 0.5) * ch;
+        if (sx < -60 || sx > cw + 60 || sy < -30 || sy > ch + 30) continue;
+        const r = (a.worldRadius * focalPx) / Math.max(0.001, camera.position.distanceTo(a.position));
+        const ly = a.kind === 'station' ? sy + Math.max(r * 0.6, 14) + 6 : sy - 6;
+        nextStation.push({ id: a.id, kind: a.kind, text: a.text, sub: a.sub, status: a.status, x: sx, y: ly });
+        const el = stationLabelEls.current.get(a.id);
+        if (el) {
+          el.style.transform =
+            a.kind === 'station'
+              ? `translate3d(${sx.toFixed(1)}px, ${ly.toFixed(1)}px, 0) translate(-50%, 0)`
+              : `translate3d(${sx.toFixed(1)}px, ${ly.toFixed(1)}px, 0) translate(-50%, -100%)`;
+        }
+      }
+      setStationLabels((prev) =>
+        prev.length === nextStation.length &&
+        prev.every(
+          (p, i) =>
+            p.id === nextStation[i]!.id &&
+            p.text === nextStation[i]!.text &&
+            p.sub === nextStation[i]!.sub &&
+            p.status === nextStation[i]!.status,
+        )
+          ? prev
+          : nextStation,
+      );
+      frame += 1;
     };
 
     const onVisibilityChange = () => {
@@ -913,35 +1129,30 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
     refs.panBounds = layout.bounds;
   }, [planets, layout, mapPack, canRender3d, effectiveQuality]);
 
-  // 분석 모드: 좌우 회전과 확대를 허용하고 이동과 상하 틸트는 고정한다.
+  // 분석 모드: 회전은 끄고, 대륙이 잘 보이는 범위 안에서 상하좌우 이동과 확대/축소를 허용한다.
   useEffect(() => {
     const refs = sceneRefs.current;
     if (!refs || !canRender3d) return;
     const c = refs.controls;
+    c.enableRotate = false;
+    c.enablePan = true;
+    c.minPolarAngle = 0.12;
+    c.maxPolarAngle = 1.36;
+    c.mouseButtons = { LEFT: THREE.MOUSE.PAN, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.PAN };
+    c.touches = { ONE: THREE.TOUCH.PAN, TWO: THREE.TOUCH.DOLLY_PAN };
     if (analysisId) {
-      c.enableRotate = true;
-      c.enablePan = false;
       c.minDistance = 1.5;
-      c.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.ROTATE };
-      c.touches = { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_PAN };
-      refs.lockPolarPending = true;
     } else {
-      c.enableRotate = false;
-      c.enablePan = true;
       if (!mapOrbitBeforeAnalysis.current) c.minDistance = 3.5;
-      c.minPolarAngle = 0.12;
-      c.maxPolarAngle = 1.36;
-      c.mouseButtons = { LEFT: THREE.MOUSE.PAN, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.PAN };
-      c.touches = { ONE: THREE.TOUCH.PAN, TWO: THREE.TOUCH.DOLLY_PAN };
-      refs.lockPolarPending = false;
+      c.maxDistance = refs.worldMaxDistance;
+      refs.analysisPanBounds = null;
     }
   }, [analysisId, canRender3d, effectiveQuality]);
 
-  // 분석 모드: 대륙의 장식 도시를 숨기고 코드베이스 도시(구역 = 폴더, 건물 = 파일)를 세운다
+  // 분석 모드: 모든 대륙의 장식 도시·깃발(및 다른 대륙 항구)을 숨기고, 분석 중인 대륙 위에만 클릭 가능한 코드 도시를 세운다
   useEffect(() => {
     const refs = sceneRefs.current;
     if (!refs || !canRender3d || !refs.map || !codeLayout || !analysisId) return;
-    const handle = refs.map.continents.find((c) => c.projectId === analysisId);
     if (!mapPack) return;
     const city = buildCodeCityScene(codeLayout, mapPack, buildStreetMesh);
     refs.scene.add(city.root);
@@ -952,27 +1163,71 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
       color: d.color,
       pos: d.labelPos,
     }] : []);
-    if (handle) {
-      handle.city.visible = false;
-      handle.flag.visible = false;
+    const continents = refs.map.continents;
+    const harbors = refs.map.harbors;
+    for (const c of continents) {
+      c.city.visible = false;
+      c.flag.visible = false;
+      if (c.port && c.projectId !== analysisId) c.port.visible = false;
+    }
+    for (const h of harbors) {
+      if (h.projectId !== analysisId) h.object.visible = false;
     }
     return () => {
       refs.scene.remove(city.root);
       disposeMapTree(city.root);
       refs.codeCity = null;
       refs.districtAnchors = [];
-      if (handle) {
-        handle.city.visible = true;
-        handle.flag.visible = true;
+      for (const c of continents) {
+        c.city.visible = true;
+        c.flag.visible = true;
+        if (c.port) c.port.visible = true;
+      }
+      for (const h of harbors) {
+        h.object.visible = true;
       }
       setDistrictLabels([]);
     };
   }, [codeLayout, analysisId, canRender3d, mapPack, layout, effectiveQuality]);
 
-  // 고른 건물 · 구역 강조
+  // 고른 건물 · 구역 · 연결 도로(노란색) 강조
   useEffect(() => {
-    sceneRefs.current?.codeCity?.highlight(codePick, focusDistrict);
-  }, [codePick, focusDistrict, codeLayout]);
+    sceneRefs.current?.codeCity?.highlight(
+      activeBuildingPick,
+      focusDistrict,
+      codeConnections.map((c) => c.target),
+    );
+  }, [activeBuildingPick, focusDistrict, codeLayout, codeConnections]);
+
+  // 분석 모드: 대륙 항구 위치 이름표 앵커 유지
+  useEffect(() => {
+    const refs = sceneRefs.current;
+    if (!refs || !canRender3d || !analysisId || !layout || !analysisPlanet) {
+      if (refs) refs.portAnchor = null;
+      setPortLabel(null);
+      return;
+    }
+    const continent = layout.continents.find((c) => c.projectId === analysisId);
+    if (!continent) {
+      refs.portAnchor = null;
+      setPortLabel(null);
+      return;
+    }
+    const services = analysisPlanet.summary.services;
+    const label = services.length > 0 ? `항구 · ${services.length}` : '항구';
+    const title = services.length > 0
+      ? `외부 서비스 항구: ${services.map((s) => s.name).join(', ')}`
+      : '외부 서비스 항구';
+    refs.portAnchor = {
+      label,
+      title,
+      pos: new THREE.Vector3(continent.port.x, LAND_TILE_HEIGHT + 1.15, continent.port.z),
+    };
+    return () => {
+      if (refs) refs.portAnchor = null;
+      setPortLabel(null);
+    };
+  }, [analysisId, layout, analysisPlanet, canRender3d]);
 
   const zoomAnalysis = (factor: number) => {
     const refs = sceneRefs.current;
@@ -984,6 +1239,24 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
     refs.camPosGoal = target.clone().add(offset.setLength(distance));
   };
 
+  const focusAnalysisPort = () => {
+    setCodePick(null);
+    setListedFile(null);
+    setAnalysisPort({ satId: null });
+    const refs = sceneRefs.current;
+    const continent = analysisId ? layout?.continents.find((c) => c.projectId === analysisId) : null;
+    if (!refs || !continent) return;
+    const target = new THREE.Vector3(continent.port.x, LAND_TILE_HEIGHT + 0.35, continent.port.z);
+    if (refs.analysisPanBounds) {
+      target.x = THREE.MathUtils.clamp(target.x, refs.analysisPanBounds.minX, refs.analysisPanBounds.maxX);
+      target.z = THREE.MathUtils.clamp(target.z, refs.analysisPanBounds.minZ, refs.analysisPanBounds.maxZ);
+    }
+    const offset = refs.camera.position.clone().sub(refs.controls.target);
+    const dist = THREE.MathUtils.clamp(Math.min(offset.length(), 9.5), refs.controls.minDistance, refs.controls.maxDistance);
+    refs.camTargetGoal = target;
+    refs.camPosGoal = target.clone().add(offset.setLength(dist));
+  };
+
   // 3. 카메라: 전체 지도 맞춤 / 대륙 확대 / 작업 본부 / 분석
   useEffect(() => {
     const refs = sceneRefs.current;
@@ -992,7 +1265,7 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
     const vHalf = (cam.fov * Math.PI) / 360;
     const hHalf = Math.atan(Math.tan(vHalf) * cam.aspect);
 
-    // 분석: 도시 가운데를 축으로 확대하고 회전한다
+    // 분석: 도시 가운데에 시점을 맞추고 대륙이 잘 보이는 선 안에서 상하좌우 이동 범위를 설정한다
     const analyzed = analysisId ? layout.continents.find((c) => c.projectId === analysisId) : null;
     if (analyzed) {
       refs.restoreOrbit = null;
@@ -1001,16 +1274,28 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
       const focus = codeLayout
         ? { x: codeLayout.center.x, y: codeLayout.center.top * 0.6, z: codeLayout.center.z, r: codeLayout.radius + 1.2 }
         : { x: analyzed.centerX, y: analyzed.maxElevation * 0.4, z: analyzed.centerZ, r: analyzed.radius };
-      const dist = Math.min(refs.controls.maxDistance, Math.max(6.5, focus.r * 2.6) * portrait);
+      const dist = Math.min(refs.worldMaxDistance, Math.max(6.5, focus.r * 2.6) * portrait);
       const elev = 0.8;
       const target = new THREE.Vector3(focus.x, focus.y, focus.z);
+      const boundPoints: Array<{ x: number; z: number }> = analyzed.land.map((t) => ({ x: t.x, z: t.z }));
+      if (codeLayout) {
+        for (const d of codeLayout.districts) {
+          for (const cell of d.cells) boundPoints.push({ x: cell.x, z: cell.z });
+        }
+      }
+      refs.analysisPanBounds = computeAnalysisPanBounds(
+        boundPoints,
+        { x: focus.x, z: focus.z, radius: focus.r },
+        { isMobile },
+      );
+      refs.controls.maxDistance = Math.min(refs.worldMaxDistance, Math.max(dist * 1.6, focus.r * 4.2));
       refs.camTargetGoal = target;
       refs.camPosGoal = target.clone().add(new THREE.Vector3(0, dist * Math.sin(elev), dist * Math.cos(elev)));
-      refs.controls.minPolarAngle = 0.12;
-      refs.controls.maxPolarAngle = 1.36;
-      refs.lockPolarPending = true;
       return;
     }
+
+    refs.controls.maxDistance = refs.worldMaxDistance;
+    refs.analysisPanBounds = null;
 
     if (mapOrbitBeforeAnalysis.current) {
       refs.restoreOrbit = mapOrbitBeforeAnalysis.current;
@@ -1083,7 +1368,8 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
       if (fits(mid)) hi = mid;
       else lo = mid;
     }
-    refs.controls.maxDistance = hi * 1.08;
+    refs.worldMaxDistance = hi * 1.08;
+    refs.controls.maxDistance = refs.worldMaxDistance;
     refs.camTargetGoal = target;
     refs.camPosGoal = target.clone().addScaledVector(dir, hi);
   }, [selectedPlanet, layout, canRender3d, effectiveQuality, isMobile, stationMode, mapPack, analysisId, codeLayout, stageSize.w, stageSize.h, overviewRequest]);
@@ -1123,14 +1409,31 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
   }
 
   const cardWidth = 268;
-  const selectedLabel = selectedPlanet ? labels.find((l) => l.id === selectedPlanet.summary.projectId) ?? null : null;
   const stage = stageSize;
-  const cardPos = selectedLabel
-    ? {
-        left: Math.max(isMobile ? 14 : 248, Math.min(stage.w - cardWidth - 14, selectedLabel.x + Math.max(90, stage.h * 0.23))),
-        top: Math.max(60, Math.min(stage.h - 330, selectedLabel.y - 40)),
+  const cardPos = (() => {
+    const refs = sceneRefs.current;
+    if (selectedPlanet && refs) {
+      const anchor = refs.labelAnchors.find((a) => a.kind === 'planet' && a.projectId === selectedPlanet.summary.projectId);
+      if (anchor) {
+        const p = anchor.pos.clone().project(refs.camera);
+        if (p.z <= 1) {
+          const sx = (p.x * 0.5 + 0.5) * stage.w;
+          const sy = (-p.y * 0.5 + 0.5) * stage.h;
+          return {
+            left: Math.max(isMobile ? 14 : 204, Math.min(stage.w - cardWidth - 14, sx + Math.max(90, stage.h * 0.23))),
+            top: Math.max(60, Math.min(stage.h - 330, sy - 40)),
+          };
+        }
       }
-    : { left: Math.max(14, stage.w - cardWidth - 14), top: 70 };
+    }
+    const selectedLabel = selectedPlanet ? labels.find((l) => l.id === selectedPlanet.summary.projectId) ?? null : null;
+    return selectedLabel
+      ? {
+          left: Math.max(isMobile ? 14 : 204, Math.min(stage.w - cardWidth - 14, selectedLabel.x + Math.max(90, stage.h * 0.23))),
+          top: Math.max(60, Math.min(stage.h - 330, selectedLabel.y - 40)),
+        }
+      : { left: Math.max(14, stage.w - cardWidth - 14), top: 70 };
+  })();
 
   const clearSelection = () => {
     queueProjectPreview(null);
@@ -1145,22 +1448,35 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
     if (refs) refs.hoveredPlanetId = projectId;
   };
 
+  const markListScrolling = (holdMs = 500) => {
+    listScrollingUntil.current = Math.max(listScrollingUntil.current, performance.now() + holdMs);
+    if (projectHoverTimer.current !== null) {
+      clearTimeout(projectHoverTimer.current);
+      projectHoverTimer.current = null;
+    }
+    setHoveredFromUi(null);
+  };
+
   const queueProjectPreview = (projectId: string | null) => {
     if (projectHoverTimer.current !== null) {
       clearTimeout(projectHoverTimer.current);
       projectHoverTimer.current = null;
     }
+    if (projectId && (listPointerDown.current || performance.now() < listScrollingUntil.current)) {
+      return;
+    }
     setHoveredFromUi(projectId);
     if (isMobile || !projectId) return;
     projectHoverTimer.current = setTimeout(() => {
       projectHoverTimer.current = null;
+      if (listPointerDown.current || performance.now() < listScrollingUntil.current) return;
       const refs = sceneRefs.current;
       const continent = refs?.map?.continents.find((item) => item.projectId === projectId);
       if (!refs || !continent || refs.restoreOrbit) return;
       const orbitOffset = refs.camera.position.clone().sub(refs.controls.target);
       refs.camTargetGoal = continent.center.clone();
       refs.camPosGoal = continent.center.clone().add(orbitOffset);
-    }, 140);
+    }, 180);
   };
 
   /** 라벨 · 대륙 목록에서 선택: 이미 선택된 대륙을 다시 누르면 대륙 클릭과 같이 분석 시작 */
@@ -1182,11 +1498,11 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
 
   const projectFinder = (
     <>
-      <div className={`flex items-center gap-2 px-3 py-2 ${isMobile ? 'border-b border-[var(--line)]' : ''}`}>
-        <Search className="h-4 w-4 shrink-0 opacity-60" aria-hidden="true" />
+      <div className={`flex items-center gap-1.5 ${isMobile ? 'border-b border-[var(--line)] px-3 py-2' : 'px-2.5 py-1.5'}`}>
+        <Search className={`${isMobile ? 'h-4 w-4' : 'h-3.5 w-3.5'} shrink-0 opacity-60`} aria-hidden="true" />
         <input
           ref={finderInput}
-          className="min-w-0 flex-1 border-0 bg-transparent text-[13px] text-[var(--fg)] outline-none"
+          className={`min-w-0 flex-1 border-0 bg-transparent text-[var(--fg)] outline-none ${isMobile ? 'text-[13px]' : 'text-[12px]'}`}
           placeholder={`프로젝트 ${planets.length}개 중 찾기`}
           aria-label="대륙 이름 검색"
           value={finderQuery}
@@ -1204,8 +1520,28 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
           }}
         />
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-1 py-1">
-        {finderRows.length === 0 && <p className="dim m-0 px-3 py-3 text-[13px]">일치하는 프로젝트가 없습니다.</p>}
+      <div
+        className="map-project-sidebar-list min-h-0 flex-1 overflow-y-auto overscroll-contain touch-pan-y px-1 py-0.5"
+        onWheel={(e) => {
+          e.stopPropagation();
+          markListScrolling(500);
+        }}
+        onScroll={() => markListScrolling(500)}
+        onPointerDown={(e) => {
+          e.stopPropagation();
+          listPointerDown.current = true;
+          markListScrolling(500);
+          const release = () => {
+            listPointerDown.current = false;
+            markListScrolling(500);
+            window.removeEventListener('pointerup', release);
+            window.removeEventListener('pointercancel', release);
+          };
+          window.addEventListener('pointerup', release);
+          window.addEventListener('pointercancel', release);
+        }}
+      >
+        {finderRows.length === 0 && <p className="dim m-0 px-2.5 py-2.5 text-[12px]">일치하는 프로젝트가 없습니다.</p>}
         {finderRows.map((p) => {
           const id = p.summary.projectId;
           const on = selectedPlanetId === id;
@@ -1216,7 +1552,7 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
               aria-current={on ? 'location' : undefined}
               title={p.summary.project.name}
               className={`ni ${on ? 'on' : ''}`}
-              style={{ height: isMobile ? 44 : 34, width: '100%', paddingInline: 9 }}
+              style={{ height: isMobile ? 44 : 28, width: '100%', paddingInline: isMobile ? 9 : 7 }}
               onPointerEnter={(event) => {
                 if (event.pointerType === 'mouse') queueProjectPreview(id);
               }}
@@ -1230,8 +1566,8 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
                 if (isMobile) setShowFinder(false);
               }}
             >
-              <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: p.biome.land }} />
-              <span className="min-w-0 flex-1 truncate text-left text-[13px]">{p.summary.project.name}</span>
+              <span className={`${isMobile ? 'h-2.5 w-2.5' : 'h-2 w-2'} shrink-0 rounded-full`} style={{ background: p.biome.land }} />
+              <span className={`min-w-0 flex-1 truncate text-left ${isMobile ? 'text-[13px]' : 'text-[12px]'}`}>{p.summary.project.name}</span>
             </button>
           );
         })}
@@ -1415,7 +1751,7 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
                     startAnalysis(p.summary.projectId);
                   }}
                 >
-                  <Code2 className="h-4 w-4" /> 분석 시작
+                  <Code2 className="h-4 w-4" /> 코드 분석
                 </button>
               </div>
             ))}
@@ -1429,8 +1765,12 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
             <nav
               aria-label="프로젝트 목록"
               data-selected={selectedPlanet ? '' : undefined}
-              className="panel map-project-sidebar absolute left-3 top-1/2 z-30 flex w-56 -translate-y-1/2 flex-col overflow-hidden"
-              style={{ maxHeight: 'calc(100% - 115px)' }}
+              className="panel map-project-sidebar absolute left-3 top-1/2 z-30 flex w-44 -translate-y-1/2 flex-col overflow-hidden"
+              style={{ maxHeight: 'min(340px, 46vh)' }}
+              onPointerEnter={(event) => {
+                if (event.pointerType === 'mouse') markListScrolling(500);
+              }}
+              onPointerLeave={() => queueProjectPreview(null)}
             >
               {projectFinder}
             </nav>
@@ -1443,7 +1783,8 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
                 return (
                   <div
                     key={lbl.id}
-                    style={{ transform: `translate(${lbl.x}px, ${lbl.y}px) translate(-50%, -100%)`, textShadow: '0 1px 3px rgba(0,0,0,.7)' }}
+                    ref={(el) => bindEl(labelEls.current, lbl.id, el)}
+                    style={{ transform: `translate3d(${lbl.x.toFixed(1)}px, ${lbl.y.toFixed(1)}px, 0) translate(-50%, -100%)`, textShadow: '0 1px 3px rgba(0,0,0,.7)', willChange: 'transform' }}
                     className={`solar-sat-label absolute whitespace-nowrap ${lbl.highlighted ? 'on' : ''}`}
                   >
                     {lbl.text}
@@ -1454,9 +1795,10 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
               return (
                 <button
                   key={lbl.id}
+                  ref={(el) => bindEl(labelEls.current, lbl.id, el)}
                   type="button"
                   tabIndex={-1}
-                  style={{ transform: `translate(${lbl.x}px, ${lbl.y}px) translate(-50%, 0)`, opacity: dim ? 0.5 : 1 }}
+                  style={{ transform: `translate3d(${lbl.x.toFixed(1)}px, ${lbl.y.toFixed(1)}px, 0) translate(-50%, 0)`, opacity: dim ? 0.5 : 1, willChange: 'transform' }}
                   className={`solar-label absolute ${lbl.highlighted ? 'sel' : ''} ${lbl.hovered ? 'hov' : ''}`}
                   onMouseEnter={() => setHoveredFromUi(lbl.projectId)}
                   onMouseLeave={() => setHoveredFromUi(null)}
@@ -1474,10 +1816,11 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
               lbl.kind === 'station' ? (
                 <button
                   key={lbl.id}
+                  ref={(el) => bindEl(stationLabelEls.current, lbl.id, el)}
                   type="button"
                   tabIndex={-1}
                   className={`station-label absolute ${stationMode ? 'on' : ''}`}
-                  style={{ transform: `translate(${lbl.x}px, ${lbl.y}px) translate(-50%, 0)` }}
+                  style={{ transform: `translate3d(${lbl.x.toFixed(1)}px, ${lbl.y.toFixed(1)}px, 0) translate(-50%, 0)`, willChange: 'transform' }}
                   onClick={() => onOpenStation?.()}
                 >
                   <span className="station-label-title">{lbl.text}</span>
@@ -1486,9 +1829,10 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
               ) : (
                 <div
                   key={lbl.id}
+                  ref={(el) => bindEl(stationLabelEls.current, lbl.id, el)}
                   className="ship-label absolute"
                   data-status={lbl.status ?? undefined}
-                  style={{ transform: `translate(${lbl.x}px, ${lbl.y}px) translate(-50%, -100%)` }}
+                  style={{ transform: `translate3d(${lbl.x.toFixed(1)}px, ${lbl.y.toFixed(1)}px, 0) translate(-50%, -100%)`, willChange: 'transform' }}
                 >
                   <span className="ship-label-dot" />
                   <span className="ship-label-title">{lbl.text}</span>
@@ -1498,20 +1842,28 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
             )}
           </div>
 
-          {/* 선택 카드 (데스크톱) — 선택했을 때만 */}
+          {/* 선택 카드 (데스크톱) — 선택했을 때만, 60fps 직접 DOM 위치 추적 */}
           {!isMobile && selectedPlanet && !stationMode && !analysisId && (
             <div
-              key={selectedPlanet.summary.projectId + (selectedSatellite?.id ?? '')}
-              className="panel anim-card absolute z-30 flex flex-col overflow-y-auto p-3.5"
+              ref={selectionCardWrapEl}
+              className="absolute left-0 top-0 z-30"
               style={{
-                left: selectedSatellite ? Math.min(cardPos.left, stage.w - 354) : cardPos.left,
-                top: cardPos.top,
-                width: selectedSatellite ? 340 : cardWidth,
-                maxHeight: `calc(100% - ${cardPos.top + 70}px)`,
-                boxShadow: 'var(--shadow)',
+                transform: `translate3d(${(selectedSatellite ? Math.min(cardPos.left, stage.w - 354) : cardPos.left).toFixed(1)}px, ${cardPos.top.toFixed(1)}px, 0)`,
+                willChange: 'transform',
               }}
             >
-              {selectedSatellite ? satelliteCardBody : planetCardBody}
+              <div
+                ref={selectionCardPanelEl}
+                key={selectedPlanet.summary.projectId + (selectedSatellite?.id ?? '')}
+                className="panel anim-card flex flex-col overflow-y-auto p-3.5"
+                style={{
+                  width: selectedSatellite ? 340 : cardWidth,
+                  maxHeight: `calc(100vh - ${Math.round(cardPos.top) + 70}px)`,
+                  boxShadow: 'var(--shadow)',
+                }}
+              >
+                {selectedSatellite ? satelliteCardBody : planetCardBody}
+              </div>
             </div>
           )}
 
@@ -1529,18 +1881,38 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
                 {districtLabels.map((d) => (
                   <button
                     key={d.key}
+                    ref={(el) => bindEl(districtLabelEls.current, d.key, el)}
                     type="button"
                     className="pointer-events-auto absolute whitespace-nowrap rounded-md px-2 py-0.5 text-[11.5px] font-semibold text-white shadow"
                     style={{
-                      transform: `translate(${d.x}px, ${d.y}px) translate(-50%, -100%)`,
+                      transform: `translate3d(${d.x.toFixed(1)}px, ${d.y.toFixed(1)}px, 0) translate(-50%, -100%)`,
+                      willChange: 'transform',
                       background: d.color,
                       opacity: focusDistrict && focusDistrict !== d.key ? 0.45 : 0.95,
                     }}
-                    onClick={() => { setCodePick(null); setFocusDistrict((k) => (k === d.key ? null : d.key)); }}
+                    onClick={() => { setCodePick(null); setAnalysisPort(null); setListedFile(null); setFocusDistrict((k) => (k === d.key ? null : d.key)); }}
                   >
                     {d.name}
                   </button>
                 ))}
+                {portLabel && (
+                  <button
+                    ref={portLabelEl}
+                    type="button"
+                    title={portLabel.title}
+                    className="pointer-events-auto absolute inline-flex items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 text-[11.5px] font-semibold text-white shadow"
+                    style={{
+                      transform: `translate3d(${portLabel.x.toFixed(1)}px, ${portLabel.y.toFixed(1)}px, 0) translate(-50%, -100%)`,
+                      willChange: 'transform',
+                      background: analysisPort ? '#0284c7' : 'rgba(14, 116, 144, 0.92)',
+                      borderColor: analysisPort ? '#7dd3fc' : 'rgba(125, 211, 252, 0.55)',
+                    }}
+                    onClick={focusAnalysisPort}
+                  >
+                    <Anchor className="h-3 w-3 shrink-0" />
+                    {portLabel.label}
+                  </button>
+                )}
               </div>
               <div className="absolute left-3 top-[max(0.75rem,env(safe-area-inset-top))] z-30 flex gap-1.5" role="group" aria-label="코드 분석 확대 조작">
                 <button type="button" className="btn ic" aria-label="코드 도시 확대" title="코드 도시 확대" onClick={() => zoomAnalysis(0.72)}><Plus size={17} /></button>
@@ -1556,18 +1928,33 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
                 libraryCount={codeLayout?.libraries.length ?? 0}
                 hasWorld={Boolean(codeWorldData?.world)}
                 pick={codePick}
+                portPick={analysisPort}
+                listedFile={listedFile}
+                connections={codeConnections}
+                descriptionByKey={descriptionByKey}
                 focusDistrict={focusDistrict}
-                onFocusDistrict={(key) => { setCodePick(null); setFocusDistrict(key); }}
-                onClearPick={() => setCodePick(null)}
+                onFocusDistrict={(key) => { setCodePick(null); setAnalysisPort(null); setListedFile(null); setFocusDistrict(key); }}
+                onClearPick={() => { setCodePick(null); setAnalysisPort(null); setListedFile(null); }}
+                onClearPortPick={() => setAnalysisPort(null)}
+                onSelectListedFile={(next) => { setAnalysisPort(null); setListedFile(next); }}
+                onJumpConnection={(target, targetFileKey) => {
+                  setCodePick(target);
+                  if (target.kind === 'group' && targetFileKey) {
+                    const member = target.files.find((f) => f.canonicalKey === targetFileKey) ?? null;
+                    setListedFile(member);
+                  } else {
+                    setListedFile(null);
+                  }
+                }}
                 analyzing={analyzeMutation.isPending}
                 onAnalyze={() => analyzeMutation.mutate(analysisPlanet.summary.project.slug)}
-                onOpenInCodeWorld={(canonicalKey) => onJumpToProjectNode(analysisPlanet.summary.project.slug, canonicalKey)}
+                onFocusPort={focusAnalysisPort}
                 onOpenLibrary={() => onOpenProjectLibrary(analysisPlanet.summary.project.slug)}
                 onClose={stopAnalysis}
               />
               {!isMobile && (
                 <div className="pointer-events-none absolute bottom-3.5 left-1/2 z-20 -translate-x-1/2 rounded-full bg-[rgba(15,23,42,0.72)] px-3 py-1 text-[12px] text-[#e2e8f0]">
-                  드래그로 회전 · 휠로 확대 · 건물 클릭으로 내용 보기
+                  드래그로 이동 · 휠로 확대 · 건물 클릭으로 내용 보기
                 </div>
               )}
             </>
@@ -1810,13 +2197,13 @@ const PlanetSummary: React.FC<PlanetSummaryProps> = ({
         <>
           <div className="flex gap-1.5">
             <button type="button" className={`btn pri flex-1 justify-center ${large ? 'tl' : ''}`} onClick={onEnter}>
-              <Code2 className="h-4 w-4" /> 분석 시작
+              <Code2 className="h-4 w-4" /> 코드 분석
             </button>
             <button type="button" className={`btn ${large ? 'tl' : ''}`} onClick={onLibrary} title="도서관에서 이 프로젝트 지식 보기">
               <LibraryIcon size={15} /> 도서관
             </button>
           </div>
-          {!large && <div className="dim text-[11px]">대륙을 한 번 더 클릭해도 분석을 시작합니다</div>}
+          {!large && <div className="dim text-[11px]">대륙을 한 번 더 클릭해도 코드 분석이 열립니다</div>}
         </>
       ) : (
         <div className="flex gap-1.5">
@@ -1834,7 +2221,7 @@ const PlanetSummary: React.FC<PlanetSummaryProps> = ({
   );
 };
 
-/** 분석 모드 패널: 구역(폴더) 목록 · 고른 파일 상세 · 미리보기 */
+/** 분석 모드 패널: 구역(폴더) 목록 · 고른 파일 설명/연결/미리보기 */
 const AnalysisPanel: React.FC<{
   planet: SolarPlanetRenderModel;
   mobile: boolean;
@@ -1844,35 +2231,90 @@ const AnalysisPanel: React.FC<{
   libraryCount: number;
   hasWorld: boolean;
   pick: CodePick | null;
+  portPick: { satId: string | null } | null;
+  listedFile: PersistedBuilding | null;
+  connections: BuildingConnection[];
+  descriptionByKey: ReadonlyMap<string, CodeNodeDescription>;
   focusDistrict: string | null;
   onFocusDistrict: (key: string | null) => void;
   onClearPick: () => void;
+  onClearPortPick: () => void;
+  onSelectListedFile: (file: PersistedBuilding | null) => void;
+  onJumpConnection: (target: CodeBuildingSpot, targetFileKey?: string) => void;
   analyzing: boolean;
   onAnalyze: () => void;
-  onOpenInCodeWorld: (canonicalKey: string) => void;
+  onFocusPort: () => void;
   onOpenLibrary: () => void;
   onClose: () => void;
-}> = ({ planet, mobile, loading, districts, buildingCount, libraryCount, hasWorld, pick, onOpenLibrary, focusDistrict, onFocusDistrict, onClearPick, analyzing, onAnalyze, onOpenInCodeWorld, onClose }) => {
+}> = ({
+  planet,
+  mobile,
+  loading,
+  districts,
+  buildingCount,
+  libraryCount,
+  hasWorld,
+  pick,
+  portPick,
+  listedFile,
+  connections,
+  descriptionByKey,
+  onFocusPort,
+  onOpenLibrary,
+  focusDistrict,
+  onFocusDistrict,
+  onClearPick,
+  onClearPortPick,
+  onSelectListedFile,
+  onJumpConnection,
+  analyzing,
+  onAnalyze,
+  onClose,
+}) => {
   const slug = planet.summary.project.slug;
   const [showPreview, setShowPreview] = useState(false);
-  const [inspected, setInspected] = useState<{ scope: CodePick | string; file: PersistedBuilding } | null>(null);
   const selectedDistrict = districts.find((d) => d.key === focusDistrict);
   const scope = pick ?? selectedDistrict?.key ?? null;
-  const listedFile = inspected && inspected.scope === scope ? inspected.file : null;
   const file = pick?.kind === 'file' ? pick.building : listedFile;
   useEffect(() => setShowPreview(false), [file?.id]);
   const group = pick?.kind === 'group' ? pick : pick ? null : selectedDistrict;
   const clearFile = () => {
-    setInspected(null);
+    onSelectListedFile(null);
     if (pick?.kind === 'file') onClearPick();
   };
+  const nodeInspect = useQuery({
+    queryKey: ['node-inspect', slug, file?.canonicalKey],
+    queryFn: () => api.analysis.inspectNode(slug, file!.canonicalKey),
+    enabled: Boolean(file),
+  });
   const preview = useQuery({
     queryKey: ['file-preview', slug, file?.filePath],
     queryFn: () => api.projects.previewFile(slug, file!.filePath),
     enabled: Boolean(file && showPreview),
   });
+  const fileDescription = file
+    ? (nodeInspect.data?.description ?? descriptionByKey.get(file.canonicalKey) ?? null)
+    : null;
+  const fileOverview = CodeOverviewSchema.safeParse(nodeInspect.data?.node?.metadata.codeOverview).data;
   const total = districts.reduce((s, d) => s + d.files.length, 0);
   const district = pick ? districts.find((d) => d.key === pick.districtKey) : selectedDistrict;
+  const dirLabel = (dir: 'out' | 'in' | 'both') => (dir === 'both' ? '↔' : dir === 'out' ? '→' : '←');
+  const projectOverviewText = useMemo(() => {
+    const raw = planet.summary.project.description.trim();
+    if (raw) return raw;
+    if (!districts.length) return '정적 분석을 실행하면 코드 구역과 파일 요약이 여기에 표시됩니다.';
+    const langCounts = new Map<string, number>();
+    for (const d of districts) {
+      for (const f of d.files) {
+        if (!f.language || f.language === 'other') continue;
+        langCounts.set(f.language, (langCounts.get(f.language) ?? 0) + 1);
+      }
+    }
+    const topLangs = [...langCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 2).map(([lang]) => lang);
+    const topDistricts = districts.slice(0, 3).map((d) => d.name).join(' · ');
+    const langLead = topLangs.length ? `${topLangs.join(' · ')} 기반 코드베이스로, ` : '';
+    return `${langLead}${topDistricts} 등 ${districts.length}개 구역(${total}개 파일)으로 구성되어 있습니다.`;
+  }, [planet.summary.project.description, districts, total]);
 
   return (
     <aside
@@ -1896,6 +2338,10 @@ const AnalysisPanel: React.FC<{
         <p className="dim m-0 text-[12.5px]">코드 도시를 세우는 중…</p>
       ) : !hasWorld ? (
         <div className="flex flex-col gap-2 text-[12.5px]">
+          <div className="rounded-md bg-[var(--bg-2)] px-2.5 py-2">
+            <div className="sec mb-1">프로젝트 개요</div>
+            <p className="m-0 break-words text-[12px] leading-relaxed text-[var(--fg)]">{projectOverviewText}</p>
+          </div>
           <p className="dim m-0">아직 이 프로젝트의 분석 결과가 없어요. 분석을 실행하면 폴더가 구역으로 표시돼요.</p>
           <button type="button" className="btn pri justify-center" disabled={analyzing} onClick={onAnalyze}>
             <RefreshCw className={`h-3.5 w-3.5 ${analyzing ? 'animate-spin' : ''}`} /> {analyzing ? '분석 중…' : '분석 실행'}
@@ -1903,18 +2349,95 @@ const AnalysisPanel: React.FC<{
         </div>
       ) : (
         <>
-          <div className="dim text-[12px]">
-            구역 {districts.length} · 파일 {total} · 도서관 {libraryCount}
-            {buildingCount > 0 ? ` · 건물 ${buildingCount}` : ''}
-          </div>
+          <section aria-label="프로젝트 개요" className="rounded-md bg-[var(--bg-2)] px-2.5 py-2">
+            <div className="mb-1 flex items-center gap-1.5">
+              <span className="sec m-0 flex-1">프로젝트 개요</span>
+              <button
+                type="button"
+                className="btn ghost"
+                style={{ height: 22, padding: '0 6px', fontSize: 11 }}
+                onClick={onFocusPort}
+              >
+                <Anchor className="h-3 w-3" /> 항구{planet.summary.services.length > 0 ? ` ${planet.summary.services.length}` : ''}
+              </button>
+              {libraryCount > 0 && (
+                <button
+                  type="button"
+                  className="btn ghost"
+                  style={{ height: 22, padding: '0 6px', fontSize: 11 }}
+                  onClick={onOpenLibrary}
+                >
+                  <LibraryIcon size={12} /> 도서관
+                </button>
+              )}
+            </div>
+            <p className="m-0 break-words text-[12px] leading-relaxed text-[var(--fg)]">{projectOverviewText}</p>
+            <div className="dim mt-1.5 text-[11px]">
+              구역 {districts.length} · 파일 {total}
+              {buildingCount > 0 ? ` · 건물 ${buildingCount}` : ''}
+            </div>
+          </section>
 
-          {pick?.kind === 'library' ? (
+          {portPick && !pick && !listedFile ? (() => {
+            const matchedSat = portPick.satId
+              ? planet.satellites.find((s) => s.id === portPick.satId) ?? null
+              : null;
+            const services = matchedSat ? matchedSat.services : planet.summary.services;
+            return (
+              <div className="flex flex-col gap-2 rounded-lg border border-[var(--line)] p-2.5">
+                <div className="flex items-start gap-2">
+                  <Satellite
+                    className="mt-0.5 h-4 w-4 shrink-0"
+                    style={{ color: matchedSat?.color ?? '#38bdf8' }}
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-[13.5px] font-semibold">
+                      {matchedSat ? matchedSat.label : `${planet.summary.project.name} 외부 서비스 항구`}
+                    </div>
+                    <div className="dim text-[11.5px]">
+                      {matchedSat
+                        ? SERVICE_CATEGORY_META[matchedSat.category].label
+                        : `연결된 외부 서비스 ${services.length}개`}
+                    </div>
+                  </div>
+                  <button type="button" className="btn ghost ic" onClick={onClearPortPick} aria-label="항구 선택 해제">
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                {services.length === 0 ? (
+                  <p className="dim m-0 text-[12px]">이 프로젝트에 등록된 외부 API·서비스가 없습니다. 대륙 선택 카드에서 외부 서비스 항구를 추가할 수 있어요.</p>
+                ) : (
+                  <div className="flex flex-col gap-1.5">
+                    {services.map((svc) => (
+                      <div key={svc.id} className="flex flex-col gap-1 rounded-md bg-[var(--bg-2)] px-2.5 py-2">
+                        <div className="flex items-center gap-1.5">
+                          <span className="min-w-0 flex-1 truncate text-[12.5px] font-semibold">{svc.name}</span>
+                          <span className="dim shrink-0 text-[10.5px]">{SERVICE_CATEGORY_META[svc.category].label}</span>
+                        </div>
+                        {svc.role && <p className="muted m-0 break-words text-[11.5px] leading-snug">{svc.role}</p>}
+                        {svc.evidence.length > 0 && (
+                          <div className="dim text-[10.5px] leading-snug">
+                            탐지 근거: {svc.evidence.slice(0, 2).join(', ')}
+                          </div>
+                        )}
+                        {svc.docsUrl && (
+                          <a href={svc.docsUrl} target="_blank" rel="noreferrer" className="code-link self-start text-[11px]">
+                            <ExternalLink className="h-3 w-3" /> 공식 문서
+                          </a>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })() : pick?.kind === 'library' ? (
             <div className="flex flex-col gap-2 rounded-lg border border-[var(--line)] p-2.5">
               <div className="flex items-start gap-2">
                 <span className="mt-1 h-2 w-2 shrink-0 rounded-full" style={{ background: district?.color ?? '#94a3b8' }} />
                 <div className="min-w-0 flex-1">
-                  <div className="truncate text-[13.5px] font-semibold">{pick.districtName} 도서관</div>
-                  <div className="dim text-[11.5px]">이 구역(폴더)의 위키 · 지식 자료가 모이는 곳</div>
+                  <div className="truncate text-[13.5px] font-semibold">{planet.summary.project.name} 도서관</div>
+                  <div className="dim text-[11.5px]">이 프로젝트의 위키 · 지식 자료가 모이는 곳</div>
                 </div>
                 <button type="button" className="btn ghost ic" onClick={onClearPick} aria-label="선택 해제">
                   <X className="h-3.5 w-3.5" />
@@ -1936,6 +2459,75 @@ const AnalysisPanel: React.FC<{
                   <X className="h-3.5 w-3.5" />
                 </button>
               </div>
+
+              <div className="rounded-md bg-[var(--bg-2)] px-2.5 py-2">
+                <div className="mb-1 flex items-center gap-1.5">
+                  <span className="sec m-0 flex-1">건물 설명</span>
+                  {fileDescription?.isStale && (
+                    <span className="badge" style={{ height: 18, fontSize: 10, color: 'var(--warn)' }}>코드 변경됨</span>
+                  )}
+                </div>
+                {fileDescription ? (
+                  <div className="flex flex-col gap-1">
+                    <p className="m-0 break-words text-[12px] leading-relaxed text-[var(--fg)]">
+                      {fileDescription.summary}
+                    </p>
+                    {fileDescription.keyPoints.length > 0 && (
+                      <ul className="m-0 flex list-disc flex-col gap-0.5 pl-4 text-[11px] leading-relaxed text-[var(--fg-2)]">
+                        {fileDescription.keyPoints.slice(0, 3).map((pt, idx) => (
+                          <li key={idx} className="break-words">{pt}</li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                ) : fileOverview?.documentation ? (
+                  <p className="muted m-0 break-words text-[12px] leading-relaxed">{fileOverview.documentation.text}</p>
+                ) : nodeInspect.isLoading ? (
+                  <p className="dim m-0 text-[11.5px]">설명을 불러오는 중…</p>
+                ) : nodeInspect.data ? (
+                  <p className="muted m-0 break-words text-[12px] leading-relaxed">{describeCodeNode(nodeInspect.data)}</p>
+                ) : (
+                  <p className="dim m-0 text-[11.5px]">저장된 파일 설명이 없습니다.</p>
+                )}
+              </div>
+
+              <div className="rounded-md border border-[var(--line)]/80 px-2.5 py-2">
+                <div className="mb-1 flex items-center gap-1.5">
+                  <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: '#facc15' }} />
+                  <span className="sec m-0 flex-1">연결된 건물 {connections.length}곳</span>
+                  {connections.length > 0 && <span className="dim text-[10.5px]">노란 길 표시</span>}
+                </div>
+                {connections.length === 0 ? (
+                  <p className="dim m-0 text-[11.5px]">도시 내 다른 건물과 직접 연결된 정적 참조가 없습니다.</p>
+                ) : (
+                  <div className="flex max-h-40 flex-col gap-0.5 overflow-y-auto">
+                    {connections.slice(0, 14).map((conn, idx) => {
+                      const primaryFile = conn.files[0];
+                      const label = conn.target.kind === 'file'
+                        ? conn.target.building.name
+                        : conn.files.length === 1 && primaryFile
+                          ? primaryFile.name
+                          : `${conn.target.name} (${conn.files.length}개)`;
+                      return (
+                        <button
+                          key={`${conn.target.districtKey}:${conn.target.tileKey}:${idx}`}
+                          type="button"
+                          className="ni h-auto min-h-7 w-full items-center gap-1.5 px-1.5 py-1 text-left"
+                          onClick={() => onJumpConnection(conn.target, primaryFile?.canonicalKey)}
+                        >
+                          <span className="mono shrink-0 text-[11px]" style={{ color: '#facc15' }}>{dirLabel(conn.direction)}</span>
+                          <span className="min-w-0 flex-1 truncate text-[11.5px]">{label}</span>
+                          <span className="dim shrink-0 text-[10.5px]">{conn.kinds[0] ?? ''}</span>
+                        </button>
+                      );
+                    })}
+                    {connections.length > 14 && (
+                      <span className="dim px-1.5 pt-0.5 text-[11px]">외 {connections.length - 14}곳</span>
+                    )}
+                  </div>
+                )}
+              </div>
+
               <div className="grid grid-cols-3 gap-1.5 text-center text-[11.5px]">
                 <div className="rounded-md bg-[var(--bg-2)] py-1">
                   <div className="font-semibold">{file.lineCount}</div>
@@ -1951,14 +2543,9 @@ const AnalysisPanel: React.FC<{
                 </div>
               </div>
               {file.isAuxiliary && <div className="dim text-[11.5px]">보조 파일 (테스트 · 설정 등)</div>}
-              <div className="flex gap-1.5">
-                <button type="button" className="btn flex-1 justify-center" onClick={() => setShowPreview((v) => !v)}>
-                  {showPreview ? '미리보기 닫기' : '파일 미리보기'}
-                </button>
-                <button type="button" className="btn flex-1 justify-center" onClick={() => onOpenInCodeWorld(file.canonicalKey)}>
-                  <ExternalLink className="h-3.5 w-3.5" /> 관계 보기
-                </button>
-              </div>
+              <button type="button" className="btn w-full justify-center" onClick={() => setShowPreview((v) => !v)}>
+                {showPreview ? '미리보기 닫기' : '파일 미리보기'}
+              </button>
               {showPreview && (
                 <pre className="m-0 max-h-72 overflow-auto rounded-md bg-[#0f1724] p-2 text-[11px] leading-snug text-[#e2e8f0]">
                   {preview.isLoading
@@ -1970,7 +2557,7 @@ const AnalysisPanel: React.FC<{
               )}
             </div>
           ) : !group ? (
-            <p className="dim m-0 text-[12px]">건물이나 구역을 눌러 파일을 볼 수 있어요.</p>
+            <p className="dim m-0 text-[12px]">건물이나 구역을 눌러 설명과 연결된 노란 길을 볼 수 있어요.</p>
           ) : null}
           {group && scope && (
             <div hidden={Boolean(file)}>
@@ -1978,9 +2565,11 @@ const AnalysisPanel: React.FC<{
                 key={typeof scope === 'string' ? scope : `${scope.districtKey}:${group.name}`}
                 name={group.name}
                 files={group.files}
-                onSelect={(file) => setInspected({ scope, file })}
+                descriptionByKey={descriptionByKey}
+                connectionCount={pick?.kind === 'group' ? connections.length : 0}
+                onSelect={(selected) => onSelectListedFile(selected)}
                 onClose={() => {
-                  setInspected(null);
+                  onSelectListedFile(null);
                   if (pick) onClearPick();
                   else onFocusDistrict(null);
                 }}
@@ -1995,7 +2584,7 @@ const AnalysisPanel: React.FC<{
                 key={d.key}
                 type="button"
                 className={`ni flex items-center gap-2 text-left ${focusDistrict === d.key ? 'on' : ''}`}
-                onClick={() => { setInspected(null); onFocusDistrict(focusDistrict === d.key ? null : d.key); }}
+                onClick={() => { onSelectListedFile(null); onFocusDistrict(focusDistrict === d.key ? null : d.key); }}
               >
                 <span className="h-2.5 w-2.5 shrink-0 rounded-sm" style={{ background: d.color }} />
                 <span className="min-w-0 flex-1 truncate text-[12.5px]">{d.name}</span>
@@ -2012,28 +2601,45 @@ const AnalysisPanel: React.FC<{
 };
 
 
-function GroupedFileList({ name, files, onSelect, onClose }: {
+function GroupedFileList({ name, files, descriptionByKey, connectionCount, onSelect, onClose }: {
   name: string;
   files: PersistedBuilding[];
+  descriptionByKey: ReadonlyMap<string, CodeNodeDescription>;
+  connectionCount: number;
   onSelect: (file: PersistedBuilding) => void;
   onClose: () => void;
 }) {
   const [query, setQuery] = useState('');
   const [limit, setLimit] = useState(25);
   const term = query.trim().toLowerCase();
-  const matching = term ? files.filter((file) => file.filePath.toLowerCase().includes(term)) : files;
+  const matching = term ? files.filter((file) => {
+    const summary = descriptionByKey.get(file.canonicalKey)?.summary.toLowerCase() ?? '';
+    return file.filePath.toLowerCase().includes(term) || summary.includes(term);
+  }) : files;
   return (
     <section aria-label="구역 파일 목록" className="flex flex-col gap-2 rounded-lg border border-[var(--line)] p-2.5">
       <div className="flex items-center gap-2">
         <h3 className="m-0 min-w-0 flex-1 break-all text-[13.5px] font-semibold">{name} · {files.length}개 파일</h3>
         <button type="button" className="btn ghost ic" onClick={onClose} aria-label="파일 목록 닫기"><X size={14} /></button>
       </div>
-      {files.length > 8 && (
-        <input className="field" aria-label="파일 목록 검색" placeholder="파일 이름 또는 경로" value={query} onChange={(event) => { setQuery(event.target.value); setLimit(25); }} />
+      {connectionCount > 0 && (
+        <div className="dim flex items-center gap-1.5 text-[11.5px]">
+          <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: '#facc15' }} />
+          연결된 건물 {connectionCount}곳을 노란 길로 표시 중
+        </div>
       )}
-      {matching.slice(0, limit).map((file) => (
-        <button key={file.id} type="button" className="ni w-full break-all text-left" onClick={() => onSelect(file)}>{file.filePath}</button>
-      ))}
+      {files.length > 8 && (
+        <input className="field" aria-label="파일 목록 검색" placeholder="파일 이름 · 경로 · 설명" value={query} onChange={(event) => { setQuery(event.target.value); setLimit(25); }} />
+      )}
+      {matching.slice(0, limit).map((file) => {
+        const desc = descriptionByKey.get(file.canonicalKey);
+        return (
+          <button key={file.id} type="button" className="ni h-auto w-full flex-col items-start gap-0.5 py-1.5 text-left" onClick={() => onSelect(file)}>
+            <span className="w-full break-all text-[12px] font-medium">{file.filePath}</span>
+            {desc && <span className="dim line-clamp-2 w-full text-[11px] leading-snug">{desc.summary}</span>}
+          </button>
+        );
+      })}
       {matching.length === 0 && <p className="dim m-0 text-[12px]">일치하는 파일이 없습니다.</p>}
       {matching.length > limit && (
         <button type="button" className="btn ghost" onClick={() => setLimit((n) => n + 25)}>파일 더 보기 ({limit}/{matching.length})</button>

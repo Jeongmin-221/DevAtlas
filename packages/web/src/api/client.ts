@@ -19,18 +19,59 @@ import type {
   Job,
   KnowledgeItem,
   KnowledgeGraph,
+  LibraryLayoutLabels,
+  CreateOrchestrationRunInput,
+  CreateDeviceEnrollCodeInput,
+  DeviceEnrollmentCodeSummary,
+  DeviceRole,
+  EnrollDeviceInput,
+  OrchestrationEvent,
+  OrchestrationModelOption,
+  OrchestrationRun,
+  OrchestrationSettings,
+  OrchestrationTask,
+  OrchestrationTaskStatus,
+  OrchestrationTool,
   PersistedCodeWorld,
   Project,
+  RegisteredDevice,
   SearchResult,
   SolarSystemOverview,
   TokenScope,
   UpdateExternalServiceInput,
   UpdateKnowledgeInput,
+  UpdateLibraryLayoutLabelsInput,
   UpsertWikiPageInput,
   WikiPage,
   WikiEvidenceReview,
+  WorkspaceChat,
+  WorkspaceChatTurn,
   WorldGrowthEvent,
 } from '@devatlas/shared';
+
+export interface RecentFinishedOrchestration {
+  id: string;
+  projectId: string;
+  title: string | null;
+  goal: string;
+  orchestratorTool: OrchestrationTool;
+  status: 'completed' | 'failed' | 'cancelled';
+  finishedAt: string | null;
+  tasks: Array<{
+    id: string;
+    taskKey: string;
+    title: string;
+    tool: OrchestrationTool;
+    status: OrchestrationTaskStatus;
+  }>;
+}
+
+export interface WorkspaceProjectSummary {
+  id: string;
+  slug: string;
+  name: string;
+  canRun: boolean;
+}
 
 export interface WorkspaceRun {
   id: string;
@@ -45,6 +86,7 @@ function workspaceUrl(projectId: string, sessionId: string) {
 
 export interface AuthMeResponse {
   authMode: 'token' | 'disabled';
+  deviceAuthEnabled?: boolean;
   authenticated: boolean;
   principal: {
     tokenId: string;
@@ -107,12 +149,17 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
 
   if (!res.ok) {
     let msg = `HTTP ${res.status}`;
+    let code: string | undefined;
     try {
-      const data = (await res.json()) as { error?: unknown };
+      const data = (await res.json()) as { error?: unknown; code?: unknown };
       if (typeof data.error === 'string') msg = data.error;
       else if (data.error) msg = JSON.stringify(data.error);
+      if (typeof data.code === 'string') code = data.code;
     } catch {
       // ignore parse failure
+    }
+    if (res.status === 401 && code === 'DEVICE_AUTH_REQUIRED' && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('devatlas:device-revoked'));
     }
     throw new ApiError(res.status, msg);
   }
@@ -167,6 +214,12 @@ export const api = {
   library: {
     getPersonal: () => request<{ project: Project | null }>('/api/v1/library/personal'),
     ensurePersonal: () => request<{ project: Project }>('/api/v1/library/personal', { method: 'PUT' }),
+    getLayout: () => request<{ labels: LibraryLayoutLabels }>('/api/v1/library/layout'),
+    updateLayout: (input: UpdateLibraryLayoutLabelsInput) =>
+      request<{ labels: LibraryLayoutLabels }>('/api/v1/library/layout', {
+        method: 'PUT',
+        body: JSON.stringify(input),
+      }),
   },
 
   projects: {
@@ -227,16 +280,220 @@ export const api = {
   },
 
   workspace: {
-    capabilities: () => request<{ tools: string[] }>('/api/v1/workspace/capabilities'),
-    get: (projectId: string, sessionId: string, token: string, signal: AbortSignal) =>
-      request<{ run: WorkspaceRun | null }>(workspaceUrl(projectId, sessionId), {
-        headers: { 'x-devatlas-execution-token': token }, signal,
-      }),
-    run: (projectId: string, sessionId: string, revision: number, token: string) =>
+    capabilities: () => request<{ tools: OrchestrationTool[] }>('/api/v1/workspace/capabilities'),
+    sessions: () =>
+      request<{
+        projects: WorkspaceProjectSummary[];
+        runs: OrchestrationRun[];
+        chats: WorkspaceChat[];
+        tools: OrchestrationTool[];
+        supportedModels: Record<OrchestrationTool, readonly OrchestrationModelOption[]>;
+        settings: OrchestrationSettings;
+      }>('/api/v1/workspace/sessions'),
+    get: (projectId: string, sessionId: string, signal: AbortSignal) =>
+      request<{ run: WorkspaceRun | null }>(workspaceUrl(projectId, sessionId), { signal }),
+    run: (projectId: string, sessionId: string, revision: number) =>
       request<{ run: WorkspaceRun }>(workspaceUrl(projectId, sessionId), {
-        method: 'POST', body: JSON.stringify({ expectedRevision: revision }),
-        headers: { 'x-devatlas-execution-token': token },
+        method: 'POST',
+        body: JSON.stringify({ expectedRevision: revision }),
       }),
+  },
+  workspaceChats: {
+    list: (projectRef: string) =>
+      request<{
+        chats: WorkspaceChat[];
+        tools: OrchestrationTool[];
+        supportedModels: Record<OrchestrationTool, readonly OrchestrationModelOption[]>;
+        canRun: boolean;
+      }>(`/api/v1/projects/${encodeURIComponent(projectRef)}/workspace-chats`),
+    create: (projectRef: string, input: { name: string; tool: OrchestrationTool; model?: string }) =>
+      request<{ chat: WorkspaceChat }>(
+        `/api/v1/projects/${encodeURIComponent(projectRef)}/workspace-chats`,
+        { method: 'POST', body: JSON.stringify(input) },
+      ),
+    rename: (projectRef: string, chatId: string, name: string) =>
+      request<{ chat: WorkspaceChat }>(
+        `/api/v1/projects/${encodeURIComponent(projectRef)}/workspace-chats/${encodeURIComponent(chatId)}`,
+        { method: 'PATCH', body: JSON.stringify({ name }) },
+      ),
+    delete: (projectRef: string, chatId: string) =>
+      request<{ deleted: boolean }>(
+        `/api/v1/projects/${encodeURIComponent(projectRef)}/workspace-chats/${encodeURIComponent(chatId)}`,
+        { method: 'DELETE' },
+      ),
+    cancel: (projectRef: string, chatId: string) =>
+      request<{ cancelled: boolean }>(
+        `/api/v1/projects/${encodeURIComponent(projectRef)}/workspace-chats/${encodeURIComponent(chatId)}/cancel`,
+        { method: 'POST', body: '{}' },
+      ),
+    listTurns: (projectRef: string, chatId: string) =>
+      request<{ chat: WorkspaceChat; turns: WorkspaceChatTurn[] }>(
+        `/api/v1/projects/${encodeURIComponent(projectRef)}/workspace-chats/${encodeURIComponent(chatId)}/turns`,
+      ),
+    sendTurn: (projectRef: string, chatId: string, input: { message: string; requestId: string; model?: string }) =>
+      request<{ id: string }>(
+        `/api/v1/projects/${encodeURIComponent(projectRef)}/workspace-chats/${encodeURIComponent(chatId)}/turns`,
+        { method: 'POST', body: JSON.stringify(input) },
+      ),
+    getTurnPatch: (projectRef: string, chatId: string, jobId: string) =>
+      request<{ patch: string; baseCommit: string | null }>(
+        `/api/v1/projects/${encodeURIComponent(projectRef)}/workspace-chats/${encodeURIComponent(chatId)}/turns/${encodeURIComponent(jobId)}/patch`,
+      ),
+  },
+  devices: {
+    status: () =>
+      request<{
+        enabled: boolean;
+        registered: boolean;
+        isAdminDevice: boolean;
+        hasAdminDevice: boolean;
+        device: RegisteredDevice | null;
+        pending: { state: 'pending' | 'approved_ready' | 'revoked'; device: RegisteredDevice } | null;
+      }>('/api/v1/devices/status'),
+    enroll: (input: EnrollDeviceInput) =>
+      request<{ device: RegisteredDevice; expiresAt: string }>('/api/v1/devices/enroll', {
+        method: 'POST',
+        body: JSON.stringify(input),
+      }),
+    requestApproval: (name: string) =>
+      request<{ device: RegisteredDevice; expiresAt: string }>('/api/v1/devices/request', {
+        method: 'POST',
+        body: JSON.stringify({ name }),
+      }),
+    claim: () =>
+      request<{ device: RegisteredDevice; expiresAt: string }>('/api/v1/devices/claim', {
+        method: 'POST',
+        body: '{}',
+      }),
+    logout: () =>
+      request<{ ok: boolean }>('/api/v1/devices/logout', {
+        method: 'POST',
+        body: '{}',
+      }),
+    list: () =>
+      request<{
+        currentDeviceId: string;
+        isAdminDevice: boolean;
+        devices: RegisteredDevice[];
+        activeCodes: DeviceEnrollmentCodeSummary[];
+      }>('/api/v1/devices'),
+    createEnrollCode: (input: Partial<CreateDeviceEnrollCodeInput>) =>
+      request<{ code: string; summary: DeviceEnrollmentCodeSummary }>('/api/v1/devices/enroll-codes', {
+        method: 'POST',
+        body: JSON.stringify(input),
+      }),
+    deleteEnrollCode: (codeId: string) =>
+      request<{ deleted: boolean }>(`/api/v1/devices/enroll-codes/${encodeURIComponent(codeId)}`, {
+        method: 'DELETE',
+      }),
+    approve: (deviceId: string, role: DeviceRole = 'member') =>
+      request<{ device: RegisteredDevice }>(`/api/v1/devices/${encodeURIComponent(deviceId)}/approve`, {
+        method: 'POST',
+        body: JSON.stringify({ role }),
+      }),
+    rename: (deviceId: string, name: string) =>
+      request<{ device: RegisteredDevice }>(`/api/v1/devices/${encodeURIComponent(deviceId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ name }),
+      }),
+    revoke: (deviceId: string) =>
+      request<{ revoked: boolean; device: RegisteredDevice | null }>(
+        `/api/v1/devices/${encodeURIComponent(deviceId)}/revoke`,
+        { method: 'POST', body: '{}' },
+      ),
+  },
+  orchestration: {
+    getSettings: () =>
+      request<{
+        settings: OrchestrationSettings;
+        supportedModels: Record<OrchestrationTool, readonly OrchestrationModelOption[]>;
+        tools: OrchestrationTool[];
+      }>('/api/v1/orchestration/settings'),
+    updateSettings: (settings: OrchestrationSettings) =>
+      request<{
+        settings: OrchestrationSettings;
+        supportedModels: Record<OrchestrationTool, readonly OrchestrationModelOption[]>;
+        tools: OrchestrationTool[];
+      }>('/api/v1/orchestration/settings', {
+        method: 'PUT',
+        body: JSON.stringify(settings),
+      }),
+    listActive: () =>
+      request<{
+        runs: Array<{ run: OrchestrationRun; tasks: OrchestrationTask[] }>;
+        recentFinished?: RecentFinishedOrchestration[];
+      }>('/api/v1/orchestrations/active'),
+    list: (projectRef: string) =>
+      request<{ runs: OrchestrationRun[]; tools: OrchestrationTool[]; canRun: boolean; settings: OrchestrationSettings }>(
+        `/api/v1/projects/${encodeURIComponent(projectRef)}/orchestrations`,
+      ),
+    get: (projectRef: string, runId: string) =>
+      request<{ run: OrchestrationRun; tasks: OrchestrationTask[]; events: OrchestrationEvent[] }>(
+        `/api/v1/projects/${encodeURIComponent(projectRef)}/orchestrations/${encodeURIComponent(runId)}`,
+      ),
+    getPatch: (projectRef: string, runId: string) =>
+      request<{ patch: string; baseCommit: string | null; branchName: string | null; commitSha: string | null; patchTruncated: boolean }>(
+        `/api/v1/projects/${encodeURIComponent(projectRef)}/orchestrations/${encodeURIComponent(runId)}/patch`,
+      ),
+    getTaskPatch: (projectRef: string, runId: string, taskId: string) =>
+      request<{ patch: string; changedFiles: string[] }>(
+        `/api/v1/projects/${encodeURIComponent(projectRef)}/orchestrations/${encodeURIComponent(runId)}/tasks/${encodeURIComponent(taskId)}/patch`,
+      ),
+    create: (projectRef: string, input: CreateOrchestrationRunInput) =>
+      request<{ run: OrchestrationRun }>(
+        `/api/v1/projects/${encodeURIComponent(projectRef)}/orchestrations`,
+        {
+          method: 'POST',
+          body: JSON.stringify(input),
+        },
+      ),
+    approve: (projectRef: string, runId: string) =>
+      request<{ run: OrchestrationRun }>(
+        `/api/v1/projects/${encodeURIComponent(projectRef)}/orchestrations/${encodeURIComponent(runId)}/approve`,
+        {
+          method: 'POST',
+          body: '{}',
+        },
+      ),
+    commit: (projectRef: string, runId: string) =>
+      request<{ run: OrchestrationRun }>(
+        `/api/v1/projects/${encodeURIComponent(projectRef)}/orchestrations/${encodeURIComponent(runId)}/commit`,
+        {
+          method: 'POST',
+          body: '{}',
+        },
+      ),
+    rework: (projectRef: string, runId: string, feedback?: string) =>
+      request<{ run: OrchestrationRun }>(
+        `/api/v1/projects/${encodeURIComponent(projectRef)}/orchestrations/${encodeURIComponent(runId)}/rework`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ feedback }),
+        },
+      ),
+    cancel: (projectRef: string, runId: string) =>
+      request<{ run: OrchestrationRun }>(
+        `/api/v1/projects/${encodeURIComponent(projectRef)}/orchestrations/${encodeURIComponent(runId)}/cancel`,
+        {
+          method: 'POST',
+          body: '{}',
+        },
+      ),
+    rename: (projectRef: string, runId: string, title: string) =>
+      request<{ run: OrchestrationRun }>(
+        `/api/v1/projects/${encodeURIComponent(projectRef)}/orchestrations/${encodeURIComponent(runId)}`,
+        { method: 'PATCH', body: JSON.stringify({ title }) },
+      ),
+    delete: (projectRef: string, runId: string) =>
+      request<{ deleted: boolean }>(
+        `/api/v1/projects/${encodeURIComponent(projectRef)}/orchestrations/${encodeURIComponent(runId)}`,
+        { method: 'DELETE' },
+      ),
+    saveReport: (projectRef: string, runId: string) =>
+      request<{ item: KnowledgeItem }>(
+        `/api/v1/projects/${encodeURIComponent(projectRef)}/orchestrations/${encodeURIComponent(runId)}/save-report`,
+        { method: 'POST', body: '{}' },
+      ),
   },
   sessions:{
     list:(p:string)=>request<{sessions:WorkSession[]}>(`/api/v1/projects/${encodeURIComponent(p)}/sessions`),
@@ -299,6 +556,11 @@ export const api = {
       request<{ item: KnowledgeItem }>(
         `/api/v1/projects/${encodeURIComponent(projectRef)}/knowledge/${encodeURIComponent(id)}/artifacts`,
         { method: 'POST', body: JSON.stringify({ fileName, contentBase64, mimeType }) },
+      ),
+    deleteArtifact: (projectRef: string, id: string, relativePath: string) =>
+      request<{ item: KnowledgeItem }>(
+        `/api/v1/projects/${encodeURIComponent(projectRef)}/knowledge/${encodeURIComponent(id)}/artifacts/${encodeURIComponent(relativePath)}`,
+        { method: 'DELETE' },
       ),
   },
 

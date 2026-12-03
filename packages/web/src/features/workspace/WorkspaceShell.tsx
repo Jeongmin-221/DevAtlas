@@ -1,0 +1,550 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  DEFAULT_ORCHESTRATION_SETTINGS,
+  SUPPORTED_ORCHESTRATION_MODELS,
+  type OrchestrationRun,
+  type OrchestrationSettings,
+  type OrchestrationTool,
+} from '@devatlas/shared';
+import { api } from '../../api/client';
+import { useWorkspaceStore } from '../../stores/workspace';
+import { useStationStore } from './station-store';
+import {
+  buildProjectSessionGroups,
+  deriveTitleFromPrompt,
+  isOrchestrationActive,
+  isOrchestrationExecuting,
+  parseStationSessionKey,
+  type WorkspaceComposerMode,
+  type WorkspaceSessionItem,
+} from './workspace-session-model';
+import { WorkspaceSidebar } from './WorkspaceSidebar';
+import { WorkspaceTopBar } from './WorkspaceTopBar';
+import { ConversationThread } from './ConversationThread';
+import { PromptComposer } from './PromptComposer';
+import { RoleSettingsModal } from './RoleSettingsModal';
+
+function makeRequestUuid(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === 'x' ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+}
+
+/**
+ * Codex 데스크톱 앱 스타일의 독립 전체 화면 AI 개발 작업공간.
+ * 좌측 프로젝트별 세션 트리 + 중앙 대화 스레드 + 하단 고정 프롬프트 컴포저로 구성된다.
+ */
+export const WorkspaceShell: React.FC = () => {
+  const queryClient = useQueryClient();
+  const goSpace = useWorkspaceStore((s) => s.goSpace);
+  const openAppSettings = useWorkspaceStore((s) => s.openSettings);
+  const selectedProjectSlug = useWorkspaceStore((s) => s.selectedProjectSlug);
+  const workspaceProjectSlug = useWorkspaceStore((s) => s.workspaceProjectSlug);
+  const workspaceSession = useWorkspaceStore((s) => s.workspaceSession);
+  const openWorkspace = useWorkspaceStore((s) => s.openWorkspace);
+
+  const pickedProjectId = useStationStore((s) => s.pickedProjectId);
+  const pickedSessionId = useStationStore((s) => s.pickedSessionId);
+  const pickStation = useStationStore((s) => s.pick);
+
+  const [fallbackProjectId, setFallbackProjectId] = useState<string | null>(pickedProjectId);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+
+  const [prompt, setPrompt] = useState('');
+  const [mode, setMode] = useState<WorkspaceComposerMode>('orchestration');
+  const [selectedModel, setSelectedModel] = useState<string>('gemini-4-neon-medium');
+  const [verifyCommand, setVerifyCommand] = useState('');
+
+  const [roleSettingsOpen, setRoleSettingsOpen] = useState(false);
+  const [roleSaving, setRoleSaving] = useState(false);
+  const [roleError, setRoleError] = useState<string | null>(null);
+
+  const [submitting, setSubmitting] = useState(false);
+  const [actionBusy, setActionBusy] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [reportSavedTitle, setReportSavedTitle] = useState<string | null>(null);
+
+  const sessionsQuery = useQuery({
+    queryKey: ['workspace-sessions'],
+    queryFn: () => api.workspace.sessions(),
+    refetchInterval: (query) => {
+      const data = query.state.data;
+      if (!data) return false;
+      const anyRunning =
+        data.runs.some((r) => isOrchestrationExecuting(r.status)) ||
+        data.chats.some((c) => c.latestStatus === 'queued' || c.latestStatus === 'running');
+      return anyRunning ? 2500 : 12000;
+    },
+  });
+
+  const projects = sessionsQuery.data?.projects ?? [];
+  const runs = sessionsQuery.data?.runs ?? [];
+  const chats = sessionsQuery.data?.chats ?? [];
+  const availableTools = sessionsQuery.data?.tools ?? [];
+  const supportedModels = sessionsQuery.data?.supportedModels ?? SUPPORTED_ORCHESTRATION_MODELS;
+  const settings = sessionsQuery.data?.settings ?? DEFAULT_ORCHESTRATION_SETTINGS;
+
+  const projectGroups = useMemo(
+    () => buildProjectSessionGroups(projects, runs, chats, searchQuery),
+    [projects, runs, chats, searchQuery],
+  );
+
+  const allSessions = useMemo(() => {
+    const map = new Map<string, WorkspaceSessionItem>();
+    for (const group of buildProjectSessionGroups(projects, runs, chats, '')) {
+      for (const s of group.sessions) map.set(s.key, s);
+    }
+    return map;
+  }, [projects, runs, chats]);
+
+  const activeSessionKey = workspaceSession
+    ? `${workspaceSession.kind === 'orchestration' ? 'orch' : 'chat'}:${workspaceSession.id}`
+    : null;
+
+  const routeProject = useMemo(() => {
+    if (!workspaceProjectSlug) return null;
+    return projects.find((p) => p.slug === workspaceProjectSlug || p.id === workspaceProjectSlug) ?? null;
+  }, [projects, workspaceProjectSlug]);
+
+  // 3D 중앙본부(NPC 책상) 또는 세계지도 선박에서 진입한 경우 URL 상태와 동기화
+  useEffect(() => {
+    if (!projects.length || workspaceSession || workspaceProjectSlug) return;
+    if (pickedSessionId) {
+      const parsed = parseStationSessionKey(pickedSessionId);
+      if (parsed) {
+        const key = `${parsed.kind === 'orchestration' ? 'orch' : 'chat'}:${parsed.id}`;
+        const found = allSessions.get(key);
+        if (found) {
+          const slug = projects.find((p) => p.id === found.projectId)?.slug ?? null;
+          openWorkspace(slug, parsed);
+          return;
+        }
+      }
+    }
+    if (pickedProjectId && projects.some((p) => p.id === pickedProjectId)) {
+      setFallbackProjectId(pickedProjectId);
+    }
+  }, [pickedProjectId, pickedSessionId, projects, allSessions, workspaceSession, workspaceProjectSlug, openWorkspace]);
+
+  // 초기 기본 프로젝트 결정 (URL이 /workspace인 경우 주소창을 덮어쓰지 않고 컴포저 기본 프로젝트만 선택)
+  useEffect(() => {
+    if (routeProject) {
+      setFallbackProjectId(routeProject.id);
+      return;
+    }
+    if (fallbackProjectId && projects.some((p) => p.id === fallbackProjectId)) return;
+    const fromSlug = selectedProjectSlug ? projects.find((p) => p.slug === selectedProjectSlug) : null;
+    const firstRunnable = projects.find((p) => p.canRun);
+    const fallback = fromSlug ?? firstRunnable ?? projects[0] ?? null;
+    if (fallback) setFallbackProjectId(fallback.id);
+  }, [projects, routeProject, fallbackProjectId, selectedProjectSlug]);
+
+  const activeSession = activeSessionKey ? allSessions.get(activeSessionKey) ?? null : null;
+  const effectiveProject = useMemo(() => {
+    const targetId = activeSession?.projectId ?? routeProject?.id ?? fallbackProjectId;
+    return projects.find((p) => p.id === targetId) ?? projects[0] ?? null;
+  }, [projects, activeSession, routeProject, fallbackProjectId]);
+
+  // 모드 변경 시 해당 도구의 기본 지원 모델로 동기화
+  useEffect(() => {
+    if (activeSession?.kind === 'chat' && activeSession.chat) {
+      const tool = activeSession.chat.tool;
+      const models = supportedModels[tool] ?? SUPPORTED_ORCHESTRATION_MODELS[tool];
+      const currentModel = activeSession.chat.model;
+      if (currentModel && models.some((m) => m.id === currentModel)) {
+        setSelectedModel(currentModel);
+      } else if (models[0]) {
+        setSelectedModel(models[0].id);
+      }
+      return;
+    }
+    if (mode !== 'orchestration') {
+      const models = supportedModels[mode] ?? SUPPORTED_ORCHESTRATION_MODELS[mode];
+      if (!models.some((m) => m.id === selectedModel) && models[0]) {
+        setSelectedModel(models[0].id);
+      }
+    }
+  }, [mode, activeSession, supportedModels, selectedModel]);
+
+  // 선택된 오케스트레이션 상세 조회
+  const orchDetailQuery = useQuery({
+    queryKey: ['orchestration-detail', activeSession?.projectId, activeSession?.id],
+    queryFn: () => api.orchestration.get(activeSession!.projectId, activeSession!.id),
+    enabled: activeSession?.kind === 'orchestration',
+    refetchInterval: (query) => {
+      const st = query.state.data?.run.status;
+      return st && isOrchestrationActive(st) ? 2000 : false;
+    },
+  });
+
+  // 선택된 단일 AI 대화 턴 조회
+  const chatDetailQuery = useQuery({
+    queryKey: ['workspace-chat-turns', activeSession?.projectId, activeSession?.id],
+    queryFn: () => api.workspaceChats.listTurns(activeSession!.projectId, activeSession!.id),
+    enabled: activeSession?.kind === 'chat',
+    refetchInterval: (query) => {
+      const turns = query.state.data?.turns ?? [];
+      const running = turns.some((t) => t.status === 'queued' || t.status === 'running');
+      return running ? 1500 : false;
+    },
+  });
+
+  const activeExecuting = useMemo(() => {
+    if (activeSession?.kind === 'orchestration') {
+      const st = orchDetailQuery.data?.run.status ?? activeSession.run?.status;
+      return isOrchestrationExecuting(st);
+    }
+    if (activeSession?.kind === 'chat') {
+      const turns = chatDetailQuery.data?.turns ?? [];
+      return (
+        turns.some((t) => t.status === 'queued' || t.status === 'running') ||
+        activeSession.isExecuting
+      );
+    }
+    return false;
+  }, [activeSession, orchDetailQuery.data, chatDetailQuery.data]);
+
+  const refreshAll = async () => {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['workspace-sessions'] }),
+      queryClient.invalidateQueries({ queryKey: ['orchestrations-active'] }),
+      activeSession?.kind === 'orchestration'
+        ? queryClient.invalidateQueries({ queryKey: ['orchestration-detail', activeSession.projectId, activeSession.id] })
+        : Promise.resolve(),
+      activeSession?.kind === 'chat'
+        ? queryClient.invalidateQueries({ queryKey: ['workspace-chat-turns', activeSession.projectId, activeSession.id] })
+        : Promise.resolve(),
+    ]);
+  };
+
+  const handleSelectSession = (session: WorkspaceSessionItem) => {
+    setActionError(null);
+    setReportSavedTitle(null);
+    const slug = projects.find((p) => p.id === session.projectId)?.slug ?? workspaceProjectSlug;
+    setFallbackProjectId(session.projectId);
+    openWorkspace(slug, { kind: session.kind, id: session.id });
+    pickStation(session.projectId, session.key);
+  };
+
+  const handleNewSession = (projectId?: string) => {
+    setActionError(null);
+    setReportSavedTitle(null);
+    const targetProjectId = projectId ?? effectiveProject?.id ?? null;
+    const targetSlug = targetProjectId ? projects.find((p) => p.id === targetProjectId)?.slug ?? null : null;
+    if (targetProjectId) {
+      setFallbackProjectId(targetProjectId);
+      pickStation(targetProjectId, null);
+    }
+    openWorkspace(targetSlug, null);
+  };
+
+  const handleRenameSession = async (session: WorkspaceSessionItem, nextTitle: string) => {
+    setActionError(null);
+    try {
+      if (session.kind === 'orchestration') {
+        await api.orchestration.rename(session.projectId, session.id, nextTitle);
+      } else {
+        await api.workspaceChats.rename(session.projectId, session.id, nextTitle);
+      }
+      await refreshAll();
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : '세션 이름을 변경하지 못했습니다.');
+    }
+  };
+
+  const handleDeleteSession = async (session: WorkspaceSessionItem) => {
+    setActionError(null);
+    try {
+      if (session.kind === 'orchestration') {
+        await api.orchestration.delete(session.projectId, session.id);
+      } else {
+        await api.workspaceChats.delete(session.projectId, session.id);
+      }
+      if (activeSessionKey === session.key) {
+        const slug = projects.find((p) => p.id === session.projectId)?.slug ?? null;
+        openWorkspace(slug, null);
+        pickStation(session.projectId, null);
+      }
+      await refreshAll();
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : '세션을 삭제하지 못했습니다.');
+    }
+  };
+
+  const handleSubmit = async () => {
+    const trimmed = prompt.trim();
+    if (!trimmed || !effectiveProject) return;
+    setSubmitting(true);
+    setActionError(null);
+    setReportSavedTitle(null);
+
+    try {
+      // 기존 단일 AI 대화 세션 이어하기
+      if (activeSession?.kind === 'chat') {
+        await api.workspaceChats.sendTurn(activeSession.projectId, activeSession.id, {
+          message: trimmed,
+          requestId: makeRequestUuid(),
+          model: selectedModel || undefined,
+        });
+        setPrompt('');
+        await refreshAll();
+        return;
+      }
+
+      // 새 작업 시작 (멀티 에이전트 오케스트레이션 또는 단일 AI 대화)
+      if (mode === 'orchestration') {
+        const res = await api.orchestration.create(effectiveProject.id, {
+          title: deriveTitleFromPrompt(trimmed),
+          goal: trimmed,
+          knowledgeIds: [],
+          requirePlanApproval: true,
+          maxConcurrency: 2,
+          maxReworks: settings.maxReworks,
+          verifyCommand: verifyCommand.trim() || undefined,
+        });
+        const newKey = `orch:${res.run.id}`;
+        setPrompt('');
+        setVerifyCommand('');
+        openWorkspace(effectiveProject.slug, { kind: 'orchestration', id: res.run.id });
+        pickStation(effectiveProject.id, newKey);
+        await refreshAll();
+        return;
+      }
+
+      // 단일 AI (Antigravity / Codex) 새 대화 자동 생성 + 첫 턴 즉시 전송
+      const tool: OrchestrationTool = mode;
+      const created = await api.workspaceChats.create(effectiveProject.id, {
+        name: deriveTitleFromPrompt(trimmed),
+        tool,
+        model: selectedModel || undefined,
+      });
+      await api.workspaceChats.sendTurn(effectiveProject.id, created.chat.id, {
+        message: trimmed,
+        requestId: makeRequestUuid(),
+        model: selectedModel || undefined,
+      });
+      const newKey = `chat:${created.chat.id}`;
+      setPrompt('');
+      openWorkspace(effectiveProject.slug, { kind: 'chat', id: created.chat.id });
+      pickStation(effectiveProject.id, newKey);
+      await refreshAll();
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : '작업을 시작하지 못했습니다.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleCancelActive = async () => {
+    if (!activeSession) return;
+    setActionBusy('cancel');
+    setActionError(null);
+    try {
+      if (activeSession.kind === 'orchestration') {
+        await api.orchestration.cancel(activeSession.projectId, activeSession.id);
+      } else {
+        await api.workspaceChats.cancel(activeSession.projectId, activeSession.id);
+      }
+      await refreshAll();
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : '작업을 중단하지 못했습니다.');
+    } finally {
+      setActionBusy(null);
+    }
+  };
+
+  const handleApprovePlan = async (run: OrchestrationRun) => {
+    setActionBusy('approve');
+    setActionError(null);
+    try {
+      await api.orchestration.approve(run.projectId, run.id);
+      await refreshAll();
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : '계획 승인에 실패했습니다.');
+    } finally {
+      setActionBusy(null);
+    }
+  };
+
+  const handleCommitRun = async (run: OrchestrationRun) => {
+    setActionBusy('commit');
+    setActionError(null);
+    try {
+      await api.orchestration.commit(run.projectId, run.id);
+      await refreshAll();
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : '로컬 브랜치 커밋에 실패했습니다.');
+    } finally {
+      setActionBusy(null);
+    }
+  };
+
+  const handleReworkRun = async (run: OrchestrationRun, feedback?: string) => {
+    setActionBusy('rework');
+    setActionError(null);
+    try {
+      await api.orchestration.rework(run.projectId, run.id, feedback);
+      await refreshAll();
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : '재작업 요청에 실패했습니다.');
+    } finally {
+      setActionBusy(null);
+    }
+  };
+
+  const handleCancelRun = async (run: OrchestrationRun) => {
+    setActionBusy('cancel');
+    setActionError(null);
+    try {
+      await api.orchestration.cancel(run.projectId, run.id);
+      await refreshAll();
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : '작업을 중단하지 못했습니다.');
+    } finally {
+      setActionBusy(null);
+    }
+  };
+
+  const handleSaveReport = async (run: OrchestrationRun) => {
+    setActionBusy('save-report');
+    setActionError(null);
+    try {
+      const res = await api.orchestration.saveReport(run.projectId, run.id);
+      setReportSavedTitle(res.item.title);
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : '보고서를 저장하지 못했습니다.');
+    } finally {
+      setActionBusy(null);
+    }
+  };
+
+  const handleSaveRoleSettings = async (next: OrchestrationSettings) => {
+    setRoleSaving(true);
+    setRoleError(null);
+    try {
+      await api.orchestration.updateSettings(next);
+      await queryClient.invalidateQueries({ queryKey: ['workspace-sessions'] });
+      setRoleSettingsOpen(false);
+    } catch (error) {
+      setRoleError(error instanceof Error ? error.message : '설정을 저장하지 못했습니다.');
+    } finally {
+      setRoleSaving(false);
+    }
+  };
+
+  const activeKind: 'new' | 'orchestration' | 'chat' = activeSession ? activeSession.kind : 'new';
+  const missingWorkspaceSession = Boolean(workspaceSession && sessionsQuery.isSuccess && !activeSession);
+
+  return (
+    <div className="flex h-full w-full overflow-hidden bg-[var(--ws-main-bg)] text-[var(--fg)]">
+      <WorkspaceSidebar
+        groups={projectGroups}
+        selectedProjectId={effectiveProject?.id ?? null}
+        activeSessionKey={activeSessionKey}
+        searchQuery={searchQuery}
+        onSearchChange={setSearchQuery}
+        onSelectSession={handleSelectSession}
+        onNewSession={handleNewSession}
+        onRenameSession={handleRenameSession}
+        onDeleteSession={handleDeleteSession}
+        onOpenRoleSettings={() => {
+          setRoleError(null);
+          setRoleSettingsOpen(true);
+        }}
+        onOpenAppSettings={openAppSettings}
+        onBackToMap={() => goSpace('solar')}
+        onBackToHeadquarters={() => goSpace('headquarters')}
+        mobileOpen={mobileSidebarOpen}
+        onCloseMobile={() => setMobileSidebarOpen(false)}
+      />
+
+      <main className="flex min-w-0 flex-1 flex-col bg-[var(--ws-main-bg)]">
+        <WorkspaceTopBar
+          projectName={effectiveProject?.name ?? ''}
+          session={activeSession}
+          onOpenMobileSidebar={() => setMobileSidebarOpen(true)}
+        />
+
+        {missingWorkspaceSession ? (
+          <div className="mx-auto mt-3 flex w-full max-w-[760px] items-center justify-between gap-3 rounded-xl border border-[var(--line-2)] bg-[var(--bg-1)] px-4 py-2.5 text-[12.5px]">
+            <span className="text-[var(--fg-2)]">요청한 작업 세션을 찾을 수 없습니다. 삭제되었거나 잘못된 세션 주소입니다.</span>
+            <button
+              type="button"
+              className="btn shrink-0"
+              onClick={() => openWorkspace(effectiveProject?.slug ?? null, null)}
+            >
+              새 작업으로 이동
+            </button>
+          </div>
+        ) : null}
+
+        <ConversationThread
+          projects={projects}
+          selectedProject={effectiveProject}
+          onSelectProject={(projectId) => {
+            setFallbackProjectId(projectId);
+            const slug = projects.find((p) => p.id === projectId)?.slug ?? null;
+            openWorkspace(slug, null);
+            pickStation(projectId, null);
+          }}
+          activeKind={activeKind}
+          orchDetail={orchDetailQuery.data ?? null}
+          orchLoading={orchDetailQuery.isLoading}
+          chatDetail={chatDetailQuery.data ?? null}
+          chatLoading={chatDetailQuery.isLoading}
+          actionBusy={actionBusy}
+          actionError={actionError}
+          reportSavedTitle={reportSavedTitle}
+          onPickStarter={(starter) => setPrompt(starter)}
+          onApprovePlan={handleApprovePlan}
+          onCommitRun={handleCommitRun}
+          onReworkRun={handleReworkRun}
+          onCancelRun={handleCancelRun}
+          onSaveReport={handleSaveReport}
+        />
+
+        <PromptComposer
+          prompt={prompt}
+          onPromptChange={setPrompt}
+          mode={mode}
+          onModeChange={setMode}
+          model={selectedModel}
+          onModelChange={setSelectedModel}
+          verifyCommand={verifyCommand}
+          onVerifyCommandChange={setVerifyCommand}
+          availableTools={availableTools}
+          supportedModels={supportedModels}
+          settings={settings}
+          activeSession={activeSession}
+          canRunProject={Boolean(effectiveProject?.canRun)}
+          isSubmitting={submitting}
+          isExecuting={activeExecuting}
+          onSubmit={() => void handleSubmit()}
+          onCancel={() => void handleCancelActive()}
+          onOpenRoleSettings={() => {
+            setRoleError(null);
+            setRoleSettingsOpen(true);
+          }}
+        />
+      </main>
+
+      <RoleSettingsModal
+        open={roleSettingsOpen}
+        settings={settings}
+        supportedModels={supportedModels}
+        availableTools={availableTools}
+        saving={roleSaving}
+        error={roleError}
+        onSave={handleSaveRoleSettings}
+        onClose={() => setRoleSettingsOpen(false)}
+      />
+    </div>
+  );
+};

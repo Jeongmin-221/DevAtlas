@@ -6,9 +6,14 @@ import {
   type CodeEdgeKind,
 } from '@devatlas/shared';
 import type { CoreContext } from '@devatlas/core';
-import { requireScope } from '../auth-middleware.js';
+import { requireScope, resolveRegisteredDevice } from '../auth-middleware.js';
+import type { DeviceConnectionRegistry } from '../device-connections.js';
 
-export function registerAnalysisRoutes(app: FastifyInstance, core: CoreContext): void {
+export function registerAnalysisRoutes(
+  app: FastifyInstance,
+  core: CoreContext,
+  deviceConnections?: DeviceConnectionRegistry,
+): void {
   app.post<{ Params: { projectId: string }; Querystring: { sync?: string } }>(
     '/api/v1/projects/:projectId/analyze',
     { preHandler: requireScope(core, 'write') },
@@ -195,16 +200,35 @@ export function registerAnalysisRoutes(app: FastifyInstance, core: CoreContext):
         return reply;
       }
 
+      const device = resolveRegisteredDevice(req, core);
+      let closed = false;
+      let unregisterConn: (() => void) | undefined;
+      const closeStream = () => {
+        if (closed) return;
+        closed = true;
+        unsubscribe();
+        unregisterConn?.();
+        try {
+          reply.raw.end();
+        } catch {
+          // ignore
+        }
+      };
+
       const unsubscribe = core.jobs.subscribe(job.id, (event) => {
+        if (closed) return;
         send(event);
         if (['completed', 'failed', 'interrupted'].includes(event.job.status)) {
-          unsubscribe();
-          reply.raw.end();
+          closeStream();
         }
       });
 
+      if (device && deviceConnections) {
+        unregisterConn = deviceConnections.register(device.id, closeStream);
+      }
+
       req.raw.on('close', () => {
-        unsubscribe();
+        closeStream();
       });
 
       return reply;

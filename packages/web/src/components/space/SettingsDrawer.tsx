@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { FolderPlus, LogOut, X } from 'lucide-react';
 import { api, type AuthMeResponse } from '../../api/client';
+import { DevicesSettingsSection } from '../../features/devices/DevicesSettingsSection';
 import { TokensView } from '../../features/tokens/TokensView';
 import { useWorkspaceStore, type SettingsSection } from '../../stores/workspace';
 import { useIsMobile } from './primitives';
@@ -30,11 +31,18 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ auth, isAdmin })
   const openSettings = useWorkspaceStore((s) => s.openSettings);
   const close = useWorkspaceStore((s) => s.closeSettings);
   const mobile = useIsMobile();
+  const deviceStatus = useQuery({
+    queryKey: ['device-status'],
+    queryFn: () => api.devices.status(),
+    enabled: open,
+  });
+  const deviceAuthEnabled = auth.deviceAuthEnabled ?? deviceStatus.data?.enabled ?? true;
 
   if (!open) return null;
 
   const sections: Array<{ id: SettingsSection; label: string }> = [
     { id: 'general', label: '일반' },
+    ...(deviceAuthEnabled ? [{ id: 'devices' as const, label: '기기 관리' }] : []),
     { id: 'display', label: '화면 · 그래픽' },
     ...(isAdmin ? [{ id: 'tokens' as const, label: '토큰 · MCP' }] : []),
     { id: 'server', label: '서버 · Tailnet' },
@@ -111,6 +119,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ auth, isAdmin })
                 )}
               </div>
               {current === 'general' && <GeneralSection auth={auth} isAdmin={isAdmin} />}
+              {current === 'devices' && <DevicesSettingsSection />}
               {current === 'display' && <DisplaySection />}
               {current === 'server' && <ServerSection auth={auth} />}
             </div>

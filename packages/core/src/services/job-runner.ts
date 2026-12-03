@@ -155,7 +155,7 @@ export class JobRunner {
   private async execute(jobId: string): Promise<void> {
     if (this.closed) return;
     const job = this.getById(jobId);
-    if (!job) return;
+    if (!job || job.status === 'interrupted') return;
 
     const handler = this.handlers.get(job.type);
     if (!handler) {
@@ -171,11 +171,20 @@ export class JobRunner {
     try {
       const result = await handler(this.getById(jobId)!, (progress, message) => {
         const clamped = Math.min(99, Math.max(5, Math.round(progress)));
+        if (this.getById(jobId)?.status === 'interrupted') return;
         this.updateJob(jobId, { status: 'running', progress: clamped }, message);
       });
+      if (this.getById(jobId)?.status === 'interrupted') return;
       this.updateJob(jobId, { status: 'completed', progress: 100, result }, '작업이 완료되었습니다.');
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
+      const isCancelled =
+        this.getById(jobId)?.status === 'interrupted' ||
+        (err instanceof Error && err.name === 'RunCancelledError');
+      if (isCancelled) {
+        this.updateJob(jobId, { status: 'interrupted', errorMessage: message || '사용자가 작업을 중단했습니다.' }, message);
+        return;
+      }
       this.updateJob(jobId, { status: 'failed', errorMessage: message }, `오류: ${message}`);
     }
   }

@@ -1,6 +1,7 @@
 import { loadAppConfig, type AppConfig } from './config.js';
 import { AnalysisService } from './services/analysis-service.js';
 import { AuthService } from './services/auth-service.js';
+import { DeviceAuthService } from './services/device-auth-service.js';
 import { CodeGraphService } from './services/code-graph-service.js';
 import { CodeWorldService } from './services/code-world-service.js';
 import { GitActivityService } from './services/git-activity-service.js';
@@ -8,6 +9,7 @@ import { JobRunner } from './services/job-runner.js';
 import { WorkSessionService } from './services/work-session-service.js';
 import { KnowledgeService } from './services/knowledge-service.js';
 import { LinkService } from './services/link-service.js';
+import { OrchestrationService } from './services/orchestration-service.js';
 import { ProjectService } from './services/project-service.js';
 import { SearchService } from './services/search-service.js';
 import { SolarSystemService } from './services/solar-system-service.js';
@@ -20,6 +22,7 @@ export interface CoreContext {
   database: DevAtlasDatabase;
   artifacts: ArtifactStore;
   auth: AuthService;
+  devices: DeviceAuthService;
   projects: ProjectService;
   search: SearchService;
   links: LinkService;
@@ -32,6 +35,7 @@ export interface CoreContext {
   jobs: JobRunner;
   git: GitActivityService;
   analysis: AnalysisService;
+  orchestration: OrchestrationService;
   bootstrapTokenGenerated: string | null;
   close: () => void;
 }
@@ -51,6 +55,7 @@ export function createCoreContext(
 
   const artifacts = new ArtifactStore(config.artifactsDir);
   const auth = new AuthService(database);
+  const devices = new DeviceAuthService(database);
   const projects = new ProjectService(database, config);
   const search = new SearchService(database);
   const links = new LinkService(database);
@@ -63,6 +68,10 @@ export function createCoreContext(
   const jobs = new JobRunner(database);
   const git = new GitActivityService(config);
   const analysis = new AnalysisService(projects, codeGraph, codeWorld, solarSystem, knowledge, wiki, jobs, database);
+  const orchestration = new OrchestrationService(database, projects, knowledge);
+  if (!options?.skipRecovery) {
+    orchestration.recoverInterruptedRuns();
+  }
 
   let bootstrapTokenGenerated: string | null = null;
   if (config.bootstrapToken) {
@@ -78,6 +87,7 @@ export function createCoreContext(
     database,
     artifacts,
     auth,
+    devices,
     projects,
     search,
     links,
@@ -90,6 +100,7 @@ export function createCoreContext(
     jobs,
     git,
     analysis,
+    orchestration,
     bootstrapTokenGenerated,
     close: () => { jobs.close(); database.checkpointAndClose(); },
   };

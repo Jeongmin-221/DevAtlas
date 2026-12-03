@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { useMutation, useQueries, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, Box, ChevronDown, Layers, List, Plus, Search } from 'lucide-react';
-import { PERSONAL_LIBRARY_PROJECT_ID, type KnowledgeItem, type KnowledgeType } from '@devatlas/shared';
+import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
+import { ArrowLeft, Box, Check, ChevronDown, Layers, List, Pencil, Plus, Search, Trash2, X } from 'lucide-react';
+import { PERSONAL_LIBRARY_PROJECT_ID, type KnowledgeItem, type KnowledgeType, type UpdateLibraryLayoutLabelsInput } from '@devatlas/shared';
 import { api } from '../../api/client';
 import { relativeTime, useIsMobile } from '../../components/space/primitives';
 import { isEditableEventTarget, isPlainEscapeEvent } from '../../components/space/escape-navigation';
@@ -9,18 +9,73 @@ import { PERSONAL_LIBRARY_QUERY, toProjectMeta, useProjectMetas, type ProjectMet
 import { useWorkspaceStore } from '../../stores/workspace';
 import { KnowledgeDocSheet, type DocSheetState } from './KnowledgeDocSheet';
 import { KnowledgeLibrary3D } from './KnowledgeLibrary3D';
-import { LIBRARY_FLOOR_CONFIG, populateKnowledgeLibrary } from './knowledge-library-model';
+import {
+  LIBRARY_FLOOR_CONFIG,
+  applyAddCustomWing,
+  applyDeleteCustomWing,
+  applyFloorRename,
+  applyWingRename,
+  populateKnowledgeLibrary,
+  resolveLibraryFloorConfig,
+} from './knowledge-library-model';
 import { KNOWLEDGE_STATUSES, KNOWLEDGE_TYPES, locateInLibrary, typeMeta } from './knowledge-meta';
 
 const DEVELOPMENT_FILTER = '_development';
+const MAIN_LIBRARY_LAYOUT_QUERY = ['library-layout', 'main'] as const;
 
 export const LibrarySpace: React.FC = () => {
   const metas = useProjectMetas();
   const queryClient = useQueryClient();
   const mobile = useIsMobile();
   const librarySlug = useWorkspaceStore((s) => s.libraryProjectSlug);
+  const isMainLibrary = !librarySlug;
   const libraryProject = librarySlug ? metas.bySlug.get(librarySlug) : null;
   const [projectFilter, setProjectFilter] = useState<string | null>(null);
+  const [listEditingFloor, setListEditingFloor] = useState<{ floorNumber: number; code: string; title: string; area: 'sidebar' | 'section' } | null>(null);
+  const [listEditingWing, setListEditingWing] = useState<{ wingId: string; label: string; area: 'sidebar' | 'section' } | null>(null);
+  const [listAddingWing, setListAddingWing] = useState<{ floorNumber: number; label: string } | null>(null);
+
+  // 중앙본부 메인 도서관에 한해 사용자 정의 층 단위·층 이름·서재 이름을 조회/저장한다.
+  const layoutQuery = useQuery({
+    queryKey: MAIN_LIBRARY_LAYOUT_QUERY,
+    queryFn: api.library.getLayout,
+    enabled: isMainLibrary,
+  });
+  const saveLayoutMutation = useMutation({
+    mutationFn: (input: UpdateLibraryLayoutLabelsInput) => api.library.updateLayout(input),
+    onSuccess: (result) => {
+      queryClient.setQueryData(MAIN_LIBRARY_LAYOUT_QUERY, result);
+    },
+  });
+  const floorConfig = useMemo(
+    () => (isMainLibrary ? resolveLibraryFloorConfig(layoutQuery.data?.labels) : LIBRARY_FLOOR_CONFIG),
+    [isMainLibrary, layoutQuery.data?.labels],
+  );
+
+  const handleRenameFloor = (floorNumber: number, next: { code: string; title: string }) => {
+    if (!isMainLibrary) return;
+    const payload = applyFloorRename(layoutQuery.data?.labels, floorNumber, next);
+    saveLayoutMutation.mutate(payload);
+  };
+
+  const handleRenameWing = (wingId: string, label: string) => {
+    if (!isMainLibrary) return;
+    const payload = applyWingRename(layoutQuery.data?.labels, wingId, label);
+    saveLayoutMutation.mutate(payload);
+  };
+
+  const handleAddWing = (floorNumber: number, label: string) => {
+    if (!isMainLibrary) return;
+    const payload = applyAddCustomWing(layoutQuery.data?.labels, floorNumber, label);
+    saveLayoutMutation.mutate(payload);
+  };
+
+  const handleDeleteWing = (wingId: string) => {
+    if (!isMainLibrary) return;
+    const payload = applyDeleteCustomWing(layoutQuery.data?.labels, wingId);
+    saveLayoutMutation.mutate(payload);
+    if (wingFilter === wingId) setWingFilter(null);
+  };
   const selectedKnowledgeId = useWorkspaceStore((s) => s.selectedKnowledgeId);
   const selectKnowledge = useWorkspaceStore((s) => s.selectKnowledge);
   const pendingNewKnowledgeRef = useWorkspaceStore((s) => s.pendingNewKnowledgeRef);
@@ -28,10 +83,17 @@ export const LibrarySpace: React.FC = () => {
   const selectedProjectSlug = useWorkspaceStore((s) => s.selectedProjectSlug);
   const returnFromLibrary = useWorkspaceStore((s) => s.returnFromLibrary);
 
-  const [mode, setMode] = useState<'3d' | 'list'>('3d');
+  const mode = useWorkspaceStore((s) => s.libraryViewMode);
+  const setMode = useWorkspaceStore((s) => s.setLibraryViewMode);
   const [query, setQuery] = useState('');
-  const [creating, setCreating] = useState<{ project: ProjectMeta | null; linkedCodeKey?: string } | null>(null);
-  const [floorFilter, setFloorFilter] = useState<number | null>(null);
+  const [creating, setCreating] = useState<{
+    project: ProjectMeta | null;
+    linkedCodeKey?: string;
+    initialFloor?: number;
+    initialWingId?: string;
+  } | null>(null);
+  const floorFilter = useWorkspaceStore((s) => s.libraryFloor);
+  const setFloorFilter = useWorkspaceStore((s) => s.setLibraryFloor);
   const [wingFilter, setWingFilter] = useState<string | null>(null);
   const [typeFilter, setTypeFilter] = useState<KnowledgeType | null>(null);
   const [statusFilter, setStatusFilter] = useState<string | null>(null);
@@ -96,16 +158,16 @@ export const LibrarySpace: React.FC = () => {
         if (typeFilter && item.type !== typeFilter) return false;
         if (statusFilter && item.status !== statusFilter) return false;
         if (floorFilter || wingFilter) {
-          const location = locateInLibrary(item);
+          const location = locateInLibrary(item, floorConfig);
           if (floorFilter && location?.floor !== floorFilter) return false;
           if (wingFilter && location?.wingId !== wingFilter) return false;
         }
         return true;
       }),
-    [filtered, typeFilter, statusFilter, floorFilter, wingFilter],
+    [filtered, typeFilter, statusFilter, floorFilter, wingFilter, floorConfig],
   );
-  const listFloors = useMemo(() => populateKnowledgeLibrary(listRows.map(({ item }) => item)), [listRows]);
-  const filteredFloor = LIBRARY_FLOOR_CONFIG.find((floor) => floor.floorNumber === floorFilter);
+  const listFloors = useMemo(() => populateKnowledgeLibrary(listRows.map(({ item }) => item), floorConfig), [listRows, floorConfig]);
+  const filteredFloor = floorConfig.find((floor) => floor.floorNumber === floorFilter);
   const selectFloor = (floor: number | null) => {
     setFloorFilter(floor);
     setWingFilter(null);
@@ -121,16 +183,29 @@ export const LibrarySpace: React.FC = () => {
 
   const openEntry = selectedKnowledgeId ? all.find((x) => x.item.id === selectedKnowledgeId) ?? null : null;
   const sheet: DocSheetState | null = creating
-    ? { mode: 'create', project: creating.project, linkedCodeKey: creating.linkedCodeKey }
+    ? {
+        mode: 'create',
+        project: creating.project,
+        linkedCodeKey: creating.linkedCodeKey,
+        initialFloor: creating.initialFloor,
+        initialWingId: creating.initialWingId,
+      }
     : openEntry
       ? { mode: 'view', item: openEntry.item, project: openEntry.project }
       : null;
 
+  const pendingCreateTarget = React.useRef<{ floorNumber?: number; wingId?: string }>({});
   const ensurePersonal = useMutation({
     mutationFn: api.library.ensurePersonal,
     onSuccess: (result) => {
       queryClient.setQueryData(PERSONAL_LIBRARY_QUERY, result);
-      setCreating({ project: toProjectMeta(result.project) });
+      const target = pendingCreateTarget.current;
+      pendingCreateTarget.current = {};
+      setCreating({
+        project: toProjectMeta(result.project),
+        initialFloor: target.floorNumber,
+        initialWingId: target.wingId,
+      });
     },
   });
   const personalProject = metas.byId.get(PERSONAL_LIBRARY_PROJECT_ID);
@@ -139,23 +214,29 @@ export const LibrarySpace: React.FC = () => {
   const editableProjects = !creating ? scopedProjects
     : fixedStorage && creating.project ? [creating.project]
       : projectFilter === DEVELOPMENT_FILTER ? developmentProjects : metas.list;
-  const startNew = () => {
+  const startNewWithTarget = (initial?: { floorNumber?: number; wingId?: string }) => {
+    const initialFloor = initial?.floorNumber ?? floorFilter ?? undefined;
+    const initialWingId = initial?.wingId ?? wingFilter ?? undefined;
     if (librarySlug) {
-      if (libraryProject) setCreating({ project: libraryProject });
+      if (libraryProject) setCreating({ project: libraryProject, initialFloor, initialWingId });
       return;
     }
     if (!projectFilter || projectFilter === PERSONAL_LIBRARY_PROJECT_ID) {
-      if (personalProject) setCreating({ project: personalProject });
-      else ensurePersonal.mutate();
+      if (personalProject) setCreating({ project: personalProject, initialFloor, initialWingId });
+      else {
+        pendingCreateTarget.current = { floorNumber: initialFloor, wingId: initialWingId };
+        ensurePersonal.mutate();
+      }
       return;
     }
     const target = projectFilter === DEVELOPMENT_FILTER ? developmentProjects[0] : metas.bySlug.get(projectFilter);
-    if (target) setCreating({ project: target });
+    if (target) setCreating({ project: target, initialFloor, initialWingId });
   };
+  const startNew = () => startNewWithTarget();
   const createDisabled = ensurePersonal.isPending || Boolean(librarySlug && !libraryProject)
     || (projectFilter === DEVELOPMENT_FILTER && developmentProjects.length === 0);
 
-  // Esc = 프로젝트 드롭다운 닫기 → (목록 모드: 이전 공간으로 복귀; 3D 모드는 KnowledgeLibrary3D에서 층 닫기 → 이전 공간)
+  // Esc = 프로젝트 드롭다운 닫기 → (목록 모드: 인라인 편집 취소 → 이전 공간으로 복귀; 3D 모드는 KnowledgeLibrary3D에서 처리)
   useEffect(() => {
     if (sheet) return;
     const onEscape = (event: KeyboardEvent) => {
@@ -167,13 +248,20 @@ export const LibrarySpace: React.FC = () => {
         return;
       }
       if (mode !== 'list') return;
+      if (listEditingFloor || listEditingWing || listAddingWing) {
+        event.preventDefault();
+        setListEditingFloor(null);
+        setListEditingWing(null);
+        setListAddingWing(null);
+        return;
+      }
       if (isEditableEventTarget(event.target)) return;
       event.preventDefault();
       returnFromLibrary();
     };
     window.addEventListener('keydown', onEscape);
     return () => window.removeEventListener('keydown', onEscape);
-  }, [mode, projectMenuOpen, returnFromLibrary, sheet]);
+  }, [listAddingWing, listEditingFloor, listEditingWing, mode, projectMenuOpen, returnFromLibrary, sheet]);
 
   const projectRows = [
     { slug: null as string | null, name: '전체 자료', color: 'transparent', n: all.length },
@@ -293,25 +381,243 @@ export const LibrarySpace: React.FC = () => {
       <div className="mx-auto flex h-full max-w-[1180px] gap-4 px-3.5">
         {!mobile && (
           <aside className="w-[230px] shrink-0 overflow-y-auto" aria-label="필터">
-            {filterGroup(
-              '층 · 분류',
-              [{ key: 'all', label: '모든 층', on: floorFilter === null, onClick: () => selectFloor(null) }].concat(
-                [...LIBRARY_FLOOR_CONFIG].reverse().map((f) => ({
-                  key: f.code,
-                  label: `${f.code} ${f.title}`,
-                  on: floorFilter === f.floorNumber,
-                  onClick: () => selectFloor(f.floorNumber),
-                  color: f.accentColor,
-                })),
-              ),
+            <div className="flex flex-col gap-px">
+              <div className="sec px-2 pb-1 pt-3">층 · 분류</div>
+              <button
+                type="button"
+                className={`ni ${floorFilter === null ? 'on' : ''}`}
+                style={{ height: 28 }}
+                onClick={() => selectFloor(null)}
+                aria-pressed={floorFilter === null}
+              >
+                <span className="min-w-0 flex-1 truncate">모든 층</span>
+              </button>
+              {[...floorConfig].reverse().map((f) => {
+                const isEditing = listEditingFloor?.area === 'sidebar' && listEditingFloor.floorNumber === f.floorNumber;
+                if (isEditing && listEditingFloor) {
+                  return (
+                    <form
+                      key={f.floorNumber}
+                      className="flex items-center gap-1 px-1 py-0.5"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        handleRenameFloor(listEditingFloor.floorNumber, { code: listEditingFloor.code, title: listEditingFloor.title });
+                        setListEditingFloor(null);
+                      }}
+                    >
+                      <input
+                        className="lib-inline-input mono"
+                        style={{ width: 42 }}
+                        maxLength={16}
+                        aria-label={`${f.floorNumber}층 단위`}
+                        value={listEditingFloor.code}
+                        onChange={(e) => setListEditingFloor({ ...listEditingFloor, code: e.target.value })}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Escape' && !e.nativeEvent.isComposing) {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setListEditingFloor(null);
+                          }
+                        }}
+                      />
+                      <input
+                        autoFocus
+                        className="lib-inline-input min-w-0 flex-1"
+                        maxLength={60}
+                        aria-label={`${f.floorNumber}층 이름`}
+                        value={listEditingFloor.title}
+                        onChange={(e) => setListEditingFloor({ ...listEditingFloor, title: e.target.value })}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Escape' && !e.nativeEvent.isComposing) {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setListEditingFloor(null);
+                          }
+                        }}
+                      />
+                      <button type="submit" className="btn ghost ic h-6 w-6 shrink-0" aria-label="저장">
+                        <Check className="h-3.5 w-3.5" />
+                      </button>
+                      <button type="button" className="btn ghost ic h-6 w-6 shrink-0" aria-label="취소" onClick={() => setListEditingFloor(null)}>
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </form>
+                  );
+                }
+                return (
+                  <div key={f.floorNumber} className="lib-inline-host flex items-center">
+                    <button
+                      type="button"
+                      className={`ni min-w-0 flex-1 ${floorFilter === f.floorNumber ? 'on' : ''}`}
+                      style={{ height: 28 }}
+                      onClick={() => selectFloor(f.floorNumber)}
+                      aria-pressed={floorFilter === f.floorNumber}
+                    >
+                      <span className="dot" style={{ background: f.accentColor }} />
+                      <span className="min-w-0 flex-1 truncate">{f.code} {f.title}</span>
+                    </button>
+                    {isMainLibrary && (
+                      <button
+                        type="button"
+                        className="lib-rename-btn"
+                        aria-label={`${f.code} ${f.title} 이름 바꾸기`}
+                        title="층 단위 · 이름 바꾸기"
+                        onClick={() => {
+                          setListEditingWing(null);
+                          setListEditingFloor({ floorNumber: f.floorNumber, code: f.code, title: f.title, area: 'sidebar' });
+                        }}
+                      >
+                        <Pencil className="h-3 w-3" />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+            {filteredFloor && (
+              <div className="flex flex-col gap-px">
+                <div className="sec px-2 pb-1 pt-3">서재</div>
+                <button
+                  type="button"
+                  className={`ni ${wingFilter === null ? 'on' : ''}`}
+                  style={{ height: 28 }}
+                  onClick={() => setWingFilter(null)}
+                  aria-pressed={wingFilter === null}
+                >
+                  <span className="min-w-0 flex-1 truncate">모든 서재</span>
+                </button>
+                {filteredFloor.wings.map((w) => {
+                  const isEditing = listEditingWing?.area === 'sidebar' && listEditingWing.wingId === w.id;
+                  if (isEditing && listEditingWing) {
+                    return (
+                      <form
+                        key={w.id}
+                        className="flex items-center gap-1 px-1 py-0.5"
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          handleRenameWing(listEditingWing.wingId, listEditingWing.label);
+                          setListEditingWing(null);
+                        }}
+                      >
+                        <input
+                          autoFocus
+                          className="lib-inline-input min-w-0 flex-1"
+                          maxLength={60}
+                          aria-label="서재 이름"
+                          value={listEditingWing.label}
+                          onChange={(e) => setListEditingWing({ ...listEditingWing, label: e.target.value })}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Escape' && !e.nativeEvent.isComposing) {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              setListEditingWing(null);
+                            }
+                          }}
+                        />
+                        <button type="submit" className="btn ghost ic h-6 w-6 shrink-0" aria-label="저장">
+                          <Check className="h-3.5 w-3.5" />
+                        </button>
+                        <button type="button" className="btn ghost ic h-6 w-6 shrink-0" aria-label="취소" onClick={() => setListEditingWing(null)}>
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </form>
+                    );
+                  }
+                  return (
+                    <div key={w.id} className="lib-inline-host flex items-center">
+                      <button
+                        type="button"
+                        className={`ni min-w-0 flex-1 ${wingFilter === w.id ? 'on' : ''}`}
+                        style={{ height: 28 }}
+                        onClick={() => setWingFilter(w.id)}
+                        aria-pressed={wingFilter === w.id}
+                      >
+                        <span className="dot" style={{ background: w.color }} />
+                        <span className="min-w-0 flex-1 truncate">{w.label}</span>
+                      </button>
+                      {isMainLibrary && (
+                        <button
+                          type="button"
+                          className="lib-rename-btn"
+                          aria-label={`${w.label} 서재 이름 바꾸기`}
+                          title="서재 이름 바꾸기"
+                          onClick={() => {
+                            setListEditingFloor(null);
+                            setListEditingWing({ wingId: w.id, label: w.label, area: 'sidebar' });
+                          }}
+                        >
+                          <Pencil className="h-3 w-3" />
+                        </button>
+                      )}
+                      {isMainLibrary && w.isCustom && (
+                        <button
+                          type="button"
+                          className="lib-rename-btn"
+                          aria-label={`${w.label} 서재 삭제`}
+                          title="커스텀 서재 삭제"
+                          onClick={() => {
+                            if (window.confirm(`"${w.label}" 서재를 삭제할까요? (안에 있던 자료는 삭제되지 않고 기타 문서로 이동합니다.)`)) {
+                              handleDeleteWing(w.id);
+                            }
+                          }}
+                        >
+                          <Trash2 className="h-3 w-3 text-[var(--err)]" />
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+                {isMainLibrary && filteredFloor && (
+                  listAddingWing?.floorNumber === filteredFloor.floorNumber ? (
+                    <form
+                      className="mt-1 flex items-center gap-1"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        if (listAddingWing.label.trim()) {
+                          handleAddWing(filteredFloor.floorNumber, listAddingWing.label);
+                          setListAddingWing(null);
+                        }
+                      }}
+                    >
+                      <input
+                        autoFocus
+                        className="lib-inline-input min-w-0 flex-1"
+                        maxLength={60}
+                        placeholder="새 서재 이름"
+                        aria-label="새 서재 이름"
+                        value={listAddingWing.label}
+                        onChange={(e) => setListAddingWing({ ...listAddingWing, label: e.target.value })}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Escape' && !e.nativeEvent.isComposing) {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setListAddingWing(null);
+                          }
+                        }}
+                      />
+                      <button type="submit" className="btn ghost ic h-6 w-6 shrink-0" aria-label="추가">
+                        <Check className="h-3.5 w-3.5" />
+                      </button>
+                      <button type="button" className="btn ghost ic h-6 w-6 shrink-0" aria-label="취소" onClick={() => setListAddingWing(null)}>
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </form>
+                  ) : (
+                    <button
+                      type="button"
+                      className="ni mt-0.5 text-[12px] text-[var(--fg-2)]"
+                      onClick={() => {
+                        setListEditingFloor(null);
+                        setListEditingWing(null);
+                        setListAddingWing({ floorNumber: filteredFloor.floorNumber, label: '' });
+                      }}
+                    >
+                      <Plus className="h-3.5 w-3.5" /> 서재 추가
+                    </button>
+                  )
+                )}
+              </div>
             )}
-            {filteredFloor && filterGroup('구획', [
-              { key: 'all', label: '모든 구획', on: wingFilter === null, onClick: () => setWingFilter(null) },
-              ...filteredFloor.wings.map((w) => ({
-                key: w.id, label: w.label, color: w.color,
-                on: wingFilter === w.id, onClick: () => setWingFilter(w.id),
-              })),
-            ])}
             {filterGroup(
               '유형',
               [{ key: 'all', label: '모든 유형', on: typeFilter === null, onClick: () => setTypeFilter(null) }].concat(
@@ -331,8 +637,8 @@ export const LibrarySpace: React.FC = () => {
             {mobile ? (
               <select className="field" style={{ width: 'auto' }} aria-label="층 필터" value={floorFilter ?? ''} onChange={(e) => selectFloor(e.target.value ? Number(e.target.value) : null)}>
                 <option value="">모든 층</option>
-                {[...LIBRARY_FLOOR_CONFIG].reverse().map((f) => (
-                  <option key={f.code} value={f.floorNumber}>
+                {[...floorConfig].reverse().map((f) => (
+                  <option key={f.floorNumber} value={f.floorNumber}>
                     {f.code} {f.title}
                   </option>
                 ))}
@@ -362,13 +668,126 @@ export const LibrarySpace: React.FC = () => {
             {!loading && listRows.length === 0 && <p className="dim m-0 p-4 text-xs">조건에 맞는 지식이 없습니다.</p>}
             {listFloors.filter((floor) => floor.totalCount > 0).map((floor) => (
               <section key={floor.floorNumber} className="border-b border-[var(--line)] px-3.5 py-3">
-                <h2 className="m-0 flex items-center gap-2 text-sm font-semibold">
-                  <span style={{ color: floor.accentColor }}>{floor.code}</span> {floor.title}
-                  <span className="dim text-xs font-normal">{floor.totalCount}건</span>
-                </h2>
+                {listEditingFloor?.area === 'section' && listEditingFloor.floorNumber === floor.floorNumber ? (
+                  <form
+                    className="mb-1 flex items-center gap-1.5"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      handleRenameFloor(listEditingFloor.floorNumber, { code: listEditingFloor.code, title: listEditingFloor.title });
+                      setListEditingFloor(null);
+                    }}
+                  >
+                    <input
+                      className="lib-inline-input mono"
+                      style={{ width: 54 }}
+                      maxLength={16}
+                      aria-label={`${floor.floorNumber}층 단위`}
+                      value={listEditingFloor.code}
+                      onChange={(e) => setListEditingFloor({ ...listEditingFloor, code: e.target.value })}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Escape' && !e.nativeEvent.isComposing) {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setListEditingFloor(null);
+                        }
+                      }}
+                    />
+                    <input
+                      autoFocus
+                      className="lib-inline-input"
+                      style={{ width: 180 }}
+                      maxLength={60}
+                      aria-label={`${floor.floorNumber}층 이름`}
+                      value={listEditingFloor.title}
+                      onChange={(e) => setListEditingFloor({ ...listEditingFloor, title: e.target.value })}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Escape' && !e.nativeEvent.isComposing) {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setListEditingFloor(null);
+                        }
+                      }}
+                    />
+                    <button type="submit" className="btn ghost ic h-7 w-7" aria-label="저장">
+                      <Check className="h-3.5 w-3.5" />
+                    </button>
+                    <button type="button" className="btn ghost ic h-7 w-7" aria-label="취소" onClick={() => setListEditingFloor(null)}>
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </form>
+                ) : (
+                  <h2 className="lib-inline-host m-0 flex items-center gap-2 text-sm font-semibold">
+                    <span style={{ color: floor.accentColor }}>{floor.code}</span> {floor.title}
+                    {isMainLibrary && (
+                      <button
+                        type="button"
+                        className="lib-rename-btn"
+                        aria-label={`${floor.code} ${floor.title} 이름 바꾸기`}
+                        title="층 단위 · 이름 바꾸기"
+                        onClick={() => {
+                          setListEditingWing(null);
+                          setListEditingFloor({ floorNumber: floor.floorNumber, code: floor.code, title: floor.title, area: 'section' });
+                        }}
+                      >
+                        <Pencil className="h-3 w-3" />
+                      </button>
+                    )}
+                    <span className="dim text-xs font-normal">{floor.totalCount}건</span>
+                  </h2>
+                )}
                 {floor.wings.filter((wing) => wing.items.length > 0).map((wing) => (
                   <div key={wing.id} className="mt-2">
-                    <h3 className="dim mx-1 my-1 text-xs font-semibold">{wing.label} · {wing.items.length}건</h3>
+                    {listEditingWing?.area === 'section' && listEditingWing.wingId === wing.id ? (
+                      <form
+                        className="mx-1 my-1 flex items-center gap-1"
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          handleRenameWing(listEditingWing.wingId, listEditingWing.label);
+                          setListEditingWing(null);
+                        }}
+                      >
+                        <input
+                          autoFocus
+                          className="lib-inline-input"
+                          style={{ width: 180 }}
+                          maxLength={60}
+                          aria-label="서재 이름"
+                          value={listEditingWing.label}
+                          onChange={(e) => setListEditingWing({ ...listEditingWing, label: e.target.value })}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Escape' && !e.nativeEvent.isComposing) {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              setListEditingWing(null);
+                            }
+                          }}
+                        />
+                        <button type="submit" className="btn ghost ic h-6 w-6" aria-label="저장">
+                          <Check className="h-3.5 w-3.5" />
+                        </button>
+                        <button type="button" className="btn ghost ic h-6 w-6" aria-label="취소" onClick={() => setListEditingWing(null)}>
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </form>
+                    ) : (
+                      <h3 className="lib-inline-host dim mx-1 my-1 flex items-center gap-1 text-xs font-semibold">
+                        <span>{wing.label} · {wing.items.length}건</span>
+                        {isMainLibrary && (
+                          <button
+                            type="button"
+                            className="lib-rename-btn"
+                            aria-label={`${wing.label} 서재 이름 바꾸기`}
+                            title="서재 이름 바꾸기"
+                            onClick={() => {
+                              setListEditingFloor(null);
+                              setListEditingWing({ wingId: wing.id, label: wing.label, area: 'section' });
+                            }}
+                          >
+                            <Pencil className="h-3 w-3" />
+                          </button>
+                        )}
+                      </h3>
+                    )}
                     {wing.items.map((item) => {
                       const project = projectById.get(item.id);
                       const type = typeMeta(item.type);
@@ -385,7 +804,8 @@ export const LibrarySpace: React.FC = () => {
                           </span>
                           {item.summary && <span className="muted mt-0.5 block line-clamp-2 text-xs">{item.summary}</span>}
                           <span className="dim mt-0.5 block text-[11.5px]">
-                            {project?.name} · {type.label} · {relativeTime(item.updatedAt)}
+                            {project?.name} · {type.label}
+                            {item.artifacts.length > 0 ? ` · 첨부 ${item.artifacts.length}` : ''} · {relativeTime(item.updatedAt)}
                           </span>
                         </button>
                       );
@@ -407,6 +827,12 @@ export const LibrarySpace: React.FC = () => {
           items={filtered.map((x) => x.item)}
           selectedKnowledgeId={selectedKnowledgeId}
           onSelectKnowledge={(id) => selectKnowledge(id)}
+          floorConfig={floorConfig}
+          onRenameFloor={isMainLibrary ? handleRenameFloor : undefined}
+          onRenameWing={isMainLibrary ? handleRenameWing : undefined}
+          onAddWing={isMainLibrary ? handleAddWing : undefined}
+          onDeleteWing={isMainLibrary ? handleDeleteWing : undefined}
+          onCreateInWing={(floorNumber, wingId) => startNewWithTarget({ floorNumber, wingId })}
           projectOf={(item) => projectById.get(item.id)}
           compact={mobile}
           onBack={returnFromLibrary}
@@ -454,11 +880,24 @@ export const LibrarySpace: React.FC = () => {
         </div>
       )}
 
+      {!loading && selectedKnowledgeId && !openEntry && !creating && (
+        <div
+          role="alert"
+          className="panel absolute left-1/2 top-[max(4rem,calc(env(safe-area-inset-top)+3.5rem))] z-40 flex -translate-x-1/2 items-center gap-2.5 px-3.5 py-2 text-[12.5px] shadow-lg"
+        >
+          <span className="text-[var(--fg-2)]">요청한 지식 문서를 찾을 수 없습니다.</span>
+          <button type="button" className="btn" onClick={() => selectKnowledge(null)}>
+            도서관으로 돌아가기
+          </button>
+        </div>
+      )}
+
       {sheet && (
         <KnowledgeDocSheet
           state={sheet}
           projects={editableProjects}
           fixedProject={fixedStorage || Boolean(creating?.linkedCodeKey)}
+          floorConfig={floorConfig}
           onClose={() => {
             setCreating(null);
             selectKnowledge(null);

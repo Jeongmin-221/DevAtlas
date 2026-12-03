@@ -198,6 +198,35 @@ export const DocumentCategorySchema = z.enum([
 ]);
 export type DocumentCategory = z.infer<typeof DocumentCategorySchema>;
 
+export const LibraryFloorLabelOverrideSchema = z.object({
+  code: z.string().trim().min(1).max(16).optional(),
+  title: z.string().trim().min(1).max(60).optional(),
+});
+export type LibraryFloorLabelOverride = z.infer<typeof LibraryFloorLabelOverrideSchema>;
+
+export const CustomLibraryWingSchema = z.object({
+  id: z.string().regex(/^custom-[a-z0-9_-]{2,48}$/),
+  floorNumber: z.number().int().min(1).max(9),
+  label: z.string().trim().min(1).max(60),
+  color: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+});
+export type CustomLibraryWing = z.infer<typeof CustomLibraryWingSchema>;
+
+export const LibraryLayoutLabelsSchema = z.object({
+  floors: z.record(z.string().regex(/^[1-9]\d*$/), LibraryFloorLabelOverrideSchema).default({}),
+  wings: z.record(z.string().min(1).max(80), z.string().trim().min(1).max(60)).default({}),
+  customWings: z.array(CustomLibraryWingSchema).max(30).default([]),
+  updatedAt: z.string().nullable().default(null),
+});
+export type LibraryLayoutLabels = z.infer<typeof LibraryLayoutLabelsSchema>;
+
+export const UpdateLibraryLayoutLabelsInputSchema = z.object({
+  floors: z.record(z.string().regex(/^[1-9]\d*$/), LibraryFloorLabelOverrideSchema).default({}),
+  wings: z.record(z.string().min(1).max(80), z.string().trim().min(1).max(60)).default({}),
+  customWings: z.array(CustomLibraryWingSchema).max(30).default([]),
+});
+export type UpdateLibraryLayoutLabelsInput = z.infer<typeof UpdateLibraryLayoutLabelsInputSchema>;
+
 // --- Knowledge Store ---
 export const KnowledgeTypeSchema = z.enum([
   'session',
@@ -736,3 +765,301 @@ export const GitActivitySchema = z.object({
   daily: z.array(z.object({ date: z.string(), count: z.number().int().nonnegative() })),
 });
 export type GitActivity = z.infer<typeof GitActivitySchema>;
+
+// --- Multi-Agent Orchestration ---
+export const OrchestrationToolSchema = z.enum(['Codex', 'Claude Code', 'Antigravity']);
+export type OrchestrationTool = z.infer<typeof OrchestrationToolSchema>;
+
+export const OrchestrationRoleIdSchema = z.enum([
+  'supervisor',
+  'planner',
+  'reviewer',
+  'mainWorker',
+  'advancedWorker',
+]);
+export type OrchestrationRoleId = z.infer<typeof OrchestrationRoleIdSchema>;
+
+export const OrchestrationRoleAssignmentSchema = z.object({
+  tool: OrchestrationToolSchema,
+  model: z.string().trim().min(1).max(120),
+  enabled: z.boolean().default(true),
+});
+export type OrchestrationRoleAssignment = z.infer<typeof OrchestrationRoleAssignmentSchema>;
+
+export const OrchestrationTaskRoleSchema = z.enum(['research', 'implement', 'test', 'review']);
+export type OrchestrationTaskRole = z.infer<typeof OrchestrationTaskRoleSchema>;
+
+export const OrchestrationTaskRoutingSchema = z.object({
+  research: OrchestrationRoleIdSchema,
+  implement: OrchestrationRoleIdSchema,
+  test: OrchestrationRoleIdSchema,
+  review: OrchestrationRoleIdSchema,
+});
+export type OrchestrationTaskRouting = z.infer<typeof OrchestrationTaskRoutingSchema>;
+
+export const OrchestrationSettingsSchema = z.object({
+  roles: z.object({
+    supervisor: OrchestrationRoleAssignmentSchema,
+    planner: OrchestrationRoleAssignmentSchema,
+    reviewer: OrchestrationRoleAssignmentSchema,
+    mainWorker: OrchestrationRoleAssignmentSchema,
+    advancedWorker: OrchestrationRoleAssignmentSchema,
+  }),
+  taskRouting: OrchestrationTaskRoutingSchema,
+  maxReworks: z.number().int().min(0).max(2).default(1),
+});
+export type OrchestrationSettings = z.infer<typeof OrchestrationSettingsSchema>;
+
+export interface OrchestrationModelOption {
+  id: string;
+  label: string;
+}
+
+export const SUPPORTED_ORCHESTRATION_MODELS: Record<OrchestrationTool, readonly OrchestrationModelOption[]> = {
+  Antigravity: [
+    { id: 'gemini-4-neon-medium', label: 'Gemini 4 Neon (Medium)' },
+    { id: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)' },
+    { id: 'gemini-4-neon-xhigh', label: 'Gemini 4 Neon (XHigh)' },
+    { id: 'gemini-4-neon-low', label: 'Gemini 4 Neon (Low)' },
+    { id: 'gemini-4-carbon-medium', label: 'Gemini 4 Carbon (Medium)' },
+    { id: 'gemini-4-carbon-high', label: 'Gemini 4 Carbon (High)' },
+    { id: 'gemini-4-hydrogen-medium', label: 'Gemini 4 Hydrogen (Medium)' },
+    { id: 'gemini-4-hydrogen-high', label: 'Gemini 4 Hydrogen (High)' },
+  ],
+  Codex: [
+    { id: 'gpt-6.2-sol', label: 'GPT-6.2 Sol' },
+    { id: 'gpt-6.1-sol', label: 'GPT-6.1 Sol' },
+    { id: 'gpt-6-astra', label: 'GPT-6 Astra' },
+  ],
+  'Claude Code': [
+    { id: 'claude-opus-5-5', label: 'Claude Opus 5.5' },
+    { id: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5' },
+  ],
+};
+
+export const DEFAULT_ORCHESTRATION_SETTINGS: OrchestrationSettings = {
+  roles: {
+    supervisor: { tool: 'Antigravity', model: 'gemini-4-neon-medium', enabled: true },
+    planner: { tool: 'Antigravity', model: 'gemini-4-neon-medium', enabled: true },
+    reviewer: { tool: 'Antigravity', model: 'gemini-4-neon-medium', enabled: true },
+    mainWorker: { tool: 'Codex', model: 'gpt-6.2-sol', enabled: true },
+    advancedWorker: { tool: 'Claude Code', model: 'claude-opus-5-5', enabled: false },
+  },
+  taskRouting: {
+    research: 'planner',
+    implement: 'mainWorker',
+    test: 'mainWorker',
+    review: 'reviewer',
+  },
+  maxReworks: 1,
+};
+
+export const OrchestrationRunStatusSchema = z.enum([
+  'queued',
+  'planning',
+  'awaiting_approval',
+  'running',
+  'integrating',
+  'verifying',
+  'reviewing',
+  'awaiting_final_approval',
+  'completed',
+  'failed',
+  'cancelled',
+]);
+export type OrchestrationRunStatus = z.infer<typeof OrchestrationRunStatusSchema>;
+
+export const OrchestrationReviewVerdictSchema = z.enum(['approved', 'changes_requested']);
+export type OrchestrationReviewVerdict = z.infer<typeof OrchestrationReviewVerdictSchema>;
+
+export const OrchestrationTaskStatusSchema = z.enum([
+  'queued',
+  'running',
+  'completed',
+  'failed',
+  'skipped',
+  'cancelled',
+]);
+export type OrchestrationTaskStatus = z.infer<typeof OrchestrationTaskStatusSchema>;
+
+export const OrchestrationEventLevelSchema = z.enum(['info', 'warn', 'error', 'success']);
+export type OrchestrationEventLevel = z.infer<typeof OrchestrationEventLevelSchema>;
+
+export const OrchestrationPlanTaskSchema = z.object({
+  key: z.string().trim().min(1).max(40),
+  title: z.string().trim().min(1).max(160),
+  role: OrchestrationTaskRoleSchema,
+  tool: OrchestrationToolSchema,
+  model: z.string().trim().min(1).max(120).optional(),
+  prompt: z.string().trim().min(1).max(8000),
+  ownedPaths: z.array(z.string().trim().min(1).max(240)).max(40).default([]),
+  dependsOn: z.array(z.string().trim().min(1).max(40)).max(20).default([]),
+});
+export type OrchestrationPlanTask = z.infer<typeof OrchestrationPlanTaskSchema>;
+
+export const OrchestrationPlanSchema = z.object({
+  summary: z.string().trim().min(1).max(1200),
+  verifyCommand: z.string().trim().max(300).nullable().optional(),
+  tasks: z.array(OrchestrationPlanTaskSchema).min(1).max(6),
+});
+export type OrchestrationPlan = z.infer<typeof OrchestrationPlanSchema>;
+
+export const OrchestrationTaskSchema = z.object({
+  id: z.string(),
+  runId: z.string(),
+  taskKey: z.string(),
+  title: z.string(),
+  role: OrchestrationTaskRoleSchema,
+  tool: OrchestrationToolSchema,
+  model: z.string().nullable().default(null),
+  prompt: z.string(),
+  ownedPaths: z.array(z.string()),
+  dependsOn: z.array(z.string()),
+  status: OrchestrationTaskStatusSchema,
+  summary: z.string().nullable(),
+  errorMessage: z.string().nullable(),
+  changedFiles: z.array(z.string()),
+  hasPatch: z.boolean(),
+  startedAt: z.string().nullable(),
+  finishedAt: z.string().nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type OrchestrationTask = z.infer<typeof OrchestrationTaskSchema>;
+
+export const OrchestrationEventSchema = z.object({
+  id: z.string(),
+  runId: z.string(),
+  taskId: z.string().nullable(),
+  level: OrchestrationEventLevelSchema,
+  phase: z.string(),
+  message: z.string(),
+  createdAt: z.string(),
+});
+export type OrchestrationEvent = z.infer<typeof OrchestrationEventSchema>;
+
+export const OrchestrationRunSchema = z.object({
+  id: z.string(),
+  projectId: z.string(),
+  title: z.string().nullable().default(null),
+  goal: z.string(),
+  orchestratorTool: OrchestrationToolSchema,
+  workerTools: z.array(OrchestrationToolSchema),
+  status: OrchestrationRunStatusSchema,
+  branchName: z.string().nullable(),
+  baseCommit: z.string().nullable(),
+  commitSha: z.string().nullable(),
+  verifyCommand: z.string().nullable(),
+  verifyOutput: z.string().nullable(),
+  reviewVerdict: OrchestrationReviewVerdictSchema.nullable().default(null),
+  reviewSummary: z.string().nullable().default(null),
+  reworkCount: z.number().int().min(0).default(0),
+  maxReworks: z.number().int().min(0).max(2).default(1),
+  roleConfig: OrchestrationSettingsSchema.nullable().default(null),
+  summary: z.string().nullable(),
+  errorMessage: z.string().nullable(),
+  contextSummary: z.string().nullable(),
+  knowledgeIds: z.array(z.string()),
+  requirePlanApproval: z.boolean(),
+  maxConcurrency: z.number().int().min(1).max(3),
+  hasPatch: z.boolean(),
+  patchTruncated: z.boolean(),
+  plan: OrchestrationPlanSchema.nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+  finishedAt: z.string().nullable(),
+});
+export type OrchestrationRun = z.infer<typeof OrchestrationRunSchema>;
+
+export const CreateOrchestrationRunInputSchema = z.object({
+  title: z.string().trim().min(1).max(200).optional(),
+  goal: z.string().trim().min(3).max(4000),
+  orchestratorTool: OrchestrationToolSchema.optional(),
+  workerTools: z.array(OrchestrationToolSchema).min(1).max(3).optional(),
+  knowledgeIds: z.array(z.string().min(1).max(80)).max(12).default([]),
+  requirePlanApproval: z.boolean().default(true),
+  maxConcurrency: z.number().int().min(1).max(3).default(2),
+  maxReworks: z.number().int().min(0).max(2).default(1),
+  verifyCommand: z.string().trim().max(300).optional(),
+});
+export type CreateOrchestrationRunInput = z.infer<typeof CreateOrchestrationRunInputSchema>;
+
+export const WorkspaceChatResumeModeSchema = z.enum(['cli_native', 'history_replay']);
+export type WorkspaceChatResumeMode = z.infer<typeof WorkspaceChatResumeModeSchema>;
+
+export const WorkspaceChatSchema = z.object({
+  id: z.string(),
+  projectId: z.string(),
+  name: z.string(),
+  tool: OrchestrationToolSchema,
+  model: z.string().nullable().default(null),
+  cliSessionId: z.string().nullable().default(null),
+  resumeMode: WorkspaceChatResumeModeSchema.default('history_replay'),
+  latestStatus: JobStatusSchema.nullable().default(null),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type WorkspaceChat = z.infer<typeof WorkspaceChatSchema>;
+
+export const WorkspaceChatTurnSchema = z.object({
+  id: z.string(),
+  status: JobStatusSchema,
+  createdAt: z.string(),
+  error: z.string().nullable(),
+  message: z.string(),
+  answer: z.string().nullable(),
+  model: z.string().nullable().optional(),
+  hasPatch: z.boolean(),
+  patchTruncated: z.boolean(),
+});
+export type WorkspaceChatTurn = z.infer<typeof WorkspaceChatTurnSchema>;
+
+// --- Per-Device Authentication ---
+export const DeviceRoleSchema = z.enum(['admin', 'member']);
+export type DeviceRole = z.infer<typeof DeviceRoleSchema>;
+
+export const DeviceStatusSchema = z.enum(['pending', 'active', 'revoked']);
+export type DeviceStatus = z.infer<typeof DeviceStatusSchema>;
+
+export const RegisteredDeviceSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  role: DeviceRoleSchema,
+  status: DeviceStatusSchema,
+  userAgentSummary: z.string().nullable().default(null),
+  createdBy: z.string(),
+  createdAt: z.string(),
+  approvedAt: z.string().nullable(),
+  lastSeenAt: z.string().nullable(),
+  revokedAt: z.string().nullable(),
+});
+export type RegisteredDevice = z.infer<typeof RegisteredDeviceSchema>;
+
+export const DeviceEnrollmentCodeSummarySchema = z.object({
+  id: z.string(),
+  label: z.string(),
+  role: DeviceRoleSchema,
+  createdBy: z.string(),
+  expiresAt: z.string(),
+  usedAt: z.string().nullable(),
+  createdAt: z.string(),
+});
+export type DeviceEnrollmentCodeSummary = z.infer<typeof DeviceEnrollmentCodeSummarySchema>;
+
+export const CreateDeviceEnrollCodeInputSchema = z.object({
+  label: z.string().trim().min(1).max(80).default('새 기기'),
+  role: DeviceRoleSchema.default('member'),
+  expiresInMinutes: z.number().int().min(1).max(60).default(10),
+});
+export type CreateDeviceEnrollCodeInput = z.infer<typeof CreateDeviceEnrollCodeInputSchema>;
+
+export const EnrollDeviceInputSchema = z.object({
+  code: z.string().trim().min(6).max(64),
+  name: z.string().trim().min(1).max(80),
+});
+export type EnrollDeviceInput = z.infer<typeof EnrollDeviceInputSchema>;
+
+export const RequestDeviceApprovalInputSchema = z.object({
+  name: z.string().trim().min(1).max(80),
+});
+export type RequestDeviceApprovalInput = z.infer<typeof RequestDeviceApprovalInputSchema>;

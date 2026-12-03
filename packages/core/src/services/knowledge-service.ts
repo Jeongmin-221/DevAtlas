@@ -1,12 +1,16 @@
-import type {
-  CreateKnowledgeInput,
-  KnowledgeQuery,
-  DocumentCategory,
-  KnowledgeArtifact,
-  KnowledgeItem,
-  KnowledgeStatus,
-  KnowledgeType,
-  UpdateKnowledgeInput,
+import {
+  LibraryLayoutLabelsSchema,
+  UpdateLibraryLayoutLabelsInputSchema,
+  type CreateKnowledgeInput,
+  type KnowledgeQuery,
+  type DocumentCategory,
+  type KnowledgeArtifact,
+  type KnowledgeItem,
+  type KnowledgeStatus,
+  type KnowledgeType,
+  type LibraryLayoutLabels,
+  type UpdateKnowledgeInput,
+  type UpdateLibraryLayoutLabelsInput,
 } from '@devatlas/shared';
 import type { CollectedDocument } from '@devatlas/analyzer';
 import type { ArtifactStore } from '../storage/artifacts.js';
@@ -483,6 +487,31 @@ export class KnowledgeService {
     return { artifact: found, data };
   }
 
+  public removeArtifact(
+    projectId: string,
+    id: string,
+    relativePath: string,
+  ): KnowledgeItem | null {
+    return this.database.transaction(() => {
+      const existing = this.getById(projectId, id);
+      if (!existing) return null;
+      const found = existing.artifacts.find((a) => a.relativePath === relativePath);
+      if (!found) return null;
+
+      try {
+        this.artifacts.deleteArtifact(projectId, found.relativePath);
+      } catch {
+        // 이미 삭제된 파일은 무시하고 메타데이터 정리
+      }
+      const nextArtifacts = existing.artifacts.filter((a) => a.relativePath !== relativePath);
+      this.database.db
+        .prepare('UPDATE knowledge_items SET revision = revision + 1, artifacts_json = ?, updated_at = ? WHERE project_id = ? AND id = ?')
+        .run(JSON.stringify(nextArtifacts), nowIso(), projectId, id);
+
+      return this.getById(projectId, id);
+    });
+  }
+
   private indexKnowledgeSearch(
     projectId: string,
     id: string,
@@ -502,6 +531,77 @@ export class KnowledgeService {
       .join('\n');
     const tagStr = [fields.type, fields.docCategory ?? '', ...fields.tags].filter(Boolean).join(' ');
     this.search.indexEntry(projectId, 'knowledge', id, fields.title, body, tagStr);
+  }
+
+  public getMainLibraryLayoutLabels(): LibraryLayoutLabels {
+    const row = this.database.db
+      .prepare('SELECT config_json, updated_at FROM library_layout_settings WHERE scope = ?')
+      .get('main') as { config_json: string; updated_at: string } | undefined;
+    if (!row) {
+      return { floors: {}, wings: {}, customWings: [], updatedAt: null };
+    }
+    try {
+      const parsed = JSON.parse(row.config_json) as Record<string, unknown>;
+      return LibraryLayoutLabelsSchema.parse({
+        floors: parsed.floors ?? {},
+        wings: parsed.wings ?? {},
+        customWings: parsed.customWings ?? [],
+        updatedAt: row.updated_at,
+      });
+    } catch {
+      return { floors: {}, wings: {}, customWings: [], updatedAt: row.updated_at };
+    }
+  }
+
+  public updateMainLibraryLayoutLabels(rawInput: UpdateLibraryLayoutLabelsInput): LibraryLayoutLabels {
+    const input = UpdateLibraryLayoutLabelsInputSchema.parse(rawInput);
+    const cleanedFloors: LibraryLayoutLabels['floors'] = {};
+    for (const [floorKey, entry] of Object.entries(input.floors)) {
+      const code = entry.code?.trim();
+      const title = entry.title?.trim();
+      if (code || title) {
+        cleanedFloors[floorKey] = {
+          ...(code ? { code } : {}),
+          ...(title ? { title } : {}),
+        };
+      }
+    }
+    const cleanedWings: LibraryLayoutLabels['wings'] = {};
+    for (const [wingId, label] of Object.entries(input.wings)) {
+      const trimmed = label.trim();
+      if (trimmed) cleanedWings[wingId] = trimmed;
+    }
+    const seenCustomIds = new Set<string>();
+    const cleanedCustomWings: LibraryLayoutLabels['customWings'] = [];
+    for (const cw of input.customWings) {
+      const label = cw.label.trim();
+      if (!label || seenCustomIds.has(cw.id)) continue;
+      seenCustomIds.add(cw.id);
+      cleanedCustomWings.push({
+        id: cw.id,
+        floorNumber: cw.floorNumber,
+        label,
+        ...(cw.color ? { color: cw.color } : {}),
+      });
+    }
+
+    const updatedAt = nowIso();
+    this.database.db
+      .prepare(
+        `INSERT INTO library_layout_settings (scope, config_json, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(scope) DO UPDATE SET
+           config_json = excluded.config_json,
+           updated_at = excluded.updated_at`,
+      )
+      .run('main', JSON.stringify({ floors: cleanedFloors, wings: cleanedWings, customWings: cleanedCustomWings }), updatedAt);
+
+    return {
+      floors: cleanedFloors,
+      wings: cleanedWings,
+      customWings: cleanedCustomWings,
+      updatedAt,
+    };
   }
 
   private assertSession(projectId:string, sessionId:string|null|undefined):void {

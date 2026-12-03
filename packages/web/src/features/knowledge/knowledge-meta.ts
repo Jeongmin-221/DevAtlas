@@ -1,5 +1,5 @@
 import type { DocumentCategory, KnowledgeItem, KnowledgeType } from '@devatlas/shared';
-import { LIBRARY_FLOOR_CONFIG } from './knowledge-library-model';
+import { findWingForItem, LIBRARY_FLOOR_CONFIG, type LibraryFloorDefinition } from './knowledge-library-model';
 
 export const KNOWLEDGE_TYPES: Array<{ value: KnowledgeType; label: string; color: string }> = [
   { value: 'session', label: '작업 세션', color: 'var(--g2)' },
@@ -32,12 +32,19 @@ export function docCategoryLabel(cat: DocumentCategory | null | undefined): stri
   return DOC_CATEGORIES.find((c) => c.value === cat)?.label ?? cat;
 }
 
-/** 지식 항목이 도서관 어느 층·구획에 꽂히는지 (LIBRARY_FLOOR_CONFIG 선언 그대로) */
-export function locateInLibrary(item: KnowledgeItem): { floor: number; code: string; floorTitle: string; wingId: string; wing: string; color: string } | null {
-  for (const f of LIBRARY_FLOOR_CONFIG) {
-    for (const w of f.wings) {
-      if (w.matches(item)) return { floor: f.floorNumber, code: f.code, floorTitle: f.title, wingId: w.id, wing: w.label, color: f.accentColor };
-    }
-  }
-  return null;
+/** 지식 항목이 도서관 어느 층·구획에 꽂히는지 (명시적 shelf:<wingId> 태그 및 층·서재 규칙 기준) */
+export function locateInLibrary(
+  item: KnowledgeItem,
+  floorConfig: LibraryFloorDefinition[] = LIBRARY_FLOOR_CONFIG,
+): { floor: number; code: string; floorTitle: string; wingId: string; wing: string; color: string } | null {
+  const hit = findWingForItem(item, floorConfig);
+  if (!hit) return null;
+  return {
+    floor: hit.floor.floorNumber,
+    code: hit.floor.code,
+    floorTitle: hit.floor.title,
+    wingId: hit.wing.id,
+    wing: hit.wing.label,
+    color: hit.floor.accentColor,
+  };
 }

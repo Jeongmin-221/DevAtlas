@@ -502,7 +502,7 @@ export function createHqLayer(hqDock: { x: number; z: number }): HqLayer {
           id: 'station',
           kind: 'station',
           text: '중앙본부',
-          sub: activeCount > 0 ? `배 ${activeCount}척 출항 중` : '정박 중',
+          sub: activeCount > 0 ? `배 ${activeCount}척 출항 중` : '도서관 · 작업공간',
           status: null,
           position: hqHolder.position.clone(),
           worldRadius: HQ_RADIUS,

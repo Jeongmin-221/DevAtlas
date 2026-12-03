@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { X } from 'lucide-react';
+import { Check, Pencil, Plus, Trash2, X } from 'lucide-react';
 import { relativeTime } from '../../components/space/primitives';
 import {
   isEditableEventTarget,
@@ -23,7 +23,9 @@ import {
   type LibraryInteriorBuild,
 } from './library-scene';
 import {
+  LIBRARY_FLOOR_CONFIG,
   populateKnowledgeLibrary,
+  type LibraryFloorDefinition,
   type PopulatedLibraryFloor,
 } from './knowledge-library-model';
 
@@ -31,6 +33,18 @@ interface KnowledgeLibrary3DProps {
   items: KnowledgeItem[];
   selectedKnowledgeId: string | null;
   onSelectKnowledge: (id: string) => void;
+  /** 층·서재 라벨 구성 (메인 도서관 커스텀 이름 적용용, 미지정 시 기본값) */
+  floorConfig?: LibraryFloorDefinition[];
+  /** 중앙본부 메인 도서관 전용: 층 단위·이름 인라인 변경 */
+  onRenameFloor?: (floorNumber: number, next: { code: string; title: string }) => void;
+  /** 중앙본부 메인 도서관 전용: 서재 이름 인라인 변경 */
+  onRenameWing?: (wingId: string, label: string) => void;
+  /** 중앙본부 메인 도서관 전용: 층에 커스텀 서재 추가 */
+  onAddWing?: (floorNumber: number, label: string) => void;
+  /** 중앙본부 메인 도서관 전용: 커스텀 서재 삭제 */
+  onDeleteWing?: (wingId: string) => void;
+  /** 현재 열린 서재에 바로 새 자료 추가 */
+  onCreateInWing?: (floorNumber: number, wingId: string) => void;
   /** 항목의 프로젝트 표시 정보 (전역 도서관) */
   projectOf?: (item: KnowledgeItem) => { name: string; color: string } | undefined;
   /** 서가 패널 하단 버튼 영역 */
@@ -100,6 +114,12 @@ export const KnowledgeLibrary3D: React.FC<KnowledgeLibrary3DProps> = ({
   items,
   selectedKnowledgeId,
   onSelectKnowledge,
+  floorConfig = LIBRARY_FLOOR_CONFIG,
+  onRenameFloor,
+  onRenameWing,
+  onAddWing,
+  onDeleteWing,
+  onCreateInWing,
   projectOf,
   footer,
   compact = false,
@@ -107,12 +127,16 @@ export const KnowledgeLibrary3D: React.FC<KnowledgeLibrary3DProps> = ({
   escapeDisabled = false,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const floors = useMemo(() => populateKnowledgeLibrary(items), [items]);
+  const wingLabelEls = useRef(new Map<string, HTMLElement>());
+  const floors = useMemo(() => populateKnowledgeLibrary(items, floorConfig), [items, floorConfig]);
   const quality = useMemo(detectQuality, []);
 
   const [selectedFloorNum, setSelectedFloorNum] = useState<number | null>(null);
   const [shelfOpen, setShelfOpen] = useState(false);
   const [selectedWingId, setSelectedWingId] = useState<string | null>(null);
+  const [editingFloor, setEditingFloor] = useState<{ floorNumber: number; code: string; title: string } | null>(null);
+  const [editingWing, setEditingWing] = useState<{ wingId: string; label: string; scope: 'tag' | 'shelf' } | null>(null);
+  const [addingWing, setAddingWing] = useState<{ floorNumber: number; label: string } | null>(null);
   const [pack, setPack] = useState<LibraryAssetPack | null>(null);
   const [packState, setPackState] = useState<'loading' | 'ready' | 'failed'>('loading');
   const [hoverBook, setHoverBook] = useState<{ id: string; x: number; y: number } | null>(null);
@@ -147,6 +171,7 @@ export const KnowledgeLibrary3D: React.FC<KnowledgeLibrary3DProps> = ({
     setSelectedFloorNum(floor);
     setSelectedWingId(null);
     setShelfOpen(false);
+    setAddingWing(null);
   };
 
   const sceneRefs = useRef<{
@@ -395,31 +420,38 @@ export const KnowledgeLibrary3D: React.FC<KnowledgeLibrary3DProps> = ({
       }
       renderer.render(scene, camera);
 
-      // 층을 고른 상태에서만 구획 명패를 화면에 투영 (4프레임마다)
-      frame += 1;
-      if (frame % 4 === 0) {
-        const anchors = refs.interior?.wingAnchors ?? [];
-        const sel = refs.selectedFloor;
-        const cw = container.clientWidth;
-        const ch = container.clientHeight;
-        const next: ProjectedWingLabel[] = [];
-        if (sel !== null) {
-          for (const a of anchors) {
-            if (a.floorNumber !== sel) continue;
-            tmp.copy(a.position).project(camera);
-            if (tmp.z > 1) continue;
-            const x = (tmp.x * 0.5 + 0.5) * cw;
-            const y = (-tmp.y * 0.5 + 0.5) * ch;
-            if (x < -60 || x > cw + 60 || y < -20 || y > ch + 20) continue;
-            next.push({ wingId: a.wingId, floorNumber: a.floorNumber, label: a.label, count: a.count, color: a.color, x, y });
-          }
+      // 층을 고른 상태에서만 구획 명패를 매 프레임 DOM transform으로 60fps 밀착 갱신
+      const anchors = refs.interior?.wingAnchors ?? [];
+      const sel = refs.selectedFloor;
+      const cw = container.clientWidth;
+      const ch = container.clientHeight;
+      const next: ProjectedWingLabel[] = [];
+      if (sel !== null) {
+        for (const a of anchors) {
+          if (a.floorNumber !== sel) continue;
+          tmp.copy(a.position).project(camera);
+          if (tmp.z > 1) continue;
+          const x = (tmp.x * 0.5 + 0.5) * cw;
+          const y = (-tmp.y * 0.5 + 0.5) * ch;
+          if (x < -60 || x > cw + 60 || y < -20 || y > ch + 20) continue;
+          next.push({ wingId: a.wingId, floorNumber: a.floorNumber, label: a.label, count: a.count, color: a.color, x, y });
+          const el = wingLabelEls.current.get(a.wingId);
+          if (el) el.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) translate(-50%, -100%)`;
         }
-        setWingLabels((prev) =>
-          prev.length === next.length && prev.every((p, i) => p.wingId === next[i]!.wingId && Math.abs(p.x - next[i]!.x) < 0.5 && Math.abs(p.y - next[i]!.y) < 0.5)
-            ? prev
-            : next,
-        );
       }
+      setWingLabels((prev) =>
+        prev.length === next.length &&
+        prev.every(
+          (p, i) =>
+            p.wingId === next[i]!.wingId &&
+            p.label === next[i]!.label &&
+            p.count === next[i]!.count &&
+            p.color === next[i]!.color,
+        )
+          ? prev
+          : next,
+      );
+      frame += 1;
     };
     const onVisibility = () => {
       if (!document.hidden && !disposed && rafId === 0) animate();
@@ -564,7 +596,15 @@ export const KnowledgeLibrary3D: React.FC<KnowledgeLibrary3DProps> = ({
   useEffect(() => {
     if (escapeDisabled) return;
     const onEscape = (event: KeyboardEvent) => {
-      if (!isPlainEscapeEvent(event) || isEditableEventTarget(event.target)) return;
+      if (!isPlainEscapeEvent(event)) return;
+      if (editingFloor || editingWing || addingWing) {
+        event.preventDefault();
+        setEditingFloor(null);
+        setEditingWing(null);
+        setAddingWing(null);
+        return;
+      }
+      if (isEditableEventTarget(event.target)) return;
       const action = resolveLibrary3DEscapeAction({
         hasOpenShelf: shelfOpen,
         hasSelectedFloor: selectedFloorNum !== null,
@@ -582,20 +622,115 @@ export const KnowledgeLibrary3D: React.FC<KnowledgeLibrary3DProps> = ({
     };
     window.addEventListener('keydown', onEscape);
     return () => window.removeEventListener('keydown', onEscape);
-  }, [escapeDisabled, onBack, selectedFloorNum, shelfOpen]);
+  }, [addingWing, editingFloor, editingWing, escapeDisabled, onBack, selectedFloorNum, shelfOpen]);
+
+  const commitFloorRename = () => {
+    if (!editingFloor || !onRenameFloor) return;
+    onRenameFloor(editingFloor.floorNumber, { code: editingFloor.code, title: editingFloor.title });
+    setEditingFloor(null);
+  };
+
+  const commitWingRename = () => {
+    if (!editingWing || !onRenameWing) return;
+    onRenameWing(editingWing.wingId, editingWing.label);
+    setEditingWing(null);
+  };
+
+  const commitAddWing = () => {
+    if (!addingWing || !onAddWing) return;
+    const trimmed = addingWing.label.trim();
+    if (!trimmed) return;
+    onAddWing(addingWing.floorNumber, trimmed);
+    setAddingWing(null);
+  };
 
   const hoverItem = hoverBook ? itemsById.get(hoverBook.id) ?? null : null;
   const hoverProj = hoverItem ? projectOf?.(hoverItem) : undefined;
 
+  const isEditingShelfWing = Boolean(
+    activeWing && editingWing && editingWing.scope === 'shelf' && editingWing.wingId === activeWing.id,
+  );
+
   const shelfList = activeFloor && activeWing ? (
     <>
       <div className="flex flex-col gap-2.5 border-b border-[var(--line)] px-4 py-3.5">
-        <div className="flex items-center gap-2.5">
+        <div className="lib-inline-host flex items-center gap-2">
           <span className="mono rounded-md px-2 py-0.5 text-[12.5px] font-semibold text-white" style={{ background: activeFloor.accentColor }}>
             {activeFloor.code}
           </span>
-          <span className="flex-1 text-[15px] font-semibold">{activeWing.label}</span>
+          {isEditingShelfWing && editingWing ? (
+            <form
+              className="flex min-w-0 flex-1 items-center gap-1"
+              onSubmit={(e) => {
+                e.preventDefault();
+                commitWingRename();
+              }}
+            >
+              <input
+                autoFocus
+                className="lib-inline-input min-w-0 flex-1"
+                maxLength={60}
+                aria-label="서재 이름"
+                value={editingWing.label}
+                onChange={(e) => setEditingWing({ ...editingWing, label: e.target.value })}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape' && !e.nativeEvent.isComposing) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setEditingWing(null);
+                  }
+                }}
+              />
+              <button type="submit" className="btn ghost ic h-7 w-7 shrink-0" aria-label="저장" title="저장">
+                <Check className="h-3.5 w-3.5" />
+              </button>
+              <button type="button" className="btn ghost ic h-7 w-7 shrink-0" aria-label="취소" title="취소" onClick={() => setEditingWing(null)}>
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </form>
+          ) : (
+            <div className="flex min-w-0 flex-1 items-center gap-1">
+              <span className="truncate text-[15px] font-semibold">{activeWing.label}</span>
+              {onRenameWing && (
+                <button
+                  type="button"
+                  className="lib-rename-btn"
+                  aria-label={`${activeWing.label} 서재 이름 바꾸기`}
+                  title="서재 이름 바꾸기"
+                  onClick={() => setEditingWing({ wingId: activeWing.id, label: activeWing.label, scope: 'shelf' })}
+                >
+                  <Pencil className="h-3.5 w-3.5" />
+                </button>
+              )}
+              {activeWing.isCustom && onDeleteWing && (
+                <button
+                  type="button"
+                  className="lib-rename-btn"
+                  aria-label={`${activeWing.label} 서재 삭제`}
+                  title="커스텀 서재 삭제"
+                  onClick={() => {
+                    if (window.confirm(`"${activeWing.label}" 서재를 삭제할까요? (안에 있던 자료는 삭제되지 않고 기타 문서로 이동합니다.)`)) {
+                      onDeleteWing(activeWing.id);
+                      setShelfOpen(false);
+                    }
+                  }}
+                >
+                  <Trash2 className="h-3.5 w-3.5 text-[var(--err)]" />
+                </button>
+              )}
+            </div>
+          )}
           <span className="dim text-[12.5px] tabular-nums">{activeWing.items.length}건</span>
+          {onCreateInWing && (
+            <button
+              type="button"
+              className="btn pri shrink-0"
+              style={{ height: 30, padding: '0 10px', fontSize: 12 }}
+              onClick={() => onCreateInWing(activeFloor.floorNumber, activeWing.id)}
+            >
+              <Plus className="h-3.5 w-3.5" /> 자료 추가
+            </button>
+          )}
           <button type="button" className="btn ghost ic h-9 w-9 shrink-0" aria-label="서가 닫기" onClick={() => setShelfOpen(false)}>
             <X className="h-4 w-4" />
           </button>
@@ -657,45 +792,250 @@ export const KnowledgeLibrary3D: React.FC<KnowledgeLibrary3DProps> = ({
         <button type="button" className={`lib-floor ${selectedFloorNum === null ? 'on' : ''} ${compact ? 'compact' : ''}`} onClick={() => viewFloor(null)}>
           {compact ? '전체' : '전체 보기'}
         </button>
-        {[...floors].reverse().map((floor) => (
-          <button
-            key={floor.code}
-            type="button"
-            className={`lib-floor ${selectedFloorNum === floor.floorNumber ? 'on' : ''} ${compact ? 'compact' : ''}`}
-            title={`${floor.code} ${floor.title} · ${floor.totalCount}건`}
-            aria-label={`${floor.code} ${floor.title} ${floor.totalCount}건`}
-            onClick={() => viewFloor(floor.floorNumber)}
-          >
-            <span className="lib-floor-code" style={{ ['--acc' as string]: floor.accentColor }}>
-              {floor.code}
-            </span>
-            {!compact && (
-              <>
-                <span className="lib-floor-title">{floor.title}</span>
-                <span className="lib-floor-n">{floor.totalCount}</span>
-              </>
-            )}
-          </button>
-        ))}
+        {[...floors].reverse().map((floor) => {
+          const isEditingThisFloor = !compact && editingFloor?.floorNumber === floor.floorNumber;
+          if (isEditingThisFloor && editingFloor) {
+            return (
+              <form
+                key={floor.floorNumber}
+                className="flex items-center gap-1 rounded-lg bg-[var(--bg-2)] px-1.5 py-1"
+                style={{ width: 224 }}
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  commitFloorRename();
+                }}
+              >
+                <input
+                  className="lib-inline-input mono"
+                  style={{ width: 46 }}
+                  maxLength={16}
+                  aria-label={`${floor.floorNumber}층 단위`}
+                  value={editingFloor.code}
+                  onChange={(e) => setEditingFloor({ ...editingFloor, code: e.target.value })}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape' && !e.nativeEvent.isComposing) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setEditingFloor(null);
+                    }
+                  }}
+                />
+                <input
+                  autoFocus
+                  className="lib-inline-input min-w-0 flex-1"
+                  maxLength={60}
+                  aria-label={`${floor.floorNumber}층 이름`}
+                  value={editingFloor.title}
+                  onChange={(e) => setEditingFloor({ ...editingFloor, title: e.target.value })}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape' && !e.nativeEvent.isComposing) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setEditingFloor(null);
+                    }
+                  }}
+                />
+                <button type="submit" className="btn ghost ic h-6 w-6 shrink-0" aria-label="저장" title="저장">
+                  <Check className="h-3.5 w-3.5" />
+                </button>
+                <button type="button" className="btn ghost ic h-6 w-6 shrink-0" aria-label="취소" title="취소" onClick={() => setEditingFloor(null)}>
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </form>
+            );
+          }
+          return (
+            <div key={floor.floorNumber} className="lib-floor-row">
+              <button
+                type="button"
+                className={`lib-floor ${selectedFloorNum === floor.floorNumber ? 'on' : ''} ${compact ? 'compact' : ''}`}
+                title={`${floor.code} ${floor.title} · ${floor.totalCount}건`}
+                aria-label={`${floor.code} ${floor.title} ${floor.totalCount}건`}
+                onClick={() => viewFloor(floor.floorNumber)}
+              >
+                <span className="lib-floor-code" style={{ ['--acc' as string]: floor.accentColor }}>
+                  {floor.code}
+                </span>
+                {!compact && (
+                  <>
+                    <span className="lib-floor-title">{floor.title}</span>
+                    <span className="lib-floor-n">{floor.totalCount}</span>
+                  </>
+                )}
+              </button>
+              {!compact && onRenameFloor && (
+                <button
+                  type="button"
+                  className="lib-rename-btn ml-0.5"
+                  aria-label={`${floor.code} ${floor.title} 이름 바꾸기`}
+                  title="층 단위 · 이름 바꾸기"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setEditingWing(null);
+                    setEditingFloor({ floorNumber: floor.floorNumber, code: floor.code, title: floor.title });
+                  }}
+                >
+                  <Pencil className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+          );
+        })}
       </nav>
       )}
 
-      {/* 층 단면의 구획 명패 (클릭 → 해당 서가) */}
+      {/* 층 단면의 구획 명패 (클릭 → 해당 서가, 호버 연필 → 서재 이름 변경) */}
       <div className="pointer-events-none absolute inset-0 z-10 overflow-hidden">
-        {wingLabels.map((l) => (
-          <button
-            key={l.wingId}
-            type="button"
-            aria-label={`${l.label} 책장`}
-            className={`lib-wing-tag ${activeWing?.id === l.wingId ? 'on' : ''}`}
-            style={{ transform: `translate(${l.x}px, ${l.y}px) translate(-50%, -100%)`, ['--acc' as string]: l.color }}
-            onClick={() => openShelf(l.floorNumber, l.wingId)}
-          >
-            {l.label}
-            <span className="tabular-nums">{l.count}</span>
-          </button>
-        ))}
+        {wingLabels.map((l) => {
+          const isEditingThisTag = editingWing?.scope === 'tag' && editingWing.wingId === l.wingId;
+          return (
+            <div
+              key={l.wingId}
+              ref={(el) => {
+                if (el) wingLabelEls.current.set(l.wingId, el);
+                else wingLabelEls.current.delete(l.wingId);
+              }}
+              className={`lib-wing-tag ${activeWing?.id === l.wingId ? 'on' : ''}`}
+              style={{ transform: `translate3d(${l.x.toFixed(1)}px, ${l.y.toFixed(1)}px, 0) translate(-50%, -100%)`, willChange: 'transform', ['--acc' as string]: l.color }}
+            >
+              {isEditingThisTag && editingWing ? (
+                <form
+                  className="flex items-center gap-1"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    commitWingRename();
+                  }}
+                >
+                  <input
+                    autoFocus
+                    className="lib-inline-input"
+                    style={{ width: 130 }}
+                    maxLength={60}
+                    aria-label="서재 이름"
+                    value={editingWing.label}
+                    onChange={(e) => setEditingWing({ ...editingWing, label: e.target.value })}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape' && !e.nativeEvent.isComposing) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setEditingWing(null);
+                      }
+                    }}
+                  />
+                  <button type="submit" className="lib-rename-btn" style={{ opacity: 1 }} aria-label="저장" title="저장">
+                    <Check className="h-3.5 w-3.5" />
+                  </button>
+                  <button type="button" className="lib-rename-btn" style={{ opacity: 1 }} aria-label="취소" title="취소" onClick={() => setEditingWing(null)}>
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </form>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    aria-label={`${l.label} 책장`}
+                    className="inline-flex cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 font-inherit text-inherit"
+                    onClick={() => openShelf(l.floorNumber, l.wingId)}
+                  >
+                    {l.label}
+                    <span className="tabular-nums">{l.count}</span>
+                  </button>
+                  {onRenameWing && (
+                    <button
+                      type="button"
+                      className="lib-rename-btn"
+                      aria-label={`${l.label} 서재 이름 바꾸기`}
+                      title="서재 이름 바꾸기"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setEditingFloor(null);
+                        setEditingWing({ wingId: l.wingId, label: l.label, scope: 'tag' });
+                      }}
+                    >
+                      <Pencil className="h-3 w-3" />
+                    </button>
+                  )}
+                  {onDeleteWing && floors.find((f) => f.floorNumber === l.floorNumber)?.wings.find((w) => w.id === l.wingId)?.isCustom && (
+                    <button
+                      type="button"
+                      className="lib-rename-btn"
+                      aria-label={`${l.label} 서재 삭제`}
+                      title="커스텀 서재 삭제"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (window.confirm(`"${l.label}" 서재를 삭제할까요? (안에 있던 자료는 삭제되지 않고 기타 문서로 이동합니다.)`)) {
+                          onDeleteWing(l.wingId);
+                        }
+                      }}
+                    >
+                      <Trash2 className="h-3 w-3 text-[var(--err)]" />
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+          );
+        })}
       </div>
+
+      {/* 층 단면 보기 하단: 현재 층에 새 서재 추가 (중앙본부 메인 도서관 전용) */}
+      {activeFloor && onAddWing && !shelfOpen && (
+        <div
+          className="absolute bottom-4 left-1/2 z-20 -translate-x-1/2"
+          style={{ marginBottom: 'env(safe-area-inset-bottom)' }}
+        >
+          {addingWing && addingWing.floorNumber === activeFloor.floorNumber ? (
+            <form
+              className="panel flex items-center gap-1.5 px-2.5 py-1.5"
+              style={{ boxShadow: 'var(--shadow)' }}
+              onSubmit={(e) => {
+                e.preventDefault();
+                commitAddWing();
+              }}
+            >
+              <span className="mono rounded px-1.5 py-0.5 text-[11px] font-semibold text-white" style={{ background: activeFloor.accentColor }}>
+                {activeFloor.code}
+              </span>
+              <input
+                autoFocus
+                className="lib-inline-input"
+                style={{ width: 150 }}
+                maxLength={60}
+                placeholder="새 서재 이름"
+                aria-label={`${activeFloor.code} 새 서재 이름`}
+                value={addingWing.label}
+                onChange={(e) => setAddingWing({ ...addingWing, label: e.target.value })}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape' && !e.nativeEvent.isComposing) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setAddingWing(null);
+                  }
+                }}
+              />
+              <button type="submit" className="btn pri" style={{ height: 26, padding: '0 10px', fontSize: 12 }} disabled={!addingWing.label.trim()}>
+                추가
+              </button>
+              <button type="button" className="btn ghost ic h-6 w-6" aria-label="취소" onClick={() => setAddingWing(null)}>
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </form>
+          ) : (
+            <button
+              type="button"
+              className="panel inline-flex cursor-pointer items-center gap-1.5 px-3 py-1.5 text-[12.5px] font-semibold text-[var(--fg)] hover:bg-[var(--bg-2)]"
+              style={{ boxShadow: 'var(--shadow)' }}
+              onClick={() => {
+                setEditingFloor(null);
+                setEditingWing(null);
+                setAddingWing({ floorNumber: activeFloor.floorNumber, label: '' });
+              }}
+            >
+              <Plus className="h-3.5 w-3.5" /> {activeFloor.code} {activeFloor.title}에 서재 추가
+            </button>
+          )}
+        </div>
+      )}
 
       {/* 책 호버 툴팁 */}
       {hoverItem && hoverBook && !compact && (

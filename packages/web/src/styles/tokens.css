@@ -40,6 +40,15 @@
   --g7: #8e96a3;
   --shadow: 0 8px 32px rgba(0, 0, 0, 0.45);
   --scene: #0a0b0e;
+  --ws-sidebar-bg: #0f1115;
+  --ws-main-bg: #0c0d10;
+  --ws-composer-bg: #15181e;
+  --ws-user-bubble: #1b1f27;
+  --ws-disclosure-bg: #12141a;
+  --ws-diff-add-bg: rgba(67, 196, 99, 0.14);
+  --ws-diff-add-fg: #7de398;
+  --ws-diff-del-bg: rgba(242, 104, 94, 0.14);
+  --ws-diff-del-fg: #f89a93;
   color-scheme: dark;
 }
 
@@ -77,6 +86,15 @@
   --g7: #6e7582;
   --shadow: 0 8px 28px rgba(20, 24, 36, 0.12);
   --scene: #eef0f4;
+  --ws-sidebar-bg: #f1f3f6;
+  --ws-main-bg: #f8f9fb;
+  --ws-composer-bg: #ffffff;
+  --ws-user-bubble: #eceff4;
+  --ws-disclosure-bg: #f2f4f7;
+  --ws-diff-add-bg: rgba(28, 130, 57, 0.1);
+  --ws-diff-add-fg: #146c2e;
+  --ws-diff-del-bg: rgba(198, 41, 31, 0.1);
+  --ws-diff-del-fg: #b42318;
   color-scheme: light;
 }
 
@@ -358,6 +376,23 @@ body,
   .map-project-sidebar input::placeholder {
     color: var(--fg);
     opacity: 0.84;
+  }
+  .map-project-sidebar-list {
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in srgb, var(--fg) 26%, transparent) transparent;
+  }
+  .map-project-sidebar-list::-webkit-scrollbar {
+    width: 5px;
+  }
+  .map-project-sidebar-list::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  .map-project-sidebar-list::-webkit-scrollbar-thumb {
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--fg) 24%, transparent);
+  }
+  .map-project-sidebar-list:hover::-webkit-scrollbar-thumb {
+    background: color-mix(in srgb, var(--fg) 42%, transparent);
   }
   .row {
     display: flex;
@@ -772,6 +807,8 @@ body,
   justify-content: center;
   min-width: 30px;
   height: 22px;
+  padding: 0 6px;
+  white-space: nowrap;
   border-radius: 6px;
   font-family: var(--font-mono);
   font-size: 12px;
@@ -822,6 +859,71 @@ body,
   border-color: var(--acc);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--acc) 45%, transparent), 0 6px 18px rgba(60, 40, 20, 0.28);
 }
+.lib-floor-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.lib-rename-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--fg-3);
+  cursor: pointer;
+  flex-shrink: 0;
+  opacity: 0;
+  transition: opacity 0.12s ease, background-color 0.12s ease, color 0.12s ease;
+}
+.lib-floor-row:hover .lib-rename-btn,
+.lib-floor-row:focus-within .lib-rename-btn,
+.lib-wing-tag:hover .lib-rename-btn,
+.lib-wing-tag:focus-within .lib-rename-btn,
+.lib-inline-host:hover .lib-rename-btn,
+.lib-inline-host:focus-within .lib-rename-btn,
+.lib-rename-btn:focus-visible {
+  opacity: 1;
+}
+@media (pointer: coarse) {
+  .lib-rename-btn {
+    opacity: 0.72;
+  }
+}
+.lib-rename-btn:hover {
+  background: color-mix(in srgb, var(--fg) 10%, transparent);
+  color: var(--fg);
+}
+.lib-wing-tag .lib-rename-btn {
+  width: 20px;
+  height: 20px;
+  color: #6b5b49;
+}
+.lib-wing-tag .lib-rename-btn:hover {
+  background: rgba(43, 36, 28, 0.12);
+  color: #2b241c;
+}
+.lib-inline-input {
+  height: 24px;
+  padding: 0 6px;
+  border-radius: 6px;
+  border: 1px solid var(--accent);
+  background: var(--bg-1);
+  color: var(--fg);
+  font: inherit;
+  font-size: 12.5px;
+  outline: none;
+}
+.lib-wing-tag .lib-inline-input {
+  height: 22px;
+  background: #fff;
+  color: #2b241c;
+  border-color: var(--acc);
+}
 .lib-book-tip {
   max-width: 300px;
   padding: 8px 11px;
@@ -862,4 +964,31 @@ body,
   font-weight: 500;
   text-align: center;
   box-shadow: 0 4px 16px rgba(60, 40, 20, 0.18);
+}
+
+/* Codex-style full-screen AI workspace utilities */
+@keyframes ws-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.84); }
+}
+.ws-dot-pulse {
+  animation: ws-pulse 1.6s ease-in-out infinite;
+}
+.ws-session-row .ws-row-actions {
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+.ws-session-row:hover .ws-row-actions,
+.ws-session-row:focus-within .ws-row-actions {
+  opacity: 1;
+}
+@media (pointer: coarse) {
+  .ws-session-row .ws-row-actions {
+    opacity: 0.85;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ws-dot-pulse {
+    animation: none;
+  }
 }

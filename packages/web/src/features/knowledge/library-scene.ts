@@ -479,7 +479,7 @@ export function buildLibraryInterior(
   floors.forEach((floor, fIdx) => {
     const y0 = floorY(fIdx);
     const theme = FLOOR_THEMES[floor.floorNumber] ?? 'lobby';
-    const r = rng(hashStr(floor.code));
+    const r = rng(hashStr(`${floor.floorNumber}F`));
     const isSel = opts.selectedFloor === floor.floorNumber;
     const fg = new THREE.Group();
     fg.userData.cutFloor = floor.floorNumber;

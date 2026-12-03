@@ -5,6 +5,7 @@ import type { CoreContext } from '@devatlas/core';
 import {
   requireScope,
   resolvePrincipal,
+  resolveRegisteredDevice,
   SESSION_COOKIE_NAME,
   shouldUseSecureCookie,
 } from '../auth-middleware.js';
@@ -14,12 +15,43 @@ const LoginBodySchema = z.object({
 });
 
 export function registerAuthRoutes(app: FastifyInstance, core: CoreContext): void {
-  app.get('/api/v1/auth/me', async (req) => {
+  app.get('/api/v1/auth/me', async (req, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    const deviceAuthEnabled = core.config.deviceAuthEnabled;
+    const device = deviceAuthEnabled ? resolveRegisteredDevice(req, core) : null;
     const principal = resolvePrincipal(req, core);
+    const hasBearerOrTokenSession =
+      principal !== null && principal.authType !== 'disabled';
+    const authenticated = deviceAuthEnabled
+      ? device !== null || hasBearerOrTokenSession
+      : principal !== null;
+
+    if (!authenticated) {
+      return {
+        authMode: core.config.authMode,
+        deviceAuthEnabled,
+        authenticated: false,
+        principal: null,
+        deviceRegistered: false,
+        device: null,
+      };
+    }
+
     return {
       authMode: core.config.authMode,
-      authenticated: principal !== null,
-      principal,
+      deviceAuthEnabled,
+      authenticated: true,
+      principal:
+        device && (!principal || principal.authType === 'disabled')
+          ? {
+              tokenId: device.id,
+              name: device.name,
+              scopes: device.role === 'admin' ? ['read', 'write', 'admin'] : ['read', 'write'],
+              authType: 'session' as const,
+            }
+          : principal,
+      deviceRegistered: device !== null,
+      device,
     };
   });
 

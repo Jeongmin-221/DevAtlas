@@ -144,8 +144,8 @@ export function registerKnowledgeRoutes(app: FastifyInstance, core: CoreContext)
       }
 
       const data = Buffer.from(parsed.data.contentBase64, 'base64');
-      if (data.byteLength > 10 * 1024 * 1024) {
-        return reply.code(413).send({ error: 'Artifact exceeds 10MB limit' });
+      if (data.byteLength > 25 * 1024 * 1024) {
+        return reply.code(413).send({ error: 'Artifact exceeds 25MB limit' });
       }
 
       const updated = core.knowledge.attachArtifact(
@@ -184,6 +184,19 @@ export function registerKnowledgeRoutes(app: FastifyInstance, core: CoreContext)
       } catch (err) {
         return reply.code(403).send({ error: err instanceof Error ? err.message : String(err) });
       }
+    },
+  );
+
+  app.delete<{ Params: { projectId: string; id: string; relativePath: string } }>(
+    '/api/v1/projects/:projectId/knowledge/:id/artifacts/:relativePath',
+    { preHandler: requireScope(core, 'write') },
+    async (req, reply) => {
+      const project = core.projects.resolveProject(req.params.projectId);
+      if (!project) return reply.code(404).send({ error: 'Project not found' });
+
+      const updated = core.knowledge.removeArtifact(project.id, req.params.id, req.params.relativePath);
+      if (!updated) return reply.code(404).send({ error: 'Artifact not found' });
+      return { item: updated };
     },
   );
 }

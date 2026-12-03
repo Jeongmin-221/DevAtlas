@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { PersistedBuilding, PersistedCodeWorld } from '@devatlas/shared';
+import type { CodeEdge, CodeEdgeKind, PersistedBuilding, PersistedCodeWorld } from '@devatlas/shared';
 import { LAND_TILE_HEIGHT, type ContinentModel, type PlacedTile } from './map-layout';
 import { WORKSHOP_MODELS, type MapAssetPack, type PropName } from './map-assets';
 
@@ -52,6 +52,7 @@ type BuildingContents =
 
 export type CodeBuildingSpot = BuildingContents & {
   districtKey: string;
+  tileKey: string;
   model: PropName;
   x: number;
   z: number;
@@ -62,6 +63,29 @@ export type CodeBuildingSpot = BuildingContents & {
   /** 모델 원래 높이 대비 추가 배율 (줄 수가 많을수록 높게) */
   heightMul: number;
 };
+
+export interface CityRoadNode {
+  key: string;
+  x: number;
+  z: number;
+  y: number;
+  neighbors: Array<{ key: string; cost: number }>;
+}
+
+export interface BuildingConnectionFile {
+  canonicalKey: string;
+  filePath: string;
+  name: string;
+  direction: 'out' | 'in' | 'both';
+  kinds: CodeEdgeKind[];
+}
+
+export interface BuildingConnection {
+  target: CodeBuildingSpot;
+  direction: 'out' | 'in' | 'both';
+  kinds: CodeEdgeKind[];
+  files: BuildingConnectionFile[];
+}
 
 export interface CodeLibrarySpot {
   kind: 'library';
@@ -81,6 +105,8 @@ export interface CodeCityLayout {
   libraries: CodeLibrarySpot[];
   /** 분리된 도시 사이의 연결 도로 */
   streets: Array<{ from: StreetEnd; to: StreetEnd }>;
+  /** 건물 간 도로 경로 탐색용 타일 그래프 */
+  roadGraph: ReadonlyMap<string, CityRoadNode>;
   /** 카메라 맞춤용 도시 범위 */
   center: { x: number; z: number; top: number };
   radius: number;
@@ -104,12 +130,15 @@ function connectNearbyDistricts(
   regions: PlacedTile[][],
   tiles: ReadonlyMap<string, PlacedTile>,
   occupied: ReadonlyMap<string, number>,
-): Street[] {
+  avoidTiles: ReadonlySet<string>,
+): { streets: Street[]; streetTileEdges: Set<string> } {
   const routes: Array<{ from: number; to: number; path: PlacedTile[] }> = [];
   const maxVacantTiles = 7;
 
   regions.forEach((region, from) => {
-    const queue = region.map((tile) => ({ tile, path: [tile] }));
+    const startTiles = region.filter((t) => !avoidTiles.has(key(t.q, t.r)));
+    const seeds = startTiles.length ? startTiles : region;
+    const queue = seeds.map((tile) => ({ tile, path: [tile] }));
     const visited = new Set(region.map((tile) => key(tile.q, tile.r)));
     const reached = new Set<number>();
     for (const { tile, path } of queue) {
@@ -139,6 +168,7 @@ function connectNearbyDistricts(
     return i;
   };
   const streets = new Map<string, Street>();
+  const streetTileEdges = new Set<string>();
   for (const { from, to, path } of routes.sort((a, b) => a.path.length - b.path.length)) {
     const source = componentOf(from);
     const target = componentOf(to);
@@ -147,13 +177,240 @@ function connectNearbyDistricts(
     for (let i = 1; i < path.length; i += 1) {
       const a = path[i - 1]!, b = path[i]!;
       const edge = [key(a.q, a.r), key(b.q, b.r)].sort().join(':');
+      streetTileEdges.add(edge);
       streets.set(edge, {
         from: i === 1 ? roadEnd(a, b) : groundPoint(a),
         to: i === path.length - 1 ? roadEnd(b, a) : groundPoint(b),
       });
     }
   }
-  return [...streets.values()];
+  return { streets: [...streets.values()], streetTileEdges };
+}
+
+function buildCityRoadGraph(
+  tiles: ReadonlyMap<string, PlacedTile>,
+  occupied: ReadonlyMap<string, number>,
+  streetTileEdges: ReadonlySet<string>,
+  libraryTileKeys: ReadonlySet<string>,
+): Map<string, CityRoadNode> {
+  const graph = new Map<string, CityRoadNode>();
+  for (const [k, tile] of tiles) {
+    if (TALL.has(tile.asset) && !occupied.has(k)) continue;
+    graph.set(k, {
+      key: k,
+      x: tile.x,
+      z: tile.z,
+      y: (tile.elevation ?? 0) + LAND_TILE_HEIGHT,
+      neighbors: [],
+    });
+  }
+  for (const [k, node] of graph) {
+    const tile = tiles.get(k)!;
+    const ownerA = occupied.get(k);
+    for (const [dq, dr] of DIRS) {
+      const nk = key(tile.q + dq, tile.r + dr);
+      const next = tiles.get(nk);
+      if (!next || !graph.has(nk)) continue;
+      const edgeId = [k, nk].sort().join(':');
+      const isStreet = streetTileEdges.has(edgeId);
+      const rise = Math.abs((next.elevation ?? 0) - (tile.elevation ?? 0));
+      if (!isStreet && rise > 0.55 + 1e-6) continue;
+      const ownerB = occupied.get(nk);
+      const baseCost = isStreet
+        ? 1.0
+        : ownerA !== undefined && ownerA === ownerB
+          ? 1.2
+          : ownerA !== undefined || ownerB !== undefined
+            ? 3.5
+            : 5.0;
+      const libraryPenalty = libraryTileKeys.has(k) || libraryTileKeys.has(nk) ? 40 : 0;
+      node.neighbors.push({ key: nk, cost: baseCost + libraryPenalty });
+    }
+  }
+  return graph;
+}
+
+export function toFileCanonicalKey(canonicalKey: string): string | null {
+  if (canonicalKey.startsWith('file:')) return canonicalKey;
+  if (canonicalKey.startsWith('symbol:')) {
+    const rest = canonicalKey.slice('symbol:'.length);
+    const hashIdx = rest.indexOf('#');
+    return hashIdx > 0 ? `file:${rest.slice(0, hashIdx)}` : null;
+  }
+  return null;
+}
+
+function mergeDirection(a: 'out' | 'in' | 'both', b: 'out' | 'in'): 'out' | 'in' | 'both' {
+  return a === b ? a : 'both';
+}
+
+export function resolveCodeCityConnections(
+  layout: CodeCityLayout,
+  edges: ReadonlyArray<CodeEdge>,
+  pick: CodePick | null,
+  activeFile?: PersistedBuilding | null,
+): BuildingConnection[] {
+  if (!edges.length) return [];
+
+  const buildingByFileKey = new Map<string, CodeBuildingSpot>();
+  const fileByKey = new Map<string, PersistedBuilding>();
+  for (const spot of layout.buildings) {
+    if (spot.kind === 'file') {
+      buildingByFileKey.set(spot.building.canonicalKey, spot);
+      fileByKey.set(spot.building.canonicalKey, spot.building);
+    } else {
+      for (const f of spot.files) {
+        buildingByFileKey.set(f.canonicalKey, spot);
+        fileByKey.set(f.canonicalKey, f);
+      }
+    }
+  }
+
+  let sourceSpot: CodeBuildingSpot | null = null;
+  const sourceFileKeys = new Set<string>();
+  if (activeFile) {
+    sourceFileKeys.add(activeFile.canonicalKey);
+    sourceSpot = buildingByFileKey.get(activeFile.canonicalKey) ?? (pick && pick.kind !== 'library' ? pick : null);
+  } else if (pick?.kind === 'file') {
+    sourceFileKeys.add(pick.building.canonicalKey);
+    sourceSpot = pick;
+  } else if (pick?.kind === 'group') {
+    for (const f of pick.files) sourceFileKeys.add(f.canonicalKey);
+    sourceSpot = pick;
+  }
+  if (!sourceFileKeys.size) return [];
+
+  const byTarget = new Map<
+    CodeBuildingSpot,
+    {
+      direction: 'out' | 'in' | 'both';
+      kinds: Set<CodeEdgeKind>;
+      files: Map<string, { file: PersistedBuilding; direction: 'out' | 'in' | 'both'; kinds: Set<CodeEdgeKind> }>;
+    }
+  >();
+
+  const record = (otherKey: string, dir: 'out' | 'in', kind: CodeEdgeKind) => {
+    if (sourceFileKeys.has(otherKey)) return;
+    const targetSpot = buildingByFileKey.get(otherKey);
+    const targetFile = fileByKey.get(otherKey);
+    if (!targetSpot || !targetFile || targetSpot === sourceSpot) return;
+    let entry = byTarget.get(targetSpot);
+    if (!entry) {
+      entry = { direction: dir, kinds: new Set([kind]), files: new Map() };
+      byTarget.set(targetSpot, entry);
+    } else {
+      entry.direction = mergeDirection(entry.direction, dir);
+      entry.kinds.add(kind);
+    }
+    const existingFile = entry.files.get(otherKey);
+    if (!existingFile) {
+      entry.files.set(otherKey, { file: targetFile, direction: dir, kinds: new Set([kind]) });
+    } else {
+      existingFile.direction = mergeDirection(existingFile.direction, dir);
+      existingFile.kinds.add(kind);
+    }
+  };
+
+  for (const edge of edges) {
+    if (edge.kind === 'contains') continue;
+    const src = toFileCanonicalKey(edge.sourceKey);
+    const dst = toFileCanonicalKey(edge.targetKey);
+    if (!src || !dst || src === dst) continue;
+    if (sourceFileKeys.has(src)) record(dst, 'out', edge.kind);
+    else if (sourceFileKeys.has(dst)) record(src, 'in', edge.kind);
+  }
+
+  return [...byTarget.entries()]
+    .map(([target, entry]): BuildingConnection => ({
+      target,
+      direction: entry.direction,
+      kinds: [...entry.kinds],
+      files: [...entry.files.values()].map(({ file, direction, kinds }) => ({
+        canonicalKey: file.canonicalKey,
+        filePath: file.filePath,
+        name: file.name,
+        direction,
+        kinds: [...kinds],
+      })),
+    }))
+    .sort((a, b) => {
+      const rank = (d: 'out' | 'in' | 'both') => (d === 'both' ? 0 : d === 'out' ? 1 : 2);
+      return rank(a.direction) - rank(b.direction) || b.files.length - a.files.length;
+    });
+}
+
+export function findCityRoadPath(
+  layout: CodeCityLayout,
+  from: CodeBuildingSpot,
+  to: CodeBuildingSpot,
+): Array<{ x: number; y: number; z: number }> {
+  const startPt = { x: from.x, y: from.base, z: from.z };
+  const endPt = { x: to.x, y: to.base, z: to.z };
+  if (from.tileKey === to.tileKey) {
+    return [startPt, endPt];
+  }
+
+  const graph = layout.roadGraph;
+  if (!graph.has(from.tileKey) || !graph.has(to.tileKey)) {
+    return [startPt, endPt];
+  }
+
+  const dist = new Map<string, number>([[from.tileKey, 0]]);
+  const prev = new Map<string, string>();
+  const visited = new Set<string>();
+  const queue: Array<{ key: string; cost: number }> = [{ key: from.tileKey, cost: 0 }];
+
+  while (queue.length > 0) {
+    let bestIdx = 0;
+    for (let i = 1; i < queue.length; i += 1) {
+      if (queue[i]!.cost < queue[bestIdx]!.cost) bestIdx = i;
+    }
+    const current = queue.splice(bestIdx, 1)[0]!;
+    if (visited.has(current.key)) continue;
+    visited.add(current.key);
+    if (current.key === to.tileKey) break;
+
+    const node = graph.get(current.key);
+    if (!node) continue;
+    for (const edge of node.neighbors) {
+      if (visited.has(edge.key)) continue;
+      const nextCost = current.cost + edge.cost;
+      if (nextCost < (dist.get(edge.key) ?? Infinity)) {
+        dist.set(edge.key, nextCost);
+        prev.set(edge.key, current.key);
+        queue.push({ key: edge.key, cost: nextCost });
+      }
+    }
+  }
+
+  if (!prev.has(to.tileKey)) {
+    return [startPt, endPt];
+  }
+
+  const tileKeys: string[] = [];
+  let cursor: string | undefined = to.tileKey;
+  while (cursor) {
+    tileKeys.push(cursor);
+    cursor = prev.get(cursor);
+  }
+  tileKeys.reverse();
+
+  const points: Array<{ x: number; y: number; z: number }> = [startPt];
+  for (const tk of tileKeys) {
+    const n = graph.get(tk);
+    if (!n) continue;
+    const last = points[points.length - 1]!;
+    if (Math.hypot(n.x - last.x, n.z - last.z) > 0.04) {
+      points.push({ x: n.x, y: n.y, z: n.z });
+    }
+  }
+  const last = points[points.length - 1]!;
+  if (Math.hypot(endPt.x - last.x, endPt.z - last.z) > 0.04) {
+    points.push(endPt);
+  } else {
+    points[points.length - 1] = endPt;
+  }
+  return points;
 }
 
 function modelFor(file: PersistedBuilding, i: number): PropName {
@@ -285,8 +542,8 @@ export function buildCodeCityLayout(continent: ContinentModel, world: PersistedC
     remainingDistricts -= children.length - 1;
     return children.map((child) => ({ ...child, units: groupBuildings(child.files) }));
   });
-  // Each category has a library occupying a full lot, in addition to its file lots.
-  const requiredLots = countries.map(({ units }) => 1 + Math.ceil(units.length / SLOTS.length));
+  // 프로젝트당 항구 입구(첫 구역)에 도서관 한 채만 두고, 나머지 구역은 코드 건물 전용으로 쓴다.
+  const requiredLots = countries.map(({ units }, i) => (i === 0 ? 1 : 0) + Math.ceil(units.length / SLOTS.length));
 
   // Grow compact neighborhoods from separate seeds. A tile adjacent to a
   // different neighborhood is kept open as a visible green belt or hillside.
@@ -358,10 +615,11 @@ export function buildCodeCityLayout(continent: ContinentModel, world: PersistedC
   }
   if (!lots.length) return null;
 
-  // 첫 구역은 항구에 붙은 도서관으로 시작한다. 다른 구역은 중앙에 도서관을 둔다.
+  // 첫 구역 항구 입구에만 프로젝트 도서관 한 채를 두고, 나머지 구역은 코드 건물로 채운다.
   const districts: CodeDistrict[] = [];
   const buildings: CodeBuildingSpot[] = [];
   const libraries: CodeLibrarySpot[] = [];
+  const libraryTileKeys = new Set<string>();
   countries.forEach((country, i) => {
     const region = regions[i] ?? [];
     const color = DISTRICT_COLORS[i % DISTRICT_COLORS.length]!;
@@ -379,8 +637,11 @@ export function buildCodeCityLayout(continent: ContinentModel, world: PersistedC
       // 구역 타일의 상대 좌표 → 월드
       return { x: tile.x + slot[0] * cos + slot[1] * sin, z: tile.z - slot[0] * sin + slot[1] * cos, base: top(tile), rotY: rot };
     };
-    const libTile = i === 0 ? region[0]! : ordered[0]!;
-    libraries.push({ kind: 'library', districtKey: country.key, districtName: country.name, ...place(libTile, [0, 0]) });
+    const libTile = i === 0 ? region[0]! : null;
+    if (libTile) {
+      libraryTileKeys.add(key(libTile.q, libTile.r));
+      libraries.push({ kind: 'library', districtKey: country.key, districtName: country.name, ...place(libTile, [0, 0]) });
+    }
     const spots = ordered.filter((tile) => tile !== libTile).flatMap((tile) => SLOTS.map((slot) => ({ tile, slot })));
     country.units.slice(0, spots.length).forEach((unit, k) => {
       const { tile, slot } = spots[k]!;
@@ -388,6 +649,7 @@ export function buildCodeCityLayout(continent: ContinentModel, world: PersistedC
       buildings.push({
         ...unit,
         districtKey: country.key,
+        tileKey: key(tile.q, tile.r),
         model: file ? modelFor(file, k)
           : unit.kind === 'group' && unit.files.every((member) => member.isAuxiliary) ? WORKSHOP_MODELS[(i + k) % WORKSHOP_MODELS.length]!
             : k % 2 === 0 ? 'commercial/building-k' : 'commercial/building-c',
@@ -410,11 +672,14 @@ export function buildCodeCityLayout(continent: ContinentModel, world: PersistedC
   const ccx = lots.reduce((s, t) => s + t.x, 0) / lots.length;
   const ccz = lots.reduce((s, t) => s + t.z, 0) / lots.length;
   const radius = Math.max(2, ...lots.map((t) => Math.hypot(t.x - ccx, t.z - ccz))) + 0.8;
+  const { streets, streetTileEdges } = connectNearbyDistricts(regions, tiles, occupied, libraryTileKeys);
+  const roadGraph = buildCityRoadGraph(tiles, occupied, streetTileEdges, libraryTileKeys);
   return {
     districts,
     buildings,
     libraries,
-    streets: connectNearbyDistricts(regions, tiles, occupied),
+    streets,
+    roadGraph,
     center: { x: ccx, z: ccz, top: Math.max(...lots.map(top)) },
     radius,
   };
@@ -424,8 +689,12 @@ export interface CodeCityScene {
   root: THREE.Group;
   pick: (hit: THREE.Intersection) => CodePick | null;
   pickables: THREE.Object3D[];
-  /** 선택 · 구역 강조 (고른 건물은 노란 테두리, 다른 구역은 흐리게) */
-  highlight: (pick: CodePick | null, districtKey: string | null) => void;
+  /** 선택 · 구역 · 연결 도로 강조 (고른 건물은 노란 테두리, 연결 길은 노란 하이라이트) */
+  highlight: (
+    pick: CodePick | null,
+    districtKey: string | null,
+    connectedTargets?: ReadonlyArray<CodeBuildingSpot>,
+  ) => void;
 }
 
 /** 육각 칸 윗면 (구역 색 바닥) */
@@ -535,10 +804,86 @@ export function buildCodeCityScene(
     });
   }
 
-  // 선택 테두리
+  // 선택 테두리 + 노란색 연결 도로/도착 건물 강조 레이어
   const marker = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0), new THREE.MeshBasicMaterial({ color: '#fde047', wireframe: true }));
   marker.visible = false;
   root.add(marker);
+
+  const connectionGroup = new THREE.Group();
+  connectionGroup.name = 'code-city-connections';
+  root.add(connectionGroup);
+
+  const clearConnections = () => {
+    const geometries = new Set<THREE.BufferGeometry>();
+    const materials = new Set<THREE.Material>();
+    while (connectionGroup.children.length > 0) {
+      const child = connectionGroup.children.pop()!;
+      child.traverse((obj) => {
+        const mesh = obj as THREE.Mesh;
+        if (mesh.geometry) geometries.add(mesh.geometry);
+        const mat = mesh.material;
+        if (Array.isArray(mat)) mat.forEach((m) => materials.add(m));
+        else if (mat) materials.add(mat);
+      });
+    }
+    geometries.forEach((g) => g.dispose());
+    materials.forEach((m) => m.dispose());
+  };
+
+  const buildRibbonMesh = (
+    paths: ReadonlyArray<ReadonlyArray<{ x: number; y: number; z: number }>>,
+    halfWidth: number,
+    yOffset: number,
+    hexColor: string,
+    opacity: number,
+    renderOrder: number,
+  ): THREE.Mesh | null => {
+    const vertices: number[] = [];
+    for (const pts of paths) {
+      for (let i = 1; i < pts.length; i += 1) {
+        const aPt = pts[i - 1]!;
+        const bPt = pts[i]!;
+        const dxRaw = bPt.x - aPt.x;
+        const dzRaw = bPt.z - aPt.z;
+        const length = Math.hypot(dxRaw, dzRaw);
+        if (length < 1e-4) continue;
+        const dx = dxRaw / length;
+        const dz = dzRaw / length;
+        const px = dz * halfWidth;
+        const pz = -dx * halfWidth;
+        const y0 = aPt.y + yOffset;
+        const y1 = bPt.y + yOffset;
+        const a = [aPt.x + px - dx * halfWidth, y0, aPt.z + pz - dz * halfWidth];
+        const b = [aPt.x - px - dx * halfWidth, y0, aPt.z - pz - dz * halfWidth];
+        const d = [bPt.x + px + dx * halfWidth, y1, bPt.z + pz + dz * halfWidth];
+        const e = [bPt.x - px + dx * halfWidth, y1, bPt.z - pz + dz * halfWidth];
+        vertices.push(...a, ...b, ...d, ...b, ...e, ...d);
+      }
+    }
+    if (!vertices.length) return null;
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
+    const material = new THREE.MeshBasicMaterial({
+      color: hexColor,
+      transparent: true,
+      opacity,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.renderOrder = renderOrder;
+    return mesh;
+  };
+
+  const placementByPick = new Map<CodePick, Placement>();
+  for (const { placements } of meshes) {
+    for (const p of placements) {
+      if (!placementByPick.has(p.pick)) placementByPick.set(p.pick, p);
+    }
+  }
 
   const meshIndex = new Map(meshes.map((m) => [m.mesh, m.placements]));
   return {
@@ -548,12 +893,23 @@ export function buildCodeCityScene(
       const placements = meshIndex.get(hit.object as THREE.InstancedMesh);
       return placements && hit.instanceId !== undefined ? placements[hit.instanceId]?.pick ?? null : null;
     },
-    highlight: (pick, districtKey) => {
+    highlight: (pick, districtKey, connectedTargets = []) => {
+      clearConnections();
+      const connectedSet = new Set<CodePick>(connectedTargets);
       let target: Placement | null = null;
       for (const { mesh, placements } of meshes) {
         placements.forEach((p, i) => {
-          mesh.setColorAt(i, color.set(districtKey && p.districtKey !== districtKey ? '#9aa3af' : '#ffffff'));
-          if (pick && p.pick === pick) target = p;
+          const isConnected = connectedSet.has(p.pick);
+          const isPicked = Boolean(pick && p.pick === pick);
+          const tint = isPicked
+            ? '#ffffff'
+            : isConnected
+              ? '#fef08a'
+              : districtKey && p.districtKey !== districtKey
+                ? '#9aa3af'
+                : '#ffffff';
+          mesh.setColorAt(i, color.set(tint));
+          if (isPicked) target = p;
         });
         if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
       }
@@ -566,6 +922,55 @@ export function buildCodeCityScene(
       marker.position.copy(t.pos).setY(t.pos.y - 0.01);
       const w = Math.max(t.size.x, t.size.z) + 0.08;
       marker.scale.set(w, t.size.y + 0.08, w);
+
+      if (pick && pick.kind !== 'library' && connectedTargets.length > 0) {
+        const paths = connectedTargets.map((dest) => findCityRoadPath(layout, pick, dest));
+        const halo = buildRibbonMesh(paths, 0.125, 0.024, '#f59e0b', 0.45, 5);
+        const road = buildRibbonMesh(paths, 0.075, 0.034, '#fde047', 0.96, 6);
+        if (halo) connectionGroup.add(halo);
+        if (road) connectionGroup.add(road);
+
+        // 연결된 도착 건물 바닥 노란 링 + 은은한 테두리
+        const ringGeo = new THREE.RingGeometry(0.19, 0.27, 24);
+        ringGeo.rotateX(-Math.PI / 2);
+        const ringMat = new THREE.MeshBasicMaterial({
+          color: '#facc15',
+          transparent: true,
+          opacity: 0.92,
+          depthWrite: false,
+          side: THREE.DoubleSide,
+        });
+        const boxGeo = new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0);
+        const boxMat = new THREE.MeshBasicMaterial({
+          color: '#facc15',
+          wireframe: true,
+          transparent: true,
+          opacity: 0.72,
+        });
+        let addedAny = false;
+        for (const dest of connectedTargets) {
+          const destPlacement = placementByPick.get(dest);
+          const ring = new THREE.Mesh(ringGeo, ringMat);
+          ring.position.set(dest.x, dest.base + 0.036, dest.z);
+          ring.renderOrder = 7;
+          connectionGroup.add(ring);
+
+          if (destPlacement) {
+            const box = new THREE.Mesh(boxGeo, boxMat);
+            box.position.set(destPlacement.pos.x, destPlacement.pos.y - 0.005, destPlacement.pos.z);
+            const dw = Math.max(destPlacement.size.x, destPlacement.size.z) + 0.05;
+            box.scale.set(dw, destPlacement.size.y + 0.05, dw);
+            connectionGroup.add(box);
+          }
+          addedAny = true;
+        }
+        if (!addedAny) {
+          ringGeo.dispose();
+          ringMat.dispose();
+          boxGeo.dispose();
+          boxMat.dispose();
+        }
+      }
     },
   };
 }

@@ -1,6 +1,11 @@
 import { WORKSPACE_JOB_TYPE } from '../workspace-runner.js';
 import type { FastifyInstance } from 'fastify';
-import { CreateProjectInputSchema, UpdateProjectInputSchema, PERSONAL_LIBRARY_PROJECT_ID } from '@devatlas/shared';
+import {
+  CreateProjectInputSchema,
+  UpdateProjectInputSchema,
+  UpdateLibraryLayoutLabelsInputSchema,
+  PERSONAL_LIBRARY_PROJECT_ID,
+} from '@devatlas/shared';
 import type { CoreContext } from '@devatlas/core';
 import { requireScope } from '../auth-middleware.js';
 
@@ -12,6 +17,18 @@ export function registerProjectRoutes(app: FastifyInstance, core: CoreContext): 
   app.put('/api/v1/library/personal', { preHandler: requireScope(core, 'write') }, async () => ({
     project: core.projects.ensurePersonalLibrary(),
   }));
+
+  app.get('/api/v1/library/layout', { preHandler: requireScope(core, 'read') }, async () => ({
+    labels: core.knowledge.getMainLibraryLayoutLabels(),
+  }));
+
+  app.put('/api/v1/library/layout', { preHandler: requireScope(core, 'write') }, async (req, reply) => {
+    const parsed = UpdateLibraryLayoutLabelsInputSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return reply.code(400).send({ error: parsed.error.flatten() });
+    }
+    return { labels: core.knowledge.updateMainLibraryLayoutLabels(parsed.data) };
+  });
 
   app.get(
     '/api/v1/projects',

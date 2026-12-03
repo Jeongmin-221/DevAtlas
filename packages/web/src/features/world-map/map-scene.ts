@@ -20,6 +20,8 @@ export interface ContinentHandle {
   flag: THREE.Mesh;
   /** 장식용 도시(건물 · 도로) — 분석 모드에서는 숨기고 코드 도시를 대신 세운다 */
   city: THREE.Group;
+  /** 해안 항구 건물 — 분석 모드에서도 클릭해 외부 서비스 정보를 볼 수 있게 노출 */
+  port: THREE.Object3D | null;
 }
 
 export interface HarborHandle {
@@ -247,13 +249,16 @@ function buildContinent(pack: MapAssetPack, c: ContinentModel): { handle: Contin
   ring.scale.setScalar(c.radius + 0.75);
 
   // The port is a single permanent tile; service markers share its docks.
+  let port: THREE.Object3D | null = null;
   const portAsset = pack.hex.get('building-port') ?? pack.hex.get('building-dock');
   if (portAsset) {
     const tile = portAsset.clone(true);
     tile.traverse((node) => (node.userData.sharedAsset = true));
+    tile.userData.analysisPort = true;
     tile.position.set(c.port.x, 0, c.port.z);
     tile.rotation.y = Math.round((-c.port.facing - Math.PI / 2) / ROT_STEP) * ROT_STEP;
     group.add(tile);
+    port = tile;
   }
   const harbors: HarborHandle[] = [];
   for (const [index, h] of c.harbors.entries()) {
@@ -289,6 +294,7 @@ function buildContinent(pack: MapAssetPack, c: ContinentModel): { handle: Contin
       ring,
       flag,
       city,
+      port,
     },
     harbors,
   };

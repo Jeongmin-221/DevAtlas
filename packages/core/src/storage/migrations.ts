@@ -375,4 +375,237 @@ export const MIGRATIONS: Migration[] = [
         WHERE type = 'workspace.codex' AND json_valid(payload_json);
     `,
   },
+  {
+    version: 12,
+    name: 'library_layout_settings',
+    sql: `
+      CREATE TABLE IF NOT EXISTS library_layout_settings (
+        scope TEXT PRIMARY KEY,
+        config_json TEXT NOT NULL DEFAULT '{}',
+        updated_at TEXT NOT NULL
+      );
+    `,
+  },
+  {
+    version: 13,
+    name: 'orchestration_runs',
+    sql: `
+      CREATE TABLE IF NOT EXISTS orchestration_runs (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        goal TEXT NOT NULL,
+        orchestrator_tool TEXT NOT NULL CHECK(orchestrator_tool IN ('Codex', 'Claude Code', 'Antigravity')),
+        worker_tools_json TEXT NOT NULL DEFAULT '["Codex"]',
+        status TEXT NOT NULL DEFAULT 'queued',
+        branch_name TEXT,
+        base_commit TEXT,
+        commit_sha TEXT,
+        verify_command TEXT,
+        verify_output TEXT,
+        summary TEXT,
+        error_message TEXT,
+        context_summary TEXT,
+        knowledge_ids_json TEXT NOT NULL DEFAULT '[]',
+        require_plan_approval INTEGER NOT NULL DEFAULT 0,
+        max_concurrency INTEGER NOT NULL DEFAULT 3,
+        plan_json TEXT,
+        patch_text TEXT,
+        patch_truncated INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        finished_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_orch_runs_project ON orchestration_runs(project_id, created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS orchestration_tasks (
+        id TEXT PRIMARY KEY,
+        run_id TEXT NOT NULL REFERENCES orchestration_runs(id) ON DELETE CASCADE,
+        task_key TEXT NOT NULL,
+        title TEXT NOT NULL,
+        role TEXT NOT NULL,
+        tool TEXT NOT NULL CHECK(tool IN ('Codex', 'Claude Code', 'Antigravity')),
+        prompt TEXT NOT NULL,
+        owned_paths_json TEXT NOT NULL DEFAULT '[]',
+        depends_on_json TEXT NOT NULL DEFAULT '[]',
+        status TEXT NOT NULL DEFAULT 'queued',
+        summary TEXT,
+        error_message TEXT,
+        changed_files_json TEXT NOT NULL DEFAULT '[]',
+        patch_text TEXT,
+        started_at TEXT,
+        finished_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_orch_tasks_run ON orchestration_tasks(run_id, created_at ASC);
+
+      CREATE TABLE IF NOT EXISTS orchestration_events (
+        id TEXT PRIMARY KEY,
+        run_id TEXT NOT NULL REFERENCES orchestration_runs(id) ON DELETE CASCADE,
+        task_id TEXT,
+        level TEXT NOT NULL DEFAULT 'info',
+        phase TEXT NOT NULL,
+        message TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_orch_events_run ON orchestration_events(run_id, created_at ASC);
+    `,
+  },
+  {
+    version: 14,
+    name: 'orchestration_antigravity_tool',
+    sql: `
+      CREATE TABLE orchestration_runs_v14 (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        goal TEXT NOT NULL,
+        orchestrator_tool TEXT NOT NULL CHECK(orchestrator_tool IN ('Codex', 'Claude Code', 'Antigravity')),
+        worker_tools_json TEXT NOT NULL DEFAULT '["Codex"]',
+        status TEXT NOT NULL DEFAULT 'queued',
+        branch_name TEXT,
+        base_commit TEXT,
+        commit_sha TEXT,
+        verify_command TEXT,
+        verify_output TEXT,
+        summary TEXT,
+        error_message TEXT,
+        context_summary TEXT,
+        knowledge_ids_json TEXT NOT NULL DEFAULT '[]',
+        require_plan_approval INTEGER NOT NULL DEFAULT 0,
+        max_concurrency INTEGER NOT NULL DEFAULT 3,
+        plan_json TEXT,
+        patch_text TEXT,
+        patch_truncated INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        finished_at TEXT
+      );
+      INSERT INTO orchestration_runs_v14 SELECT * FROM orchestration_runs;
+
+      CREATE TABLE orchestration_tasks_v14 (
+        id TEXT PRIMARY KEY,
+        run_id TEXT NOT NULL REFERENCES orchestration_runs_v14(id) ON DELETE CASCADE,
+        task_key TEXT NOT NULL,
+        title TEXT NOT NULL,
+        role TEXT NOT NULL,
+        tool TEXT NOT NULL CHECK(tool IN ('Codex', 'Claude Code', 'Antigravity')),
+        prompt TEXT NOT NULL,
+        owned_paths_json TEXT NOT NULL DEFAULT '[]',
+        depends_on_json TEXT NOT NULL DEFAULT '[]',
+        status TEXT NOT NULL DEFAULT 'queued',
+        summary TEXT,
+        error_message TEXT,
+        changed_files_json TEXT NOT NULL DEFAULT '[]',
+        patch_text TEXT,
+        started_at TEXT,
+        finished_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      INSERT INTO orchestration_tasks_v14 SELECT * FROM orchestration_tasks;
+
+      CREATE TABLE orchestration_events_v14 (
+        id TEXT PRIMARY KEY,
+        run_id TEXT NOT NULL REFERENCES orchestration_runs_v14(id) ON DELETE CASCADE,
+        task_id TEXT,
+        level TEXT NOT NULL DEFAULT 'info',
+        phase TEXT NOT NULL,
+        message TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      INSERT INTO orchestration_events_v14 SELECT * FROM orchestration_events;
+
+      DROP TABLE orchestration_events;
+      DROP TABLE orchestration_tasks;
+      DROP TABLE orchestration_runs;
+
+      ALTER TABLE orchestration_runs_v14 RENAME TO orchestration_runs;
+      ALTER TABLE orchestration_tasks_v14 RENAME TO orchestration_tasks;
+      ALTER TABLE orchestration_events_v14 RENAME TO orchestration_events;
+
+      CREATE INDEX IF NOT EXISTS idx_orch_runs_project ON orchestration_runs(project_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_orch_tasks_run ON orchestration_tasks(run_id, created_at ASC);
+      CREATE INDEX IF NOT EXISTS idx_orch_events_run ON orchestration_events(run_id, created_at ASC);
+    `,
+  },
+  {
+    version: 15,
+    name: 'orchestration_roles_and_review',
+    sql: `
+      CREATE TABLE IF NOT EXISTS orchestration_settings (
+        scope TEXT PRIMARY KEY,
+        config_json TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      ALTER TABLE orchestration_runs ADD COLUMN review_verdict TEXT;
+      ALTER TABLE orchestration_runs ADD COLUMN review_summary TEXT;
+      ALTER TABLE orchestration_runs ADD COLUMN rework_count INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE orchestration_runs ADD COLUMN max_reworks INTEGER NOT NULL DEFAULT 1;
+      ALTER TABLE orchestration_runs ADD COLUMN role_config_json TEXT;
+      ALTER TABLE orchestration_tasks ADD COLUMN model TEXT;
+    `,
+  },
+  {
+    version: 16,
+    name: 'registered_devices_auth',
+    sql: `
+      CREATE TABLE IF NOT EXISTS registered_devices (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        role TEXT NOT NULL CHECK(role IN ('admin', 'member')),
+        status TEXT NOT NULL CHECK(status IN ('pending', 'active', 'revoked')),
+        token_hash TEXT UNIQUE,
+        claim_secret_hash TEXT UNIQUE,
+        user_agent_summary TEXT,
+        created_by TEXT NOT NULL DEFAULT 'self',
+        created_at TEXT NOT NULL,
+        approved_at TEXT,
+        last_seen_at TEXT,
+        revoked_at TEXT,
+        expires_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_registered_devices_status ON registered_devices(status, created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS device_enrollment_codes (
+        id TEXT PRIMARY KEY,
+        code_hash TEXT NOT NULL UNIQUE,
+        label TEXT NOT NULL,
+        role TEXT NOT NULL CHECK(role IN ('admin', 'member')),
+        created_by TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        used_at TEXT,
+        used_by_device_id TEXT REFERENCES registered_devices(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_device_enroll_codes_expires ON device_enrollment_codes(expires_at DESC);
+    `,
+  },
+  {
+    version: 17,
+    name: 'workspace_sessions_v2',
+    sql: `
+      CREATE TABLE workspace_conversations_v17 (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        root_path TEXT NOT NULL,
+        tool TEXT NOT NULL CHECK(tool IN ('Codex', 'Claude Code', 'Antigravity')),
+        model TEXT,
+        cli_session_id TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT
+      );
+      INSERT INTO workspace_conversations_v17 (
+        id, project_id, name, root_path, tool, model, cli_session_id, created_at, updated_at
+      )
+      SELECT id, project_id, name, root_path, tool, NULL, NULL, created_at, created_at
+      FROM workspace_conversations;
+      DROP TABLE workspace_conversations;
+      ALTER TABLE workspace_conversations_v17 RENAME TO workspace_conversations;
+      CREATE INDEX IF NOT EXISTS idx_workspace_conversations_project
+        ON workspace_conversations(project_id, updated_at DESC);
+
+      ALTER TABLE orchestration_runs ADD COLUMN title TEXT;
+    `,
+  },
 ];

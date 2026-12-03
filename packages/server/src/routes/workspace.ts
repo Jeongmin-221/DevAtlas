@@ -1,30 +1,26 @@
-import { createHash, timingSafeEqual } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import type { CoreContext } from '@devatlas/core';
 import { parseWorkspaceOrder } from '@devatlas/shared';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { requireScope } from '../auth-middleware.js';
+import { requireRegisteredDevice, requireScope } from '../auth-middleware.js';
 import { registerWorkspaceChatRoutes, makeChatHandler } from './workspace-chat.js';
 import { WORKSPACE_JOB_TYPE, type WorkspaceRunner } from '../workspace-runner.js';
 
 const revisionSchema = z.object({ expectedRevision: z.number().int().positive() });
-const tokenHash = (value: string) => createHash('sha256').update(value).digest();
 
 export function registerWorkspaceRoutes(app: FastifyInstance, core: CoreContext, runner: WorkspaceRunner | null): void {
   const root = '/api/v1/projects/:projectId/sessions/:id/workspace-run';
   type Params = { projectId: string; id: string };
 
-  const ownerOnly = async (req: FastifyRequest, reply: FastifyReply) => {
+  const deviceOnly = requireRegisteredDevice(core);
+  const runnerAndDevice = async (req: FastifyRequest, reply: FastifyReply) => {
     reply.header('Cache-Control', 'no-store');
     if (!runner) {
       reply.code(503).send({ error: '홈서버에서 작업공간 실행을 활성화해야 합니다.' });
       return;
     }
-    const token = req.headers['x-devatlas-execution-token'];
-    if (typeof token !== 'string' || !timingSafeEqual(tokenHash(token), tokenHash(runner.token))) {
-      reply.code(403).send({ error: '실행 키를 확인해 주세요.' });
-    }
+    await deviceOnly(req, reply);
   };
   const resolve = (params: Params) => {
     const project = core.projects.resolveProject(params.projectId);
@@ -42,8 +38,9 @@ export function registerWorkspaceRoutes(app: FastifyInstance, core: CoreContext,
   };
 
   const drafts = new Map<string, string>();
+  const abortControllers = new Map<string, AbortController>();
   if (runner) {
-    const runChat = makeChatHandler(core, runner, drafts);
+    const runChat = makeChatHandler(core, runner, drafts, abortControllers);
     core.jobs.registerHandler(WORKSPACE_JOB_TYPE, async (job) => {
       const project = core.projects.getById(job.projectId);
       const rootPath = project && allowedRoot(project.rootPath);
@@ -59,9 +56,10 @@ export function registerWorkspaceRoutes(app: FastifyInstance, core: CoreContext,
     tools: runner ? runner.tools ?? ['Codex'] : [],
   }));
 
-  registerWorkspaceChatRoutes(app, core, runner, ownerOnly, allowedRoot, drafts);
+  registerWorkspaceChatRoutes(app, core, runner, runnerAndDevice, allowedRoot, drafts, abortControllers);
 
-  app.get<{ Params: Params }>(root, { preHandler: [requireScope(core, 'read'), ownerOnly] }, async (req, reply) => {
+  app.get<{ Params: Params }>(root, { preHandler: [requireScope(core, 'read')] }, async (req, reply) => {
+    reply.header('Cache-Control', 'no-store');
     const target = resolve(req.params);
     if (!target) return reply.code(404).send({ error: '작업을 찾을 수 없습니다.' });
     const row = core.database.db.prepare(`SELECT id FROM jobs WHERE project_id = ? AND type = ?
@@ -71,7 +69,7 @@ export function registerWorkspaceRoutes(app: FastifyInstance, core: CoreContext,
     return { run: job ? { id: job.id, status: job.status, result: job.result, error: job.errorMessage } : null };
   });
 
-  app.post<{ Params: Params }>(root, { preHandler: [requireScope(core, 'write'), ownerOnly] }, async (req, reply) => {
+  app.post<{ Params: Params }>(root, { preHandler: [requireScope(core, 'write'), runnerAndDevice] }, async (req, reply) => {
     const input = revisionSchema.safeParse(req.body);
     if (!input.success) return reply.code(400).send({ error: '작업 버전이 필요합니다.' });
     const result = core.database.transaction(() => {

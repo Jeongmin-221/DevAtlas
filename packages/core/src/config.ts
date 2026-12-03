@@ -14,6 +14,7 @@ export interface AppConfig {
   artifactsDir: string;
   projectsBaseDir: string | null;
   authMode: 'token' | 'disabled';
+  deviceAuthEnabled: boolean;
   bootstrapToken: string | null;
   cookieSecure: 'auto' | 'true' | 'false';
   allowedOrigins: string[];
@@ -40,6 +41,17 @@ function parseBool(value: string | undefined, defaultValue: boolean): boolean {
   throw new Error(`Invalid boolean environment value: ${value}`);
 }
 
+/**
+ * 기기 인증 토글 전용 파서 (Fail-Closed):
+ * 정확히 'false'일 때만 비활성화하며, 누락되거나 잘못된 값이면 항상 true(인증 활성화)로 안전하게 동작한다.
+ */
+export function parseDeviceAuthEnabled(value: string | undefined): boolean {
+  if (value === undefined) return true;
+  const normalized = value.trim().toLowerCase();
+  if (normalized === 'false') return false;
+  return true;
+}
+
 export function loadAppConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const host = (env.DEVATLAS_HOST?.trim() || '127.0.0.1');
   const rawPort = env.DEVATLAS_PORT?.trim() || '3000';
@@ -57,6 +69,7 @@ export function loadAppConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const projectsBaseDir = rawBaseDir ? path.resolve(rawBaseDir) : null;
 
   const authMode = AuthModeSchema.parse((env.DEVATLAS_AUTH_MODE?.trim() || 'token').toLowerCase());
+  const deviceAuthEnabled = parseDeviceAuthEnabled(env.DEVATLAS_DEVICE_AUTH_ENABLED);
   const cookieSecure = CookieSecureSchema.parse(
     (env.DEVATLAS_COOKIE_SECURE?.trim() || 'auto').toLowerCase(),
   );
@@ -87,6 +100,7 @@ export function loadAppConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     artifactsDir,
     projectsBaseDir,
     authMode,
+    deviceAuthEnabled,
     bootstrapToken,
     cookieSecure,
     allowedOrigins,
