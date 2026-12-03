@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Pencil, Trash2, X } from 'lucide-react';
 import type { ThemeMode } from '../../stores/workspace';
 import type { WorkspaceProjectGroup, WorkspaceSessionItem } from './workspace-session-model';
@@ -19,17 +19,10 @@ interface WorkspaceSidebarProps {
   onCloseMobile: () => void;
 }
 
-const COLLAPSED_STORAGE_KEY = 'devatlas.ws.collapsedProjects.v1';
-
-function loadCollapsed(): Set<string> {
-  try {
-    const raw = localStorage.getItem(COLLAPSED_STORAGE_KEY);
-    if (!raw) return new Set();
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? new Set(parsed.filter((v): v is string => typeof v === 'string')) : new Set();
-  } catch {
-    return new Set();
-  }
+interface FlatSessionEntry {
+  session: WorkspaceSessionItem;
+  projectId: string;
+  projectName: string;
 }
 
 export const WorkspaceSidebar: React.FC<WorkspaceSidebarProps> = ({
@@ -47,7 +40,7 @@ export const WorkspaceSidebar: React.FC<WorkspaceSidebarProps> = ({
   onBackToMap,
   onCloseMobile,
 }) => {
-  const [collapsed, setCollapsed] = useState<Set<string>>(() => loadCollapsed());
+  const [filterProjectId, setFilterProjectId] = useState<string | null>(null);
   const [editingKey, setEditingKey] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState('');
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -60,21 +53,44 @@ export const WorkspaceSidebar: React.FC<WorkspaceSidebarProps> = ({
     }
   }, [editingKey]);
 
-  if (!open) return null;
+  // 작업한(대화 세션이 1개 이상 존재하는) 프로젝트만 카테고리 필터로 노출
+  const workedProjects = useMemo(
+    () =>
+      groups
+        .filter((g) => g.sessions.length > 0)
+        .map((g) => ({
+          id: g.project.id,
+          name: g.project.name,
+          count: g.sessions.length,
+        })),
+    [groups],
+  );
 
-  const toggleProject = (projectId: string) => {
-    setCollapsed((prev) => {
-      const next = new Set(prev);
-      if (next.has(projectId)) next.delete(projectId);
-      else next.add(projectId);
-      try {
-        localStorage.setItem(COLLAPSED_STORAGE_KEY, JSON.stringify([...next]));
-      } catch {
-        // ignore quota errors
+  // 선택된 필터 프로젝트에 더 이상 세션이 없으면 전체로 복귀
+  const effectiveFilterId =
+    filterProjectId && workedProjects.some((p) => p.id === filterProjectId) ? filterProjectId : null;
+
+  // 전체 실제 대화 세션을 최신순으로 평탄화해 표시 (프로젝트 전체 트리는 노출하지 않음)
+  const allEntries = useMemo<FlatSessionEntry[]>(() => {
+    const list: FlatSessionEntry[] = [];
+    for (const g of groups) {
+      for (const session of g.sessions) {
+        list.push({
+          session,
+          projectId: g.project.id,
+          projectName: g.project.name,
+        });
       }
-      return next;
-    });
-  };
+    }
+    return list.sort((a, b) => b.session.updatedAt.localeCompare(a.session.updatedAt));
+  }, [groups]);
+
+  const visibleEntries = useMemo(
+    () => (effectiveFilterId ? allEntries.filter((e) => e.projectId === effectiveFilterId) : allEntries),
+    [allEntries, effectiveFilterId],
+  );
+
+  if (!open) return null;
 
   const startRename = (session: WorkspaceSessionItem) => {
     setEditingKey(session.key);
@@ -107,7 +123,6 @@ export const WorkspaceSidebar: React.FC<WorkspaceSidebarProps> = ({
     }
   };
 
-  // 세션이 있거나 현재 선택된 프로젝트를 우선 보여주고, 세션 없는 프로젝트도 깔끔히 접근 가능하도록 정렬 유지
   const isDark = theme === 'dark';
 
   return (
@@ -135,7 +150,7 @@ export const WorkspaceSidebar: React.FC<WorkspaceSidebarProps> = ({
             aria-label="새 대화"
             title="새 대화"
             onClick={() => {
-              onNewSession(selectedProjectId ?? undefined);
+              onNewSession(effectiveFilterId ?? selectedProjectId ?? undefined);
               if (window.innerWidth <= 760) onCloseMobile();
             }}
           >
@@ -156,173 +171,161 @@ export const WorkspaceSidebar: React.FC<WorkspaceSidebarProps> = ({
           </button>
         </div>
 
-        <div className="ws-side-scroll">
-          {groups.map((group, idx) => {
-            const isExpanded = !collapsed.has(group.project.id);
-            return (
-              <div key={group.project.id} className={idx === 0 ? 'ws-group first' : 'ws-group'}>
+        {/* 작업한 프로젝트 카테고리 필터 */}
+        {workedProjects.length > 0 ? (
+          <div className="ws-side-filters" role="tablist" aria-label="작업한 프로젝트 필터">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={effectiveFilterId === null}
+              className={effectiveFilterId === null ? 'ws-cat on' : 'ws-cat'}
+              onClick={() => setFilterProjectId(null)}
+            >
+              <span className="lb">전체</span>
+              <span className="ct">{allEntries.length}</span>
+            </button>
+            {workedProjects.map((proj) => {
+              const active = effectiveFilterId === proj.id;
+              return (
                 <button
+                  key={proj.id}
                   type="button"
-                  className="ws-proj"
-                  aria-expanded={isExpanded}
-                  onClick={() => toggleProject(group.project.id)}
+                  role="tab"
+                  aria-selected={active}
+                  className={active ? 'ws-cat on' : 'ws-cat'}
+                  onClick={() => setFilterProjectId((cur) => (cur === proj.id ? null : proj.id))}
                 >
-                  <svg
-                    className={isExpanded ? 'ws-chev open' : 'ws-chev'}
-                    width="12"
-                    height="12"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    aria-hidden="true"
-                  >
-                    <path d="m9 6 6 6-6 6" />
-                  </svg>
-                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {group.project.name}
-                  </span>
+                  <span className="lb">{proj.name}</span>
+                  <span className="ct">{proj.count}</span>
                 </button>
+              );
+            })}
+          </div>
+        ) : null}
 
-                {isExpanded ? (
-                  <div>
-                    {group.sessions.length === 0 ? (
-                      <div className="ws-sess-row">
-                        <button
-                          type="button"
-                          className="ws-sess"
-                          style={{ color: 'var(--muted)' }}
-                          onClick={() => {
-                            onNewSession(group.project.id);
-                            if (window.innerWidth <= 760) onCloseMobile();
-                          }}
-                        >
-                          <span className="t">새 대화</span>
-                        </button>
-                      </div>
-                    ) : (
-                      group.sessions.map((session) => {
-                        const isActive = session.key === activeSessionKey;
-                        const isEditing = editingKey === session.key;
-                        const isBusy = busyKey === session.key;
+        {/* 대화 세션 목록 */}
+        <div className="ws-side-scroll">
+          {visibleEntries.length === 0 ? (
+            <div className="ws-side-empty">아직 대화 세션이 없습니다</div>
+          ) : (
+            visibleEntries.map(({ session, projectName }) => {
+              const isActive = session.key === activeSessionKey;
+              const isEditing = editingKey === session.key;
+              const isBusy = busyKey === session.key;
 
-                        if (isEditing) {
-                          return (
-                            <div
-                              key={session.key}
-                              style={{
-                                display: 'flex',
-                                alignItems: 'center',
-                                gap: 4,
-                                height: 32,
-                                padding: '0 8px 0 32px',
-                              }}
-                            >
-                              <input
-                                ref={renameInputRef}
-                                type="text"
-                                value={editingTitle}
-                                disabled={isBusy}
-                                onChange={(e) => setEditingTitle(e.target.value)}
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter') {
-                                    e.preventDefault();
-                                    void commitRename(session);
-                                  } else if (e.key === 'Escape') {
-                                    e.preventDefault();
-                                    setEditingKey(null);
-                                  }
-                                }}
-                                style={{
-                                  flex: 1,
-                                  minWidth: 0,
-                                  height: 26,
-                                  borderRadius: 6,
-                                  border: '1px solid var(--line2)',
-                                  background: 'var(--surface)',
-                                  color: 'var(--text)',
-                                  padding: '0 8px',
-                                  fontSize: 13,
-                                }}
-                              />
-                              <button
-                                type="button"
-                                className="ws-sess-act"
-                                aria-label="이름 저장"
-                                disabled={isBusy}
-                                onClick={() => void commitRename(session)}
-                              >
-                                <Check size={13} />
-                              </button>
-                              <button
-                                type="button"
-                                className="ws-sess-act"
-                                aria-label="이름 변경 취소"
-                                onClick={() => setEditingKey(null)}
-                              >
-                                <X size={13} />
-                              </button>
-                            </div>
-                          );
+              if (isEditing) {
+                return (
+                  <div
+                    key={session.key}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 4,
+                      height: 36,
+                      padding: '0 8px 0 12px',
+                    }}
+                  >
+                    <input
+                      ref={renameInputRef}
+                      type="text"
+                      value={editingTitle}
+                      disabled={isBusy}
+                      onChange={(e) => setEditingTitle(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          void commitRename(session);
+                        } else if (e.key === 'Escape') {
+                          e.preventDefault();
+                          setEditingKey(null);
                         }
-
-                        return (
-                          <div key={session.key} className={isActive ? 'ws-sess-row on' : 'ws-sess-row'}>
-                            <button
-                              type="button"
-                              className="ws-sess"
-                              aria-current={isActive ? 'page' : undefined}
-                              onClick={() => {
-                                onSelectSession(session);
-                                if (window.innerWidth <= 760) onCloseMobile();
-                              }}
-                            >
-                              <span className="t">{session.title}</span>
-                              {session.isExecuting ? (
-                                <span className="ws-spin ws-sess-badge" aria-label="실행 중" />
-                              ) : session.isAwaiting ? (
-                                <span className="ws-dot ws-sess-badge" aria-label="승인 대기" />
-                              ) : null}
-                            </button>
-
-                            <div className="ws-sess-actions">
-                              <button
-                                type="button"
-                                className="ws-sess-act"
-                                aria-label="세션 이름 변경"
-                                title="이름 변경"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  startRename(session);
-                                }}
-                              >
-                                <Pencil size={12} />
-                              </button>
-                              <button
-                                type="button"
-                                className="ws-sess-act del"
-                                aria-label="세션 삭제"
-                                title={session.isExecuting ? '실행 중에는 삭제할 수 없습니다' : '세션 삭제'}
-                                disabled={session.isExecuting || isBusy}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  void handleDelete(session);
-                                }}
-                              >
-                                <Trash2 size={12} />
-                              </button>
-                            </div>
-                          </div>
-                        );
-                      })
-                    )}
+                      }}
+                      style={{
+                        flex: 1,
+                        minWidth: 0,
+                        height: 26,
+                        borderRadius: 6,
+                        border: '1px solid var(--line2)',
+                        background: 'var(--surface)',
+                        color: 'var(--text)',
+                        padding: '0 8px',
+                        fontSize: 13,
+                      }}
+                    />
+                    <button
+                      type="button"
+                      className="ws-sess-act"
+                      aria-label="이름 저장"
+                      disabled={isBusy}
+                      onClick={() => void commitRename(session)}
+                    >
+                      <Check size={13} />
+                    </button>
+                    <button
+                      type="button"
+                      className="ws-sess-act"
+                      aria-label="이름 변경 취소"
+                      onClick={() => setEditingKey(null)}
+                    >
+                      <X size={13} />
+                    </button>
                   </div>
-                ) : null}
-              </div>
-            );
-          })}
+                );
+              }
+
+              return (
+                <div key={session.key} className={isActive ? 'ws-sess-row on' : 'ws-sess-row'}>
+                  <button
+                    type="button"
+                    className="ws-sess"
+                    aria-current={isActive ? 'page' : undefined}
+                    onClick={() => {
+                      onSelectSession(session);
+                      if (window.innerWidth <= 760) onCloseMobile();
+                    }}
+                  >
+                    <span className="ws-sess-main">
+                      <span className="t">{session.title}</span>
+                      {effectiveFilterId === null ? <span className="p">{projectName}</span> : null}
+                    </span>
+                    {session.isExecuting ? (
+                      <span className="ws-spin ws-sess-badge" aria-label="실행 중" />
+                    ) : session.isAwaiting ? (
+                      <span className="ws-dot ws-sess-badge" aria-label="승인 대기" />
+                    ) : null}
+                  </button>
+
+                  <div className="ws-sess-actions">
+                    <button
+                      type="button"
+                      className="ws-sess-act"
+                      aria-label="세션 이름 변경"
+                      title="이름 변경"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        startRename(session);
+                      }}
+                    >
+                      <Pencil size={12} />
+                    </button>
+                    <button
+                      type="button"
+                      className="ws-sess-act del"
+                      aria-label="세션 삭제"
+                      title={session.isExecuting ? '실행 중에는 삭제할 수 없습니다' : '세션 삭제'}
+                      disabled={session.isExecuting || isBusy}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void handleDelete(session);
+                      }}
+                    >
+                      <Trash2 size={12} />
+                    </button>
+                  </div>
+                </div>
+              );
+            })
+          )}
         </div>
 
         <div className="ws-side-foot">
