@@ -227,7 +227,10 @@ function buildContinent(pack: MapAssetPack, c: ContinentModel): { handle: Contin
     placeLandTile(pack, inst, t);
   }
   for (const t of c.shallows) inst.add(pack.hex.get('water'), tileMatrix(t));
-  group.add(inst.build());
+  const land = inst.build();
+  // 분석 모드에서 지형을 어둡게 눌러 코드 도시를 띄울 때 찾는 이름
+  land.name = 'continent-land';
+  group.add(land);
   const city = new THREE.Group();
   city.name = 'decor-city';
   const cityInst = new HexInstancer();

@@ -54,9 +54,12 @@ import {
   type CodeCityScene,
   type CodeDistrict,
   type CodePick,
+  shortDistrictName,
+  spotRole,
 } from './code-city';
 import { buildStreetMesh } from './map-scene';
 import { readStoredTimeOfDayMode, TIME_OF_DAY_STORAGE_KEY, type TimeOfDayMode } from '../code-world/world-environment';
+import { CODE_ROLES, CODE_ROLE_META, type CodeRole } from '../code-world/code-role';
 
 type GraphicsQuality = 'high' | 'mobile';
 
@@ -108,6 +111,9 @@ function estimateLabelWidth(text: string, fontPx: number): number {
 }
 
 /** 행성 최소 화면 반경(px): 멀리 있어도 클릭·인지 가능한 크기를 보장 */
+/** 구역 이름표 크기 캐시 (매 프레임 레이아웃 읽기를 피한다) */
+const labelSizes = new WeakMap<HTMLElement, { w: number; h: number }>();
+
 const MIN_PLANET_PX_DESKTOP = 11;
 const MIN_PLANET_PX_MOBILE = 8.5;
 const MAX_PLANET_DISPLAY_BOOST = 3.4;
@@ -180,7 +186,10 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
   const [analysisPort, setAnalysisPort] = useState<{ satId: string | null } | null>(null);
   const [listedFile, setListedFile] = useState<PersistedBuilding | null>(null);
   const [focusDistrict, setFocusDistrict] = useState<string | null>(null);
-  const [districtLabels, setDistrictLabels] = useState<Array<{ key: string; name: string; color: string; x: number; y: number }>>([]);
+  /** 범례에서 고른 역할 지구 (그 역할 건물만 밝게) */
+  const [focusRole, setFocusRole] = useState<CodeRole | null>(null);
+  useEffect(() => setFocusRole(null), [analysisId]);
+  const [districtLabels, setDistrictLabels] = useState<Array<{ key: string; name: string; title: string; role: CodeRole; color: string; x: number; y: number }>>([]);
   const [portLabel, setPortLabel] = useState<{ label: string; title: string; x: number; y: number } | null>(null);
 
   useEffect(() => {
@@ -228,6 +237,7 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
       else if (analysisPort) setAnalysisPort(null);
       else if (codePick) setCodePick(null);
       else if (focusDistrict) setFocusDistrict(null);
+      else if (focusRole) setFocusRole(null);
       else if (analysisId) setAnalysisId(null);
       else if (showAddService) setShowAddService(false);
       else if (selectedSatelliteId) setSelectedSatelliteId(null);
@@ -237,7 +247,7 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
     }
     window.addEventListener('keydown', onEscape);
     return () => window.removeEventListener('keydown', onEscape);
-  }, [showFinder, showViewOptions, showAddService, selectedSatelliteId, selectedPlanetId, listedFile, analysisPort, codePick, focusDistrict, analysisId]);
+  }, [showFinder, showViewOptions, showAddService, selectedSatelliteId, selectedPlanetId, listedFile, analysisPort, codePick, focusDistrict, focusRole, analysisId]);
 
   // 외부 서비스 추가 폼 상태
   const [svcName, setSvcName] = useState('');
@@ -447,7 +457,7 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
     restoreOrbit: THREE.Vector3 | null;
     station: HqLayer;
     codeCity: CodeCityScene | null;
-    districtAnchors: Array<{ key: string; name: string; color: string; pos: THREE.Vector3 }>;
+    districtAnchors: Array<{ key: string; name: string; title: string; role: CodeRole; color: string; pos: THREE.Vector3 }>;
     portAnchor: { label: string; title: string; pos: THREE.Vector3 } | null;
     /** 지도 밖으로 끌고 나가지 못하게 하는 시점 중심 범위 */
     panBounds: MapPanBounds | null;
@@ -455,6 +465,10 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
     analysisPanBounds: MapPanBounds | null;
     /** 전체 지도에서 허용하는 최대 줌아웃 거리 */
     worldMaxDistance: number;
+    /** 마지막으로 카메라를 맞춘 화면(분석 대상 · 선택 대륙 등) — 같은 화면이면 다시 맞추지 않는다 */
+    frameKey: string | null;
+    /** 그 뒤로 사용자가 직접 끌거나 확대했는지 */
+    userAdjusted: boolean;
   } | null>(null);
 
   const stateRef = useRef({
@@ -468,6 +482,7 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
     onPickProject,
     onPickRun,
     analysisId,
+    focusDistrict,
     setCodePick: selectCodePick,
     setAnalysisPort,
     startAnalysis,
@@ -483,6 +498,7 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
     onPickProject,
     onPickRun,
     analysisId,
+    focusDistrict,
     setCodePick: selectCodePick,
     setAnalysisPort,
     startAnalysis,
@@ -598,6 +614,8 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
       panBounds: null,
       analysisPanBounds: null,
       worldMaxDistance: 220,
+      frameKey: null,
+      userAdjusted: false,
       camTargetGoal: null,
       camPosGoal: null,
       restoreOrbit: null,
@@ -757,6 +775,16 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
     };
 
     renderer.domElement.addEventListener('pointerdown', onPointerDown);
+    // 휠 · 핀치 · 드래그를 시작하면 진행 중인 자동 카메라 이동을 멈춘다 (안 멈추면 확대하자마자 원래 거리로 끌려 나간다)
+    const onControlStart = () => {
+      const refs = sceneRefs.current;
+      if (!refs) return;
+      refs.camTargetGoal = null;
+      refs.camPosGoal = null;
+      refs.restoreOrbit = null;
+      refs.userAdjusted = true;
+    };
+    controls.addEventListener('start', onControlStart);
     renderer.domElement.addEventListener('pointermove', onPointerMove);
     renderer.domElement.addEventListener('click', onClick);
 
@@ -880,15 +908,32 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
       const candidates: Array<ProjectedSolarLabel & { priority: number; w: number }> = [];
 
       const analyzing = Boolean(stateRef.current.analysisId);
-      const nextDistricts: Array<{ key: string; name: string; color: string; x: number; y: number }> = [];
-      for (const d of refs.districtAnchors) {
+      const nextDistricts: Array<{ key: string; name: string; title: string; role: CodeRole; color: string; x: number; y: number }> = [];
+      // 이름표 겹침 숨김: 고른 구역 → 큰 구역 순으로 자리를 잡고, 이미 잡힌 자리와 겹치면 숨긴다
+      const takenLabels: Array<{ l: number; t: number; r: number; b: number }> = [];
+      const focusKey = stateRef.current.focusDistrict;
+      const labelOrder = focusKey
+        ? [...refs.districtAnchors].sort((a, b) => Number(b.key === focusKey) - Number(a.key === focusKey))
+        : refs.districtAnchors;
+      for (const d of labelOrder) {
         tmpProj.copy(d.pos).project(camera);
         if (tmpProj.z > 1) continue;
         const dx = (tmpProj.x * 0.5 + 0.5) * cw;
         const dy = (-tmpProj.y * 0.5 + 0.5) * ch;
-        nextDistricts.push({ key: d.key, name: d.name, color: d.color, x: dx, y: dy });
+        nextDistricts.push({ key: d.key, name: d.name, title: d.title, role: d.role, color: d.color, x: dx, y: dy });
         const el = districtLabelEls.current.get(d.key);
-        if (el) el.style.transform = `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0) translate(-50%, -100%)`;
+        if (!el) continue;
+        el.style.transform = `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0) translate(-50%, -100%)`;
+        let size = labelSizes.get(el);
+        if (!size) {
+          size = { w: el.offsetWidth || d.name.length * 7 + 16, h: el.offsetHeight || 20 };
+          labelSizes.set(el, size);
+        }
+        const { w, h } = size;
+        const rect = { l: dx - w / 2 - 3, t: dy - h - 2, r: dx + w / 2 + 3, b: dy + 2 };
+        const hidden = takenLabels.some((o) => rect.l < o.r && rect.r > o.l && rect.t < o.b && rect.b > o.t);
+        if (!hidden) takenLabels.push(rect);
+        el.style.visibility = hidden ? 'hidden' : 'visible';
       }
       setDistrictLabels((prev) =>
         prev.length === nextDistricts.length &&
@@ -1067,6 +1112,7 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
       renderer.domElement.removeEventListener('click', onClick);
       const map = sceneRefs.current?.map;
       if (map) disposeMapTree(map.root);
+      controls.removeEventListener('start', onControlStart);
       controls.dispose();
       renderer.dispose();
       renderer.domElement.remove();
@@ -1157,12 +1203,17 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
     const city = buildCodeCityScene(codeLayout, mapPack, buildStreetMesh);
     refs.scene.add(city.root);
     refs.codeCity = city;
-    refs.districtAnchors = codeLayout.districts.flatMap((d) => d.labelPos ? [{
-      key: d.key,
-      name: `${d.name} · ${d.files.length}`,
-      color: d.color,
-      pos: d.labelPos,
-    }] : []);
+    // 큰 구역부터: 이름표가 겹치면 앞(큰 구역) 것만 남긴다
+    refs.districtAnchors = [...codeLayout.districts]
+      .sort((a, b) => b.files.length - a.files.length)
+      .flatMap((d) => d.labelPos ? [{
+        key: d.key,
+        name: `${shortDistrictName(d.name)} · ${d.files.length}`,
+        title: `${d.name} — ${CODE_ROLE_META[d.role].district} · 파일 ${d.files.length}개`,
+        role: d.role,
+        color: d.color,
+        pos: d.labelPos,
+      }] : []);
     const continents = refs.map.continents;
     const harbors = refs.map.harbors;
     for (const c of continents) {
@@ -1173,7 +1224,21 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
     for (const h of harbors) {
       if (h.projectId !== analysisId) h.object.visible = false;
     }
+    // 지형을 회색 쪽으로 눌러 구역 바닥색과 역할 건물이 먼저 읽히게 한다
+    const tintLand = (hex: string) => {
+      const tint = new THREE.Color(hex);
+      for (const c of continents) {
+        c.group.getObjectByName('continent-land')?.traverse((o) => {
+          const mesh = o as THREE.InstancedMesh;
+          if (!mesh.isInstancedMesh) return;
+          for (let i = 0; i < mesh.count; i += 1) mesh.setColorAt(i, tint);
+          if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+        });
+      }
+    };
+    tintLand('#c4c9d1');
     return () => {
+      tintLand('#ffffff');
       refs.scene.remove(city.root);
       disposeMapTree(city.root);
       refs.codeCity = null;
@@ -1196,8 +1261,9 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
       activeBuildingPick,
       focusDistrict,
       codeConnections.map((c) => c.target),
+      focusRole,
     );
-  }, [activeBuildingPick, focusDistrict, codeLayout, codeConnections]);
+  }, [activeBuildingPick, focusDistrict, focusRole, codeLayout, codeConnections]);
 
   // 분석 모드: 대륙 항구 위치 이름표 앵커 유지
   useEffect(() => {
@@ -1264,6 +1330,21 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
     const cam = refs.camera;
     const vHalf = (cam.fov * Math.PI) / 360;
     const hHalf = Math.atan(Math.tan(vHalf) * cam.aspect);
+    // 같은 화면에서 창 크기 · 데이터 새로고침 · 화질 변경으로 다시 실행될 때는 범위만 갱신하고,
+    // 사용자가 이미 직접 확대 · 이동했다면 카메라를 처음 위치로 되돌리지 않는다
+    const frameKey = [
+      analysisId ?? '', codeLayout ? 'city' : 'land', selectedPlanet?.summary.projectId ?? '',
+      stationMode ? 'hq' : '', isMobile ? 'm' : 'd', overviewRequest,
+    ].join('|');
+    const sameView = refs.frameKey === frameKey;
+    refs.frameKey = frameKey;
+    if (!sameView) refs.userAdjusted = false;
+    const keepCamera = sameView && refs.userAdjusted;
+    const aim = (target: THREE.Vector3, pos: THREE.Vector3) => {
+      if (keepCamera) return;
+      refs.camTargetGoal = target;
+      refs.camPosGoal = pos;
+    };
 
     // 분석: 도시 가운데에 시점을 맞추고 대륙이 잘 보이는 선 안에서 상하좌우 이동 범위를 설정한다
     const analyzed = analysisId ? layout.continents.find((c) => c.projectId === analysisId) : null;
@@ -1289,8 +1370,7 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
         { isMobile },
       );
       refs.controls.maxDistance = Math.min(refs.worldMaxDistance, Math.max(dist * 1.6, focus.r * 4.2));
-      refs.camTargetGoal = target;
-      refs.camPosGoal = target.clone().add(new THREE.Vector3(0, dist * Math.sin(elev), dist * Math.cos(elev)));
+      aim(target, target.clone().add(new THREE.Vector3(0, dist * Math.sin(elev), dist * Math.cos(elev))));
       return;
     }
 
@@ -1310,8 +1390,7 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
       const pos = target.clone().add(orbitOffset);
       // 상세 카드(데스크톱: 우측, 모바일: 하단 시트)에 가리지 않도록 대륙을 화면 좌측/상단으로 비켜 둔다
       const offset = isMobile ? new THREE.Vector3(0, 0, dist * 0.22) : new THREE.Vector3(dist * 0.24, 0, 0);
-      refs.camTargetGoal = target.add(offset);
-      refs.camPosGoal = pos.add(offset);
+      aim(target.add(offset), pos.add(offset));
       return;
     }
 
@@ -1321,9 +1400,8 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
       const target = HQ_POSITION.clone();
       if (isMobile) target.z += d * Math.tan(vHalf) * 0.45;
       else target.x += d * Math.tan(hHalf) * 0.4;
-      refs.camTargetGoal = target;
       const elev = isMobile ? 0.95 : 0.78;
-      refs.camPosGoal = target.clone().add(new THREE.Vector3(0, d * Math.sin(elev), d * Math.cos(elev)));
+      aim(target, target.clone().add(new THREE.Vector3(0, d * Math.sin(elev), d * Math.cos(elev))));
       return;
     }
 
@@ -1370,8 +1448,7 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
     }
     refs.worldMaxDistance = hi * 1.08;
     refs.controls.maxDistance = refs.worldMaxDistance;
-    refs.camTargetGoal = target;
-    refs.camPosGoal = target.clone().addScaledVector(dir, hi);
+    aim(target, target.clone().addScaledVector(dir, hi));
   }, [selectedPlanet, layout, canRender3d, effectiveQuality, isMobile, stationMode, mapPack, analysisId, codeLayout, stageSize.w, stageSize.h, overviewRequest]);
 
   if (isLoading) {
@@ -1888,9 +1965,10 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
                       transform: `translate3d(${d.x.toFixed(1)}px, ${d.y.toFixed(1)}px, 0) translate(-50%, -100%)`,
                       willChange: 'transform',
                       background: d.color,
-                      opacity: focusDistrict && focusDistrict !== d.key ? 0.45 : 0.95,
+                      opacity: (focusDistrict && focusDistrict !== d.key) || (focusRole && focusRole !== d.role) ? 0.4 : 0.95,
                     }}
-                    onClick={() => { setCodePick(null); setAnalysisPort(null); setListedFile(null); setFocusDistrict((k) => (k === d.key ? null : d.key)); }}
+                    title={d.title}
+                    onClick={() => { setCodePick(null); setAnalysisPort(null); setListedFile(null); setFocusRole(null); setFocusDistrict((k) => (k === d.key ? null : d.key)); }}
                   >
                     {d.name}
                   </button>
@@ -1933,7 +2011,9 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
                 connections={codeConnections}
                 descriptionByKey={descriptionByKey}
                 focusDistrict={focusDistrict}
-                onFocusDistrict={(key) => { setCodePick(null); setAnalysisPort(null); setListedFile(null); setFocusDistrict(key); }}
+                onFocusDistrict={(key) => { setCodePick(null); setAnalysisPort(null); setListedFile(null); setFocusRole(null); setFocusDistrict(key); }}
+                focusRole={focusRole}
+                onFocusRole={(role) => { setCodePick(null); setAnalysisPort(null); setListedFile(null); setFocusDistrict(null); setFocusRole(role); }}
                 onClearPick={() => { setCodePick(null); setAnalysisPort(null); setListedFile(null); }}
                 onClearPortPick={() => setAnalysisPort(null)}
                 onSelectListedFile={(next) => { setAnalysisPort(null); setListedFile(next); }}
@@ -2237,6 +2317,8 @@ const AnalysisPanel: React.FC<{
   descriptionByKey: ReadonlyMap<string, CodeNodeDescription>;
   focusDistrict: string | null;
   onFocusDistrict: (key: string | null) => void;
+  focusRole: CodeRole | null;
+  onFocusRole: (role: CodeRole | null) => void;
   onClearPick: () => void;
   onClearPortPick: () => void;
   onSelectListedFile: (file: PersistedBuilding | null) => void;
@@ -2263,6 +2345,8 @@ const AnalysisPanel: React.FC<{
   onOpenLibrary,
   focusDistrict,
   onFocusDistrict,
+  focusRole,
+  onFocusRole,
   onClearPick,
   onClearPortPick,
   onSelectListedFile,
@@ -2297,6 +2381,16 @@ const AnalysisPanel: React.FC<{
     : null;
   const fileOverview = CodeOverviewSchema.safeParse(nodeInspect.data?.node?.metadata.codeOverview).data;
   const total = districts.reduce((s, d) => s + d.files.length, 0);
+  const roleCounts = useMemo(() => {
+    const counts = new Map<CodeRole, number>();
+    for (const d of districts) {
+      for (const f of d.files) {
+        const role = spotRole(f);
+        if (role) counts.set(role, (counts.get(role) ?? 0) + 1);
+      }
+    }
+    return CODE_ROLES.filter((r) => counts.has(r)).map((role) => ({ role, count: counts.get(role)! }));
+  }, [districts]);
   const district = pick ? districts.find((d) => d.key === pick.districtKey) : selectedDistrict;
   const dirLabel = (dir: 'out' | 'in' | 'both') => (dir === 'both' ? '↔' : dir === 'out' ? '→' : '←');
   const projectOverviewText = useMemo(() => {
@@ -2574,6 +2668,28 @@ const AnalysisPanel: React.FC<{
                   else onFocusDistrict(null);
                 }}
               />
+            </div>
+          )}
+
+          {roleCounts.length > 0 && (
+            <div className="flex flex-col gap-1" aria-label="역할 지구 범례">
+              <span className="sec">역할 지구 · 건물 모양</span>
+              {roleCounts.map(({ role, count }) => (
+                <button
+                  key={role}
+                  type="button"
+                  aria-pressed={focusRole === role}
+                  className={`ni flex items-center gap-2 text-left text-[12px] ${focusRole === role ? 'on' : ''}`}
+                  style={focusRole && focusRole !== role ? { opacity: 0.55 } : undefined}
+                  title={`${CODE_ROLE_META[role].meaning} — 눌러서 이 역할 건물만 보기`}
+                  onClick={() => onFocusRole(focusRole === role ? null : role)}
+                >
+                  <span className="h-2.5 w-2.5 shrink-0 rounded-sm" style={{ background: CODE_ROLE_META[role].color }} />
+                  <span className="font-semibold">{CODE_ROLE_META[role].district}</span>
+                  <span className="dim min-w-0 flex-1 truncate">{CODE_ROLE_META[role].meaning}</span>
+                  <span className="dim text-[11.5px] tabular-nums">{count}</span>
+                </button>
+              ))}
             </div>
           )}
 

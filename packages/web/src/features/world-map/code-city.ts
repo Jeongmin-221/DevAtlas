@@ -2,12 +2,14 @@ import * as THREE from 'three';
 import type { CodeEdge, CodeEdgeKind, PersistedBuilding, PersistedCodeWorld } from '@devatlas/shared';
 import { LAND_TILE_HEIGHT, type ContinentModel, type PlacedTile } from './map-layout';
 import { WORKSHOP_MODELS, type MapAssetPack, type PropName } from './map-assets';
+import { CODE_ROLES, CODE_ROLE_META, classifyCodeRole, dominantCodeRole, type CodeRole } from '../code-world/code-role';
 
 /**
  * 분석 모드: 세계지도 대륙의 도시를 그대로 키워 코드베이스 도시로 쓴다.
  * - 도시 사이 빈 평지에는 짧은 연결 도로만 놓는다.
  * - 최상위 폴더는 구역으로, 파일과 파일 묶음은 건물로 보여 준다.
  * - 구역마다 도서관 한 채 (누르면 그 프로젝트 도서관).
+ * - 파일 역할(엔트리·UI·서비스·데이터·테스트·설정)이 건물 모양을, 구역의 대표 역할이 바닥 색을 정한다.
  */
 
 const DIRS: ReadonlyArray<readonly [number, number]> = [
@@ -20,8 +22,14 @@ const DIRS: ReadonlyArray<readonly [number, number]> = [
 ];
 const key = (q: number, r: number) => `${q},${r}`;
 
-/** 구역 색 (바닥 색판 · 이름표) */
-const DISTRICT_COLORS = ['#6c8cff', '#f59e0b', '#10b981', '#ef6f9a', '#8b5cf6', '#06b6d4', '#f97316', '#84cc16', '#e879f9', '#14b8a6'];
+/** 역할 지구별 건물 모델: UI(상업 지구)는 기존 상가·주택을 그대로 쓴다 */
+const ROLE_MODELS: Record<Exclude<CodeRole, 'ui'>, readonly PropName[]> = {
+  entry: ['composite/hall'],
+  service: ['industrial/building-c', 'industrial/building-e', 'industrial/building-f'],
+  data: ['industrial/building-g', 'industrial/building-i', 'industrial/building-l'],
+  test: ['space/hangar_roundGlass', 'space/hangar_smallA'],
+  config: ['industrial/water-tower', 'industrial/windmill', 'space/machine_generatorLarge', 'space/machine_wireless', 'space/satelliteDish_large'],
+};
 
 /** 높은 지형 (건물이 파묻히는 칸) */
 const TALL = new Set(['stone-mountain', 'stone-hill', 'grass-hill', 'stone-rocks', 'grass-forest', 'sand-rocks', 'dirt-lumber', 'sand-desert', 'building-port', 'building-dock']);
@@ -40,9 +48,11 @@ type StreetEnd = { x: number; z: number; elevation: number };
 export interface CodeDistrict {
   key: string;
   name: string;
+  /** 구역 파일의 대표 역할 (바닥 색 · 이름표 색) */
+  role: CodeRole;
   color: string;
   files: PersistedBuilding[];
-  cells: Array<{ x: number; z: number; top: number }>;
+  cells: Array<{ x: number; z: number; top: number; color: string }>;
   labelPos: THREE.Vector3 | null;
 }
 
@@ -52,6 +62,8 @@ type BuildingContents =
 
 export type CodeBuildingSpot = BuildingContents & {
   districtKey: string;
+  /** 파일(묶음은 대표) 역할 → 건물 모양 */
+  role: CodeRole;
   tileKey: string;
   model: PropName;
   x: number;
@@ -413,15 +425,47 @@ export function findCityRoadPath(
   return points;
 }
 
+function roleModel(role: Exclude<CodeRole, 'ui'>, i: number): PropName {
+  const models = ROLE_MODELS[role];
+  return models[i % models.length]!;
+}
+
+/**
+ * 파일 역할. 보조 파일(테스트·스크립트 등)은 역할이 분명할 때만 그 지구로 보내고,
+ * 일반 코드·화면으로 판정되면 null(기존 작업장 건물)로 둔다.
+ */
+export function spotRole(file: PersistedBuilding): CodeRole | null {
+  // 문서·라이선스는 코드 역할이 없다
+  if (/\.(md|mdx|rst|txt|adoc)$/i.test(file.filePath) || /(^|\/)(license|licence|notice)[^/]*$/i.test(file.filePath)) return null;
+  const role = classifyCodeRole(file.filePath);
+  return file.isAuxiliary && (role === 'service' || role === 'ui') ? null : role;
+}
+
+/** "packages · web · 기타" → "web 기타", "src · components" → "components": 이름표엔 경로 끝만 */
+export function shortDistrictName(name: string): string {
+  const parts = name.split(' · ').flatMap((p) => p.split('/')).map((p) => p.trim()).filter(Boolean);
+  const last = parts[parts.length - 1] ?? name;
+  return last === '기타' && parts.length > 1 ? `${parts[parts.length - 2]} 기타` : last;
+}
+
+function rolesOf(files: PersistedBuilding[]): CodeRole[] {
+  return files.flatMap((f) => spotRole(f) ?? []);
+}
+
 function modelFor(file: PersistedBuilding, i: number): PropName {
-  if (file.isAuxiliary) return WORKSHOP_MODELS[i % WORKSHOP_MODELS.length]!;
+  const role = spotRole(file);
+  if (!role) return WORKSHOP_MODELS[i % WORKSHOP_MODELS.length]!;
+  if (role !== 'ui') return roleModel(role, i);
   if (file.level === 3) return 'commercial/building-skyscraper-a';
   if (file.level === 2) return i % 2 === 0 ? 'commercial/building-c' : 'commercial/building-k';
   return i % 2 === 0 ? 'suburban/building-type-a' : 'suburban/building-type-f';
 }
 
-// Keep a small district readable even when generated files share the same numbered name.
-const MAX_BUILDINGS_PER_DISTRICT = 8;
+// 한 구역이 이 수보다 건물이 많으면 하위 폴더 · 기능별 구역으로 나눈다.
+const SPLIT_DISTRICT_AT = 8;
+// 나눈 뒤에도 남는 파일은 이 수까지 한 채씩 세우고, 넘치는 것만 기능별 건물로 묶는다
+// (구역이 커지면 주변 타일을 더 가져다 쓴다).
+const MAX_BUILDINGS_PER_DISTRICT = 24;
 const MAX_EXTRA_DISTRICTS = 12;
 const filePathOrder = new Intl.Collator(undefined, { numeric: true });
 
@@ -498,7 +542,7 @@ function groupBuildings(files: PersistedBuilding[]): BuildingContents[] {
 type DistrictContent = { key: string; name: string; files: PersistedBuilding[] };
 
 function splitDistrict(district: DistrictContent, limit: number): DistrictContent[] {
-  if (limit < 2 || groupNumberedFiles(district.files).length <= MAX_BUILDINGS_PER_DISTRICT) return [district];
+  if (limit < 2 || groupNumberedFiles(district.files).length <= SPLIT_DISTRICT_AT) return [district];
 
   // Find the nearest fork below the folder common to every file in this category.
   const directories = district.files.map(({ filePath }) => filePath.split('/').slice(0, -1));
@@ -542,8 +586,11 @@ export function buildCodeCityLayout(continent: ContinentModel, world: PersistedC
     remainingDistricts -= children.length - 1;
     return children.map((child) => ({ ...child, units: groupBuildings(child.files) }));
   });
-  // 프로젝트당 항구 입구(첫 구역)에 도서관 한 채만 두고, 나머지 구역은 코드 건물 전용으로 쓴다.
-  const requiredLots = countries.map(({ units }, i) => (i === 0 ? 1 : 0) + Math.ceil(units.length / SLOTS.length));
+  const districtRoles = countries.map((country) => dominantCodeRole(rolesOf(country.files)));
+  // 항구 입구는 중앙정부(엔트리) 구역이 차지한다 (없으면 가장 큰 구역). 도서관 한 채도 그 자리에.
+  const entryIdx = districtRoles.indexOf('entry');
+  const portIdx = entryIdx >= 0 ? entryIdx : 0;
+  const requiredLots = countries.map(({ units }, i) => (i === portIdx ? 1 : 0) + Math.ceil(units.length / SLOTS.length));
 
   // Grow compact neighborhoods from separate seeds. A tile adjacent to a
   // different neighborhood is kept open as a visible green belt or hillside.
@@ -557,6 +604,8 @@ export function buildCodeCityLayout(continent: ContinentModel, world: PersistedC
       const owner = occupied.get(key(tile.q + dq, tile.r + dr));
       return owner === undefined || owner === i;
     });
+  // 땅이 모자라면 구역 사이 녹지 띠를 포기하고서라도 빈 평지를 더 가져다 쓴다
+  const canClaim = (tile: PlacedTile) => !occupied.has(key(tile.q, tile.r)) && !TALL.has(tile.asset);
   const placeLot = (tile: PlacedTile, i: number) => {
     regions[i]!.push(tile);
     lots.push(tile);
@@ -564,8 +613,13 @@ export function buildCodeCityLayout(continent: ContinentModel, world: PersistedC
   };
   const portCity = tiles.get(key(continent.port.city.q, continent.port.city.r));
   const seeds: Array<{ tile: PlacedTile; i: number }> = [];
-  for (let i = 0; i < countries.length; i += 1) {
-    let seed = i === 0 ? portCity : undefined;
+  // 같은 역할 구역이 이웃하도록 역할 순서대로 자리를 잡는다 (항구 구역이 맨 먼저)
+  const seedOrder = countries.map((_, i) => i).sort((a, b) =>
+    Number(b === portIdx) - Number(a === portIdx)
+    || CODE_ROLES.indexOf(districtRoles[a]!) - CODE_ROLES.indexOf(districtRoles[b]!)
+    || a - b);
+  for (const i of seedOrder) {
+    let seed = i === portIdx ? portCity : undefined;
     if (!seed) {
       let bestScore = -Infinity;
       for (const tile of candidates) {
@@ -579,9 +633,22 @@ export function buildCodeCityLayout(continent: ContinentModel, world: PersistedC
           return next && !TALL.has(next.asset) && canBuild(next, i);
         }).length;
         const distanceFromPort = portCity ? Math.hypot(tile.x - portCity.x, tile.z - portCity.z) : 0;
+        const sameRole = seeds.filter(({ i: j }) => districtRoles[j] === districtRoles[i]);
+        const kinship = sameRole.length
+          ? Math.min(...sameRole.map(({ tile: other }) => Math.hypot(other.x - tile.x, other.z - tile.z))) * 0.22
+          : 0;
         const score = Math.min(3.4, spread) + neighbors * 0.23
-          - distanceFromPort * 0.1 - (tile.elevation ?? 0) * 0.25;
+          - distanceFromPort * 0.1 - (tile.elevation ?? 0) * 0.25 - kinship;
         if (score > bestScore) { seed = tile; bestScore = score; }
+      }
+    }
+    if (!seed) {
+      // 떨어진 자리가 없으면 항구에서 가장 가까운 빈 평지
+      let bestDistance = Infinity;
+      for (const tile of candidates) {
+        if (!canClaim(tile)) continue;
+        const distance = portCity ? Math.hypot(tile.x - portCity.x, tile.z - portCity.z) : 0;
+        if (distance < bestDistance) { seed = tile; bestDistance = distance; }
       }
     }
     if (!seed) continue;
@@ -597,14 +664,26 @@ export function buildCodeCityLayout(continent: ContinentModel, world: PersistedC
     const region = regions[i]!;
     if (region.length >= requiredLots[i]!) { growing.delete(i); continue; }
     const seed = region[0]!;
-    let best: { tile: PlacedTile; from: PlacedTile } | null = null;
+    let best = null as { tile: PlacedTile; from: PlacedTile } | null;
     let bestScore = Infinity;
-    for (const from of region) {
-      for (const [dq, dr] of DIRS) {
-        const tile = tiles.get(key(from.q + dq, from.r + dr));
-        if (!tile || TALL.has(tile.asset) || !canBuild(tile, i)) continue;
-        const rise = Math.abs((tile.elevation ?? 0) - (from.elevation ?? 0));
-        const score = Math.hypot(tile.x - seed.x, tile.z - seed.z) + rise * 4;
+    for (const relaxed of [false, true]) {
+      for (const from of region) {
+        for (const [dq, dr] of DIRS) {
+          const tile = tiles.get(key(from.q + dq, from.r + dr));
+          if (!tile || TALL.has(tile.asset) || !(relaxed ? canClaim(tile) : canBuild(tile, i))) continue;
+          const rise = Math.abs((tile.elevation ?? 0) - (from.elevation ?? 0));
+          const score = Math.hypot(tile.x - seed.x, tile.z - seed.z) + rise * 4;
+          if (score < bestScore) { best = { tile, from }; bestScore = score; }
+        }
+      }
+      if (best) break;
+    }
+    if (!best) {
+      // 붙은 빈 땅도 없으면 가장 가까운 빈 평지를 떨어진 별관 칸으로 쓴다
+      for (const tile of candidates) {
+        if (!canClaim(tile)) continue;
+        const from = region.reduce((a, b) => Math.hypot(a.x - tile.x, a.z - tile.z) <= Math.hypot(b.x - tile.x, b.z - tile.z) ? a : b);
+        const score = Math.hypot(tile.x - seed.x, tile.z - seed.z) + 6;
         if (score < bestScore) { best = { tile, from }; bestScore = score; }
       }
     }
@@ -615,16 +694,17 @@ export function buildCodeCityLayout(continent: ContinentModel, world: PersistedC
   }
   if (!lots.length) return null;
 
-  // 첫 구역 항구 입구에만 프로젝트 도서관 한 채를 두고, 나머지 구역은 코드 건물로 채운다.
+  // 항구 구역 입구에만 프로젝트 도서관 한 채를 두고, 나머지 구역은 코드 건물로 채운다.
   const districts: CodeDistrict[] = [];
   const buildings: CodeBuildingSpot[] = [];
   const libraries: CodeLibrarySpot[] = [];
   const libraryTileKeys = new Set<string>();
   countries.forEach((country, i) => {
     const region = regions[i] ?? [];
-    const color = DISTRICT_COLORS[i % DISTRICT_COLORS.length]!;
+    const role = districtRoles[i]!;
+    const color = CODE_ROLE_META[role].color;
     if (!region.length) {
-      districts.push({ key: country.key, name: country.name, color, files: country.files, cells: [], labelPos: null });
+      districts.push({ key: country.key, name: country.name, role, color, files: country.files, cells: [], labelPos: null });
       return;
     }
     const cx = region.reduce((s, c) => s + c.x, 0) / region.length;
@@ -637,7 +717,7 @@ export function buildCodeCityLayout(continent: ContinentModel, world: PersistedC
       // 구역 타일의 상대 좌표 → 월드
       return { x: tile.x + slot[0] * cos + slot[1] * sin, z: tile.z - slot[0] * sin + slot[1] * cos, base: top(tile), rotY: rot };
     };
-    const libTile = i === 0 ? region[0]! : null;
+    const libTile = i === portIdx ? region[0]! : null;
     if (libTile) {
       libraryTileKeys.add(key(libTile.q, libTile.r));
       libraries.push({ kind: 'library', districtKey: country.key, districtName: country.name, ...place(libTile, [0, 0]) });
@@ -646,25 +726,40 @@ export function buildCodeCityLayout(continent: ContinentModel, world: PersistedC
     country.units.slice(0, spots.length).forEach((unit, k) => {
       const { tile, slot } = spots[k]!;
       const file = unit.kind === 'file' ? unit.building : null;
+      const members = unit.kind === 'file' ? [unit.building] : unit.files;
+      const memberRoles = rolesOf(members);
+      const unitRole = dominantCodeRole(memberRoles);
+      const allAuxiliary = memberRoles.length === 0;
+      const model: PropName = file ? modelFor(file, k)
+        : allAuxiliary ? WORKSHOP_MODELS[(i + k) % WORKSHOP_MODELS.length]!
+          : unitRole !== 'ui' ? roleModel(unitRole, k)
+            : k % 2 === 0 ? 'commercial/building-k' : 'commercial/building-c';
+      const lineHeight = file ? THREE.MathUtils.clamp(0.75 + Math.log2(file.lineCount + 1) * 0.06, 0.8, 1.5) : 1.15;
       buildings.push({
         ...unit,
         districtKey: country.key,
+        role: unitRole,
         tileKey: key(tile.q, tile.r),
-        model: file ? modelFor(file, k)
-          : unit.kind === 'group' && unit.files.every((member) => member.isAuxiliary) ? WORKSHOP_MODELS[(i + k) % WORKSHOP_MODELS.length]!
-            : k % 2 === 0 ? 'commercial/building-k' : 'commercial/building-c',
+        model,
         ...place(tile, slot),
         width: file?.level === 3 ? 0.3 : 0.34,
-        heightMul: file ? THREE.MathUtils.clamp(0.75 + Math.log2(file.lineCount + 1) * 0.06, 0.8, 1.5) : 1.15,
+        // 역할 지구 건물은 실루엣이 곧 의미라 세로로 크게 늘이지 않는다
+        heightMul: unitRole === 'ui' || allAuxiliary ? lineHeight : Math.min(1.1, lineHeight),
       });
     });
     const labelTop = Math.max(...region.map(top));
     districts.push({
       key: country.key,
       name: country.name,
+      role,
       color,
       files: country.files,
-      cells: region.map((c) => ({ x: c.x, z: c.z, top: top(c) })),
+      // 칸 바닥은 그 칸 건물들의 대표 역할 색 (빈 칸 · 도서관 칸은 구역 색)
+      cells: region.map((c) => {
+        const tileKey = key(c.q, c.r);
+        const here = buildings.filter((b) => b.districtKey === country.key && b.tileKey === tileKey).map((b) => b.role);
+        return { x: c.x, z: c.z, top: top(c), color: here.length ? CODE_ROLE_META[dominantCodeRole(here)].color : color };
+      }),
       labelPos: new THREE.Vector3(cx, labelTop + 1.7, cz),
     });
   });
@@ -694,6 +789,8 @@ export interface CodeCityScene {
     pick: CodePick | null,
     districtKey: string | null,
     connectedTargets?: ReadonlyArray<CodeBuildingSpot>,
+    /** 범례에서 고른 역할: 다른 역할 건물은 흐리게 */
+    focusRole?: CodeRole | null,
   ) => void;
 }
 
@@ -732,9 +829,9 @@ export function buildCodeCityScene(
   const color = new THREE.Color();
 
   // 구역 바닥: 옅은 색 육각판
-  const floorCells = layout.districts.flatMap((d) => d.cells.map((c) => ({ ...c, color: d.color })));
+  const floorCells = layout.districts.flatMap((d) => d.cells);
   if (floorCells.length) {
-    const floors = new THREE.InstancedMesh(hexTopGeometry(), new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.3, depthWrite: false }), floorCells.length);
+    const floors = new THREE.InstancedMesh(hexTopGeometry(), new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.62, depthWrite: false }), floorCells.length);
     floorCells.forEach((c, i) => {
       tmp.position.set(c.x, c.top + 0.012, c.z);
       tmp.updateMatrix();
@@ -893,7 +990,7 @@ export function buildCodeCityScene(
       const placements = meshIndex.get(hit.object as THREE.InstancedMesh);
       return placements && hit.instanceId !== undefined ? placements[hit.instanceId]?.pick ?? null : null;
     },
-    highlight: (pick, districtKey, connectedTargets = []) => {
+    highlight: (pick, districtKey, connectedTargets = [], focusRole = null) => {
       clearConnections();
       const connectedSet = new Set<CodePick>(connectedTargets);
       let target: Placement | null = null;
@@ -905,8 +1002,8 @@ export function buildCodeCityScene(
             ? '#ffffff'
             : isConnected
               ? '#fef08a'
-              : districtKey && p.districtKey !== districtKey
-                ? '#9aa3af'
+              : (districtKey && p.districtKey !== districtKey) || (focusRole && (p.pick.kind === 'library' || p.pick.role !== focusRole))
+                ? '#7b828c'
                 : '#ffffff';
           mesh.setColorAt(i, color.set(tint));
           if (isPicked) target = p;

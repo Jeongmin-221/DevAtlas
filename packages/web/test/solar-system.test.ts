@@ -141,6 +141,42 @@ describe('Solar System & External Service Satellites model', () => {
     }
   });
 
+  it('gives every file its own building and borrows nearby land when a district outgrows its lots', () => {
+    const timestamp = '2026-12-01T00:00:00Z';
+    const center = { x: 0, z: 0 };
+    const files = Array.from({ length: 20 }, (_, n): PersistedBuilding => {
+      const filePath = `src/${['alpha', 'bravo', 'charlie', 'delta', 'echo'][n % 5]}${String.fromCharCode(97 + n)}.ts`;
+      return {
+        id: filePath, canonicalKey: `file:${filePath}`, filePath, name: filePath.split('/').pop()!,
+        language: 'typescript', contentHash: null, isAuxiliary: false, tile: center,
+        entranceRoad: center, zone: 'residential', level: 1, variant: 0,
+        symbolCount: 1, lineCount: 10, createdSnapshotId: 'snapshot', updatedSnapshotId: 'snapshot',
+      };
+    });
+    const planet = { ...makePlanet([]), fileCount: files.length, countryCount: 1 };
+    const world: PersistedCodeWorld = {
+      version: 1, projectId: planet.projectId, worldSeed: 1, lastSnapshotId: 'snapshot',
+      generationCount: 1, growthLog: [], createdAt: timestamp, updatedAt: timestamp,
+      countries: { src: { key: 'src', name: 'src', seed: 0, center, radius: 5, biomeIndex: 0, cities: {
+        town: {
+          id: 'town', name: 'town', countryKey: 'src', seed: 0, stage: 'town', center,
+          gridRadius: 5, libraryTile: center, roads: {}, decorations: {},
+          buildings: Object.fromEntries(files.map((file) => [file.id, file])),
+        },
+      } } },
+    };
+    const models = buildSolarSystemRenderModels({ satelliteGroupThreshold: 4, planets: [planet] });
+    const [island] = buildWorldMapLayout(models).continents;
+    const city = buildCodeCityLayout(island!, world);
+    expect(city?.buildings).toHaveLength(20);
+    expect(city?.buildings.every((spot) => spot.kind === 'file')).toBe(true);
+    // 땅을 띄엄띄엄 남겨도 빈 평지가 남아 있는 한 건물이 빠지지 않는다
+    const patchy = { ...island!, land: island!.land.filter((tile, i) =>
+      i % 3 === 0 || (tile.q === island!.port.city.q && tile.r === island!.port.city.r)) };
+    const sparse = buildCodeCityLayout(patchy, world);
+    expect(sparse?.buildings).toHaveLength(20);
+  });
+
   it('caps scenery clusters without applying the limit to plain biome surfaces', () => {
     const planet = { ...makePlanet([]), fileCount: 910 };
     const layout = buildWorldMapLayout(buildSolarSystemRenderModels({ satelliteGroupThreshold: 4, planets: [planet] }));

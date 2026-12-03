@@ -77,9 +77,32 @@ const PROP_FILES = {
   'industrial/building-h': 1,
   'industrial/building-j': 1,
   'industrial/building-k': 1,
+  // 역할 지구 건물 (docs/art-direction/CITY_ASSET_RESEARCH.md 조합 A)
+  'industrial/building-c': 1,
+  'industrial/building-e': 1,
+  'industrial/building-f': 1,
+  'industrial/building-g': 1,
+  'industrial/building-i': 1,
+  'industrial/building-l': 1,
+  'industrial/water-tower': 1,
+  'industrial/windmill': 1,
+  'space/hangar_roundGlass': 1,
+  'space/hangar_smallA': 1,
+  'space/machine_generatorLarge': 1,
+  'space/machine_wireless': 1,
+  'space/satelliteDish_large': 1,
+  'castle/tower-hexagon-base': 1,
+  'castle/tower-hexagon-mid': 1,
+  'castle/tower-hexagon-roof': 1,
 } as const;
 
-export type PropName = keyof typeof PROP_FILES;
+/** 부품을 아래부터 쌓아 한 채로 쓰는 합성 모델 (부품은 PROP_FILES에서 로드) */
+const COMPOSITE_PROPS = {
+  /** 중앙정부(엔트리포인트): 육각 탑 */
+  'composite/hall': ['castle/tower-hexagon-base', 'castle/tower-hexagon-mid', 'castle/tower-hexagon-mid', 'castle/tower-hexagon-roof'],
+} as const satisfies Record<string, ReadonlyArray<keyof typeof PROP_FILES>>;
+
+export type PropName = keyof typeof PROP_FILES | keyof typeof COMPOSITE_PROPS;
 
 export const WORKSHOP_MODELS = ['industrial/building-h', 'industrial/building-j', 'industrial/building-k'] as const satisfies readonly PropName[];
 
@@ -113,6 +136,31 @@ function prepare(scene: THREE.Object3D): THREE.Object3D {
   return scene;
 }
 
+/** 부품을 바닥 폭에 맞춰 아래부터 쌓는다 (부품 원본은 공유, 복제한 노드만 새로 만든다) */
+function stackParts(parts: Array<THREE.Object3D | undefined>): THREE.Object3D | null {
+  if (parts.some((p) => !p)) return null;
+  const stack = new THREE.Group();
+  let y = 0;
+  let width = 0;
+  for (const part of parts as THREE.Object3D[]) {
+    const box = new THREE.Box3().setFromObject(part);
+    const size = box.getSize(new THREE.Vector3());
+    const center = box.getCenter(new THREE.Vector3());
+    if (width === 0) width = Math.max(size.x, size.z);
+    const k = width / Math.max(size.x, size.z, 0.001);
+    const holder = new THREE.Group();
+    const copy = part.clone(true);
+    copy.position.set(-center.x, -box.min.y, -center.z);
+    holder.add(copy);
+    holder.scale.setScalar(k);
+    holder.position.y = y;
+    stack.add(holder);
+    y += size.y * k * 0.98;
+  }
+  stack.updateMatrixWorld(true);
+  return stack;
+}
+
 export function loadMapAssets(): Promise<MapAssetPack> {
   if (packPromise) return packPromise;
   packPromise = (async () => {
@@ -137,6 +185,10 @@ export function loadMapAssets(): Promise<MapAssetPack> {
         }
       }),
     ]);
+    for (const [name, parts] of Object.entries(COMPOSITE_PROPS) as Array<[keyof typeof COMPOSITE_PROPS, ReadonlyArray<keyof typeof PROP_FILES>]>) {
+      const stacked = stackParts(parts.map((part) => props.get(part)));
+      if (stacked) props.set(name, stacked);
+    }
     return { hex, props };
   })();
   packPromise.catch(() => {

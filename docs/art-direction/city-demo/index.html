@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DevAtlas 기능 도시 시안 (조합 A · Kenney)</title>
+<style>
+  html,body{margin:0;height:100%;background:#cfe8f3;font:14px/1.5 system-ui,"Malgun Gothic",sans-serif;color:#1d2733;overflow:hidden}
+  canvas{display:block}
+  #legend{position:absolute;left:12px;top:12px;background:#fffffff0;border-radius:10px;padding:10px 14px;max-width:300px;box-shadow:0 2px 10px #0002}
+  #legend h1{font-size:15px;margin:0 0 6px}
+  #legend p{margin:0 0 8px;color:#52606d;font-size:12px}
+  .row{display:flex;gap:8px;align-items:flex-start;margin:4px 0;font-size:13px}
+  .sw{flex:none;width:14px;height:14px;border-radius:3px;margin-top:3px}
+  .row small{color:#52606d;display:block;font-size:12px}
+  .label{position:absolute;transform:translate(-50%,-100%);pointer-events:none;background:#fff;border-radius:999px;padding:2px 10px;font-size:12px;font-weight:600;white-space:nowrap;box-shadow:0 1px 4px #0003;border:2px solid}
+  #tip{position:absolute;pointer-events:none;background:#1d2733;color:#fff;font-size:12px;padding:4px 8px;border-radius:6px;display:none;white-space:nowrap}
+  #status{position:absolute;right:12px;bottom:12px;font-size:12px;color:#52606d}
+</style>
+</head>
+<body>
+<div id="legend">
+  <h1>기능 도시 시안 — 조합 A (Kenney)</h1>
+  <p>지구마다 바닥 색과 건물 실루엣을 고정해 역할을 구분한다. 드래그로 회전, 휠로 확대, 건물에 마우스를 올리면 에셋 파일명이 보인다.</p>
+  <div id="rows"></div>
+</div>
+<div id="labels"></div>
+<div id="tip"></div>
+<div id="status">에셋 불러오는 중…</div>
+
+<script type="importmap">
+{ "imports": {
+  "three": "/node_modules/three/build/three.module.js",
+  "three/addons/": "/node_modules/three/examples/jsm/"
+} }
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+
+const BASE = '/packages/web/public/models/kenney/';
+
+// 지구 정의: 축 좌표 중심, 색, 코드 의미, 셀별 배치 [에셋, 바닥 폭 대비 크기, 회전]
+const DISTRICTS = [
+  { id:'gov', name:'중앙정부', meaning:'엔트리포인트 · 실행 제어', color:'#e8c45a', at:[0,0],
+    items:[ ['TOWER',0.62], ['castle/flag-wide',0.35], ['suburban/planter',0.4], ['suburban/tree-large',0.45], ['castle/flag-wide',0.35], ['suburban/planter',0.4], ['suburban/tree-large',0.45] ] },
+  { id:'port', name:'항구', meaning:'작업 로봇 도착 지점', color:'#5fb3d9', at:[0,3], tile:'hexagon/building-port',
+    items:[ null, ['watercraft/cargo-container-a',0.45], ['pirate/tower-watch',0.4], ['pirate/crate',0.25], ['pirate/barrel',0.2], ['WATER:watercraft/ship-cargo-a',1.1, 0.4], ['WATER:pirate/structure-platform-dock',0.9] ],
+    extra:[ ['WATER:watercraft/boat-tug-a',0.6, 2.4, [1,4]] ] },
+  { id:'ui', name:'상업 지구', meaning:'사용자 인터페이스', color:'#f08a6c', at:[3,0],
+    items:[ ['commercial/building-skyscraper-a',0.7], ['commercial/building-a',0.72], ['commercial/building-c',0.72], ['commercial/building-e',0.72], ['commercial/building-skyscraper-c',0.66], ['commercial/building-g',0.72], ['commercial/building-i',0.72] ] },
+  { id:'svc', name:'산업 지구', meaning:'서비스 · 핵심 로직', color:'#f2a33a', at:[0,-3],
+    items:[ ['industrial/building-c',0.8], ['industrial/building-a',0.75], ['industrial/building-b',0.75], ['industrial/building-d',0.75], ['industrial/building-e',0.75], ['industrial/building-f',0.75], ['industrial/building-k',0.75] ] },
+  { id:'data', name:'물류 지구', meaning:'데이터 · 저장소', color:'#9a7bd1', at:[-3,3],
+    items:[ ['space/corridor_window',0.8], ['industrial/building-g',0.78], ['industrial/building-h',0.78], ['industrial/shipping-container-a',0.55], ['watercraft/cargo-pile-a',0.55], ['industrial/building-i',0.78], ['industrial/shipping-container-a',0.55, 1.57] ] },
+  { id:'test', name:'연구 지구', meaning:'테스트 · 검증', color:'#7cc98a', at:[-3,0],
+    items:[ ['space/hangar_roundGlass',0.78], ['space/hangar_smallA',0.65], ['space/satelliteDish_large',0.6], ['space/structure_detailed',0.55], ['suburban/tree-large',0.45], ['space/hangar_smallA',0.65, 3.14], ['suburban/tree-small',0.35] ] },
+  { id:'infra', name:'기반 시설', meaning:'설정 · 공통 유틸리티', color:'#8a9bb0', at:[3,-3],
+    items:[ ['industrial/water-tower',0.5], ['industrial/windmill',0.5], ['industrial/solar-panel-landscape-group',0.75], ['space/machine_generatorLarge',0.6], ['space/machine_wireless',0.5], ['industrial/windmill',0.5], ['industrial/solar-panel-landscape-group',0.75] ] },
+];
+const NB = [[0,0],[1,0],[1,-1],[0,-1],[-1,0],[-1,1],[0,1]];
+const hexDist = (q,r) => (Math.abs(q)+Math.abs(r)+Math.abs(q+r))/2;
+const pos = (q,r) => new THREE.Vector3(q + r/2, 0, r*0.866);
+
+// 렌더러·씬
+const renderer = new THREE.WebGLRenderer({ antialias:true });
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+document.body.prepend(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#cfe8f3');
+scene.fog = new THREE.Fog('#cfe8f3', 22, 40);
+const camera = new THREE.PerspectiveCamera(35, 1, 0.1, 100);
+camera.position.set(3.5, 10, 13.5);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(-2.2,0,0.8); controls.enableDamping = true;
+controls.maxPolarAngle = 1.2; controls.minDistance = 5; controls.maxDistance = 30;
+scene.add(new THREE.HemisphereLight('#ffffff','#8aa0b0',1.6));
+const sun = new THREE.DirectionalLight('#fff4e0', 2.2);
+sun.position.set(8,14,6); sun.castShadow = true;
+sun.shadow.mapSize.set(2048,2048);
+Object.assign(sun.shadow.camera,{left:-10,right:10,top:10,bottom:-10});
+sun.shadow.bias = -0.0005;
+scene.add(sun);
+
+// 에셋 로딩: 바닥 폭 기준으로 정규화한 원본을 캐시
+const loader = new GLTFLoader();
+const cache = new Map();
+async function load(name){
+  if(!cache.has(name)) cache.set(name, loader.loadAsync(BASE+name+'.glb').then(g=>{
+    g.scene.traverse(o=>{ if(o.isMesh){ o.castShadow = o.receiveShadow = true; } });
+    return g.scene;
+  }));
+  return cache.get(name);
+}
+function fit(src, size){
+  const o = src.clone(true);
+  const b = new THREE.Box3().setFromObject(o), s = b.getSize(new THREE.Vector3()), c = b.getCenter(new THREE.Vector3());
+  const k = size / Math.max(s.x, s.z);
+  const g = new THREE.Group();
+  o.position.set(-c.x, -b.min.y, -c.z); g.add(o); g.scale.setScalar(k);
+  return g;
+}
+function tint(obj, hex, amt){
+  // 팔레트 텍스처를 떼고 지구 색 단색으로: 쿼터뷰에서 지구 경계가 바로 보이게
+  const col = new THREE.Color('#ffffff').lerp(new THREE.Color(hex), amt);
+  obj.traverse(o=>{ if(o.isMesh){ o.material = o.material.clone(); o.material.map = null; o.material.color.copy(col); } });
+}
+
+const pickables = [];
+function tag(obj, d, file){ obj.traverse(o=>{ if(o.isMesh){ o.userData.info = `${d ? d.name+' · ' : ''}${file}`; pickables.push(o); } }); }
+
+async function build(){
+  const [grass, forest, water, stone] = await Promise.all(['hexagon/grass','hexagon/grass-forest','hexagon/water','hexagon/stone'].map(load));
+  const top = new THREE.Box3().setFromObject(grass).max.y;
+  const cell = new Map();
+  DISTRICTS.forEach(d => NB.forEach(([dq,dr],i) => cell.set(`${d.at[0]+dq},${d.at[1]+dr}`, { d, i })));
+  const isInlet = (q,r) => hexDist(q, r-5) <= 2 && r >= 4;
+
+  // 지형: 반경 5 섬 + 항구 앞 만 + 바다 띠
+  for(let q=-8;q<=8;q++) for(let r=-8;r<=8;r++){
+    const dist = hexDist(q,r); if(dist>7) continue;
+    const k = `${q},${r}`, c = cell.get(k), p = pos(q,r);
+    const sea = dist>5 || isInlet(q,r);
+    let tile;
+    if(c && c.i===0 && c.d.tile) tile = fit(await load(c.d.tile), 1);
+    else if(sea) tile = fit(water, 1);
+    else if(!c && Math.sin(q*12.9+r*78.2)>0.6) tile = fit(forest, 1);
+    else if(c) { tile = fit(stone, 1); tint(tile, c.d.color, 0.7); }
+    else tile = fit(grass, 1);
+    tile.position.copy(p); scene.add(tile);
+    if(c && c.i===0 && c.d.tile) tag(tile, c.d, c.d.tile);
+  }
+
+  // 건물·소품
+  for(const d of DISTRICTS){
+    const list = d.items.map((it,i) => it && [it[0], it[1], it[2], [d.at[0]+NB[i][0], d.at[1]+NB[i][1]]]).concat(d.extra||[]);
+    for(const it of list){
+      if(!it) continue;
+      let [file, size, rot, [q,r]] = it;
+      const onWater = file.startsWith('WATER:'); if(onWater) file = file.slice(6);
+      let obj;
+      if(file==='TOWER'){
+        obj = new THREE.Group();
+        let y = 0;
+        for(const part of ['castle/tower-hexagon-base','castle/tower-hexagon-mid','castle/tower-hexagon-mid','castle/tower-hexagon-roof']){
+          const m = fit(await load(part), size); m.position.y = y;
+          y += new THREE.Box3().setFromObject(m).getSize(new THREE.Vector3()).y * 0.98;
+          obj.add(m);
+        }
+        file = 'castle/tower-hexagon-* (적층)';
+      } else obj = fit(await load(file), size);
+      obj.position.copy(pos(q,r)); obj.position.y = onWater ? top*0.55 : top;
+      obj.rotation.y = rot ?? ((q*7+r*3)%4)*Math.PI/2;
+      scene.add(obj); tag(obj, d, file);
+    }
+  }
+
+  // 섬 바깥 숲 셀에 나무 몇 그루 (공통 환경)
+  const tree = await load('suburban/tree-large');
+  for(let q=-5;q<=5;q++) for(let r=-5;r<=5;r++){
+    if(hexDist(q,r)>5 || cell.has(`${q},${r}`) || isInlet(q,r) || Math.sin(q*3.1+r*5.7)<0.8) continue;
+    const t = fit(tree, 0.35); t.position.copy(pos(q,r)).add(new THREE.Vector3(0.18, top, 0.1)); scene.add(t);
+  }
+  document.getElementById('status').textContent = '에셋: Kenney CC0 (DevAtlas public/models/kenney)';
+}
+
+// 범례·라벨
+document.getElementById('rows').innerHTML = DISTRICTS.map(d =>
+  `<div class="row"><span class="sw" style="background:${d.color}"></span><div>${d.name}<small>${d.meaning}</small></div></div>`).join('');
+const labels = DISTRICTS.map(d => {
+  const el = document.createElement('div'); el.className = 'label'; el.textContent = d.name; el.style.borderColor = d.color;
+  document.getElementById('labels').append(el);
+  return { el, p: pos(...d.at).add(new THREE.Vector3(0, d.id==='gov'?2.2:1.5, 0)) };
+});
+
+// 호버 툴팁
+const ray = new THREE.Raycaster(), mouse = new THREE.Vector2(), tip = document.getElementById('tip');
+addEventListener('pointermove', e => {
+  mouse.set(e.clientX/innerWidth*2-1, -(e.clientY/innerHeight)*2+1);
+  ray.setFromCamera(mouse, camera);
+  const hit = ray.intersectObjects(pickables, false)[0];
+  if(hit){ tip.style.display='block'; tip.textContent = hit.object.userData.info; tip.style.left = e.clientX+14+'px'; tip.style.top = e.clientY+10+'px'; }
+  else tip.style.display='none';
+});
+
+function resize(){ renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth/innerHeight; camera.updateProjectionMatrix(); }
+addEventListener('resize', resize); resize();
+const v = new THREE.Vector3();
+renderer.setAnimationLoop(() => {
+  controls.update(); renderer.render(scene, camera);
+  for(const l of labels){ v.copy(l.p).project(camera);
+    l.el.style.left = (v.x*0.5+0.5)*innerWidth+'px'; l.el.style.top = (-v.y*0.5+0.5)*innerHeight+'px';
+    l.el.style.display = v.z<1 ? 'block' : 'none'; }
+});
+build().catch(e => { document.getElementById('status').textContent = '로딩 실패: '+e.message; console.error(e); });
+</script>
+</body>
+</html>
