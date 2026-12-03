@@ -1,4 +1,6 @@
 import type {
+  AiRunStatus,
+  AiSession,
   OrchestrationRun,
   OrchestrationRunStatus,
   OrchestrationTool,
@@ -7,7 +9,7 @@ import type {
 import type { WorkspaceProjectSummary } from '../../api/client';
 
 export type WorkspaceComposerMode = 'orchestration' | OrchestrationTool;
-export type WorkspaceSessionKind = 'orchestration' | 'chat';
+export type WorkspaceSessionKind = 'session' | 'orchestration' | 'chat';
 export type WorkspaceVisualStatus = 'running' | 'awaiting' | 'completed' | 'failed' | 'cancelled' | 'idle';
 
 export interface WorkspaceSessionItem {
@@ -23,6 +25,7 @@ export interface WorkspaceSessionItem {
   updatedAt: string;
   isExecuting: boolean;
   isAwaiting: boolean;
+  session?: AiSession;
   run?: OrchestrationRun;
   chat?: WorkspaceChat;
 }
@@ -151,16 +154,65 @@ export function chatToSessionItem(chat: WorkspaceChat): WorkspaceSessionItem {
   };
 }
 
+export function isAiRunExecuting(status?: AiRunStatus | null): boolean {
+  return status === 'queued' || status === 'routing' || status === 'running' || status === 'verifying' || status === 'reviewing';
+}
+
+export function aiSessionToSessionItem(session: AiSession): WorkspaceSessionItem {
+  const isExecuting = session.activeRunCount > 0 || session.queuedRunCount > 0;
+  const isAwaiting = session.pendingApprovalCount > 0;
+  let status: WorkspaceVisualStatus = 'idle';
+  let statusLabel = '대화 준비';
+
+  if (isExecuting) {
+    status = 'running';
+    statusLabel = session.activeRunCount > 0 ? '실행 중' : '대기 중';
+  } else if (isAwaiting) {
+    status = 'awaiting';
+    statusLabel = '승인 대기';
+  } else if (session.latestRunStatus === 'failed') {
+    status = 'failed';
+    statusLabel = '실패';
+  } else if (session.latestRunStatus === 'cancelled') {
+    status = 'cancelled';
+    statusLabel = '중단됨';
+  } else if (session.latestRunStatus === 'completed') {
+    status = 'completed';
+    statusLabel = session.workingChangedFiles.length > 0 ? `변경 ${session.workingChangedFiles.length}개` : '완료';
+  }
+
+  return {
+    key: `sess:${session.id}`,
+    id: session.id,
+    kind: 'session',
+    projectId: session.projectId,
+    title: session.title,
+    status,
+    statusLabel,
+    toolLabel: session.mode === 'single' ? (session.preferredTool ?? '단일 AI') : '자동 대화',
+    modelLabel: session.mode === 'single' ? session.preferredModel : null,
+    updatedAt: session.updatedAt || session.createdAt,
+    isExecuting,
+    isAwaiting,
+    session,
+  };
+}
+
 export function buildProjectSessionGroups(
   projects: readonly WorkspaceProjectSummary[],
   runs: readonly OrchestrationRun[],
   chats: readonly WorkspaceChat[],
   searchQuery = '',
+  sessions: readonly AiSession[] = [],
 ): WorkspaceProjectGroup[] {
   const query = searchQuery.trim().toLowerCase();
   const byProject = new Map<string, WorkspaceSessionItem[]>();
   for (const project of projects) {
     byProject.set(project.id, []);
+  }
+  for (const session of sessions) {
+    const list = byProject.get(session.projectId);
+    if (list) list.push(aiSessionToSessionItem(session));
   }
   for (const run of runs) {
     const list = byProject.get(run.projectId);
@@ -200,6 +252,10 @@ export function buildProjectSessionGroups(
 
 export function parseStationSessionKey(sessionId: string | null): { kind: WorkspaceSessionKind; id: string } | null {
   if (!sessionId) return null;
+  if (sessionId.startsWith('sess:')) {
+    const id = sessionId.split(':')[1];
+    return id ? { kind: 'session', id } : null;
+  }
   if (sessionId.startsWith('orch:')) {
     const runId = sessionId.split(':')[1];
     return runId ? { kind: 'orchestration', id: runId } : null;

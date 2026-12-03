@@ -1,4 +1,5 @@
 import { loadAppConfig, type AppConfig } from './config.js';
+import { AiSessionService } from './services/ai-session-service.js';
 import { AnalysisService } from './services/analysis-service.js';
 import { AuthService } from './services/auth-service.js';
 import { DeviceAuthService } from './services/device-auth-service.js';
@@ -36,6 +37,7 @@ export interface CoreContext {
   git: GitActivityService;
   analysis: AnalysisService;
   orchestration: OrchestrationService;
+  aiSessions: AiSessionService;
   bootstrapTokenGenerated: string | null;
   close: () => void;
 }
@@ -69,8 +71,10 @@ export function createCoreContext(
   const git = new GitActivityService(config);
   const analysis = new AnalysisService(projects, codeGraph, codeWorld, solarSystem, knowledge, wiki, jobs, database);
   const orchestration = new OrchestrationService(database, projects, knowledge);
+  const aiSessions = new AiSessionService(database);
   if (!options?.skipRecovery) {
     orchestration.recoverInterruptedRuns();
+    aiSessions.recoverInterruptedRuns();
   }
 
   let bootstrapTokenGenerated: string | null = null;
@@ -101,6 +105,7 @@ export function createCoreContext(
     git,
     analysis,
     orchestration,
+    aiSessions,
     bootstrapTokenGenerated,
     close: () => { jobs.close(); database.checkpointAndClose(); },
   };

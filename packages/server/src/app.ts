@@ -12,6 +12,7 @@ import {
   SESSION_COOKIE_NAME,
 } from './auth-middleware.js';
 import { DeviceConnectionRegistry } from './device-connections.js';
+import { registerAiSessionRoutes } from './routes/ai-sessions.js';
 import { registerAnalysisRoutes } from './routes/analysis.js';
 import { registerAuthRoutes } from './routes/auth.js';
 import { registerDeviceRoutes } from './routes/devices.js';
@@ -137,6 +138,7 @@ export async function createServerApp(
   const runner = options?.workspaceRunner === undefined ? workspaceRunnerFromEnv() : options.workspaceRunner;
   registerWorkspaceRoutes(app, core, runner);
   registerOrchestrationRoutes(app, core, runner);
+  registerAiSessionRoutes(app, core, runner);
   registerWikiRoutes(app, core);
   registerLinkAndSearchRoutes(app, core);
   registerMcpHttpRoutes(app, core);

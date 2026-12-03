@@ -29,6 +29,10 @@ describe('URL router parse & format round-trip', () => {
     ['/workspace', { workspaceOpen: true, workspaceProjectSlug: null, workspaceSession: null }],
     ['/workspace/devatlas', { workspaceOpen: true, workspaceProjectSlug: 'devatlas', workspaceSession: null }],
     [
+      '/workspace/devatlas/sessions/sess_789',
+      { workspaceOpen: true, workspaceProjectSlug: 'devatlas', workspaceSession: { kind: 'session', id: 'sess_789' } },
+    ],
+    [
       '/workspace/devatlas/orchestrations/orch_123',
       { workspaceOpen: true, workspaceProjectSlug: 'devatlas', workspaceSession: { kind: 'orchestration', id: 'orch_123' } },
     ],

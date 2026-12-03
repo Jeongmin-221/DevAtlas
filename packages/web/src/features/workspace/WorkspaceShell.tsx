@@ -112,13 +112,15 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ variant = 'fulls
       const data = query.state.data;
       if (!data) return false;
       const anyRunning =
+        (data.sessions ?? []).some((s) => s.activeRunCount > 0 || s.queuedRunCount > 0) ||
         data.runs.some((r) => isOrchestrationExecuting(r.status)) ||
         data.chats.some((c) => c.latestStatus === 'queued' || c.latestStatus === 'running');
-      return anyRunning ? 2500 : 12000;
+      return anyRunning ? 2000 : 12000;
     },
   });
 
   const projects = sessionsQuery.data?.projects ?? [];
+  const aiSessions = sessionsQuery.data?.sessions ?? [];
   const runs = sessionsQuery.data?.runs ?? [];
   const chats = sessionsQuery.data?.chats ?? [];
   const availableTools = sessionsQuery.data?.tools ?? [];
@@ -126,20 +128,20 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ variant = 'fulls
   const settings = sessionsQuery.data?.settings ?? DEFAULT_ORCHESTRATION_SETTINGS;
 
   const projectGroups = useMemo(
-    () => buildProjectSessionGroups(projects, runs, chats, searchQuery),
-    [projects, runs, chats, searchQuery],
+    () => buildProjectSessionGroups(projects, runs, chats, searchQuery, aiSessions),
+    [projects, runs, chats, searchQuery, aiSessions],
   );
 
   const allSessions = useMemo(() => {
     const map = new Map<string, WorkspaceSessionItem>();
-    for (const group of buildProjectSessionGroups(projects, runs, chats, '')) {
+    for (const group of buildProjectSessionGroups(projects, runs, chats, '', aiSessions)) {
       for (const s of group.sessions) map.set(s.key, s);
     }
     return map;
-  }, [projects, runs, chats]);
+  }, [projects, runs, chats, aiSessions]);
 
   const activeSessionKey = workspaceSession
-    ? `${workspaceSession.kind === 'orchestration' ? 'orch' : 'chat'}:${workspaceSession.id}`
+    ? `${workspaceSession.kind === 'session' ? 'sess' : workspaceSession.kind === 'orchestration' ? 'orch' : 'chat'}:${workspaceSession.id}`
     : null;
 
   const routeProject = useMemo(() => {
@@ -153,7 +155,7 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ variant = 'fulls
     if (pickedSessionId) {
       const parsed = parseStationSessionKey(pickedSessionId);
       if (parsed) {
-        const key = `${parsed.kind === 'orchestration' ? 'orch' : 'chat'}:${parsed.id}`;
+        const key = `${parsed.kind === 'session' ? 'sess' : parsed.kind === 'orchestration' ? 'orch' : 'chat'}:${parsed.id}`;
         const found = allSessions.get(key);
         if (found) {
           const slug = projects.find((p) => p.id === found.projectId)?.slug ?? null;
@@ -207,7 +209,19 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ variant = 'fulls
     }
   }, [mode, activeSession, supportedModels, selectedModel]);
 
-  // 선택된 오케스트레이션 상세 조회
+  // 선택된 통합 대화 세션 상세 조회
+  const aiSessionDetailQuery = useQuery({
+    queryKey: ['ai-session-detail', activeSession?.projectId, activeSession?.id],
+    queryFn: () => api.aiSessions.get(activeSession!.projectId, activeSession!.id),
+    enabled: activeSession?.kind === 'session',
+    refetchInterval: (query) => {
+      const s = query.state.data?.session;
+      if (!s) return 2000;
+      return s.activeRunCount > 0 || s.queuedRunCount > 0 ? 1200 : false;
+    },
+  });
+
+  // 선택된 오케스트레이션 상세 조회 (레거시 호환)
   const orchDetailQuery = useQuery({
     queryKey: ['orchestration-detail', activeSession?.projectId, activeSession?.id],
     queryFn: () => api.orchestration.get(activeSession!.projectId, activeSession!.id),
@@ -218,7 +232,7 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ variant = 'fulls
     },
   });
 
-  // 선택된 단일 AI 대화 턴 조회
+  // 선택된 단일 AI 대화 턴 조회 (레거시 호환)
   const chatDetailQuery = useQuery({
     queryKey: ['workspace-chat-turns', activeSession?.projectId, activeSession?.id],
     queryFn: () => api.workspaceChats.listTurns(activeSession!.projectId, activeSession!.id),
@@ -231,6 +245,10 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ variant = 'fulls
   });
 
   const activeExecuting = useMemo(() => {
+    if (activeSession?.kind === 'session') {
+      const s = aiSessionDetailQuery.data?.session ?? activeSession.session;
+      return Boolean(s && (s.activeRunCount > 0 || s.queuedRunCount > 0));
+    }
     if (activeSession?.kind === 'orchestration') {
       const st = orchDetailQuery.data?.run.status ?? activeSession.run?.status;
       return isOrchestrationExecuting(st);
@@ -243,12 +261,15 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ variant = 'fulls
       );
     }
     return false;
-  }, [activeSession, orchDetailQuery.data, chatDetailQuery.data]);
+  }, [activeSession, aiSessionDetailQuery.data, orchDetailQuery.data, chatDetailQuery.data]);
 
   const refreshAll = async () => {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ['workspace-sessions'] }),
       queryClient.invalidateQueries({ queryKey: ['orchestrations-active'] }),
+      activeSession?.kind === 'session'
+        ? queryClient.invalidateQueries({ queryKey: ['ai-session-detail', activeSession.projectId, activeSession.id] })
+        : Promise.resolve(),
       activeSession?.kind === 'orchestration'
         ? queryClient.invalidateQueries({ queryKey: ['orchestration-detail', activeSession.projectId, activeSession.id] })
         : Promise.resolve(),
@@ -263,6 +284,14 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ variant = 'fulls
     setReportSavedTitle(null);
     const slug = projects.find((p) => p.id === session.projectId)?.slug ?? workspaceProjectSlug;
     setFallbackProjectId(session.projectId);
+    if (session.kind === 'session' && session.session) {
+      if (session.session.mode === 'single' && session.session.preferredTool) {
+        setMode(session.session.preferredTool);
+        if (session.session.preferredModel) setSelectedModel(session.session.preferredModel);
+      } else {
+        setMode('orchestration');
+      }
+    }
     openWorkspace(slug, { kind: session.kind, id: session.id });
     pickStation(session.projectId, session.key);
   };
@@ -282,7 +311,9 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ variant = 'fulls
   const handleRenameSession = async (session: WorkspaceSessionItem, nextTitle: string) => {
     setActionError(null);
     try {
-      if (session.kind === 'orchestration') {
+      if (session.kind === 'session') {
+        await api.aiSessions.rename(session.projectId, session.id, nextTitle);
+      } else if (session.kind === 'orchestration') {
         await api.orchestration.rename(session.projectId, session.id, nextTitle);
       } else {
         await api.workspaceChats.rename(session.projectId, session.id, nextTitle);
@@ -296,7 +327,9 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ variant = 'fulls
   const handleDeleteSession = async (session: WorkspaceSessionItem) => {
     setActionError(null);
     try {
-      if (session.kind === 'orchestration') {
+      if (session.kind === 'session') {
+        await api.aiSessions.delete(session.projectId, session.id);
+      } else if (session.kind === 'orchestration') {
         await api.orchestration.delete(session.projectId, session.id);
       } else {
         await api.workspaceChats.delete(session.projectId, session.id);
@@ -320,7 +353,25 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ variant = 'fulls
     setReportSavedTitle(null);
 
     try {
-      // 기존 단일 AI 대화 세션 이어하기
+      // 1. 기존 통합 대화 세션에 후속 메시지 이어서 전송 (승인 대기·실행 중에도 차단 없음)
+      if (activeSession?.kind === 'session') {
+        const sendMode = mode === 'orchestration' ? 'auto' : 'single';
+        await api.aiSessions.sendMessage(activeSession.projectId, activeSession.id, {
+          content: trimmed,
+          requestId: makeRequestUuid(),
+          mode: sendMode,
+          tool: sendMode === 'single' ? (mode as OrchestrationTool) : undefined,
+          model: sendMode === 'single' ? selectedModel || undefined : undefined,
+          verifyCommand: verifyCommand.trim() || undefined,
+        });
+        setPrompt('');
+        setVerifyCommand('');
+        await queryClient.invalidateQueries({ queryKey: ['ai-session-detail', activeSession.projectId, activeSession.id] });
+        await refreshAll();
+        return;
+      }
+
+      // 2. 기존 레거시 단일 AI 대화 세션 이어하기
       if (activeSession?.kind === 'chat') {
         await api.workspaceChats.sendTurn(activeSession.projectId, activeSession.id, {
           message: trimmed,
@@ -332,41 +383,28 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ variant = 'fulls
         return;
       }
 
-      // 새 작업 시작 (멀티 에이전트 오케스트레이션 또는 단일 AI 대화)
-      if (mode === 'orchestration') {
-        const res = await api.orchestration.create(effectiveProject.id, {
-          title: deriveTitleFromPrompt(trimmed),
-          goal: trimmed,
-          knowledgeIds: [],
-          requirePlanApproval: true,
-          maxConcurrency: 2,
-          maxReworks: settings.maxReworks,
-          verifyCommand: verifyCommand.trim() || undefined,
-        });
-        const newKey = `orch:${res.run.id}`;
-        setPrompt('');
-        setVerifyCommand('');
-        openWorkspace(effectiveProject.slug, { kind: 'orchestration', id: res.run.id });
-        pickStation(effectiveProject.id, newKey);
-        await refreshAll();
-        return;
-      }
-
-      // 단일 AI (Antigravity / Codex) 새 대화 자동 생성 + 첫 턴 즉시 전송
-      const tool: OrchestrationTool = mode;
-      const created = await api.workspaceChats.create(effectiveProject.id, {
-        name: deriveTitleFromPrompt(trimmed),
-        tool,
-        model: selectedModel || undefined,
+      // 3. 새 통합 대화 세션 생성 + 첫 메시지 즉시 전송 (자동 Supervisor/오케스트레이션 또는 단일 AI 모두 연속 대화 UX)
+      const sessionMode = mode === 'orchestration' ? 'auto' : 'single';
+      const preferredTool = sessionMode === 'single' ? (mode as OrchestrationTool) : null;
+      const preferredModel = sessionMode === 'single' ? selectedModel || null : null;
+      const created = await api.aiSessions.create(effectiveProject.id, {
+        title: deriveTitleFromPrompt(trimmed),
+        mode: sessionMode,
+        preferredTool,
+        preferredModel,
       });
-      await api.workspaceChats.sendTurn(effectiveProject.id, created.chat.id, {
-        message: trimmed,
+      await api.aiSessions.sendMessage(effectiveProject.id, created.session.id, {
+        content: trimmed,
         requestId: makeRequestUuid(),
-        model: selectedModel || undefined,
+        mode: sessionMode,
+        tool: preferredTool ?? undefined,
+        model: preferredModel ?? undefined,
+        verifyCommand: verifyCommand.trim() || undefined,
       });
-      const newKey = `chat:${created.chat.id}`;
+      const newKey = `sess:${created.session.id}`;
       setPrompt('');
-      openWorkspace(effectiveProject.slug, { kind: 'chat', id: created.chat.id });
+      setVerifyCommand('');
+      openWorkspace(effectiveProject.slug, { kind: 'session', id: created.session.id });
       pickStation(effectiveProject.id, newKey);
       await refreshAll();
     } catch (error) {
@@ -381,7 +419,9 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ variant = 'fulls
     setActionBusy('cancel');
     setActionError(null);
     try {
-      if (activeSession.kind === 'orchestration') {
+      if (activeSession.kind === 'session') {
+        await api.aiSessions.cancel(activeSession.projectId, activeSession.id);
+      } else if (activeSession.kind === 'orchestration') {
         await api.orchestration.cancel(activeSession.projectId, activeSession.id);
       } else {
         await api.workspaceChats.cancel(activeSession.projectId, activeSession.id);
@@ -389,6 +429,37 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ variant = 'fulls
       await refreshAll();
     } catch (error) {
       setActionError(error instanceof Error ? error.message : '작업을 중단하지 못했습니다.');
+    } finally {
+      setActionBusy(null);
+    }
+  };
+
+  const handleResolveApproval = async (approvalId: string, decision: 'approve' | 'reject', note?: string) => {
+    if (activeSession?.kind !== 'session') return;
+    setActionBusy(`approval:${approvalId}`);
+    setActionError(null);
+    try {
+      await api.aiSessions.resolveApproval(activeSession.projectId, activeSession.id, approvalId, {
+        decision,
+        note,
+      });
+      await refreshAll();
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : '승인 처리에 실패했습니다.');
+    } finally {
+      setActionBusy(null);
+    }
+  };
+
+  const handleRequestCommit = async () => {
+    if (activeSession?.kind !== 'session') return;
+    setActionBusy('request-commit');
+    setActionError(null);
+    try {
+      await api.aiSessions.requestCommit(activeSession.projectId, activeSession.id);
+      await refreshAll();
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : '커밋 승인 준비에 실패했습니다.');
     } finally {
       setActionBusy(null);
     }
@@ -473,7 +544,7 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ variant = 'fulls
     }
   };
 
-  const activeKind: 'new' | 'orchestration' | 'chat' = activeSession ? activeSession.kind : 'new';
+  const activeKind: 'new' | 'session' | 'orchestration' | 'chat' = activeSession ? activeSession.kind : 'new';
   const missingWorkspaceSession = Boolean(workspaceSession && sessionsQuery.isSuccess && !activeSession);
 
   const shellBody = (
@@ -539,6 +610,8 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ variant = 'fulls
             pickStation(projectId, null);
           }}
           activeKind={activeKind}
+          sessionDetail={aiSessionDetailQuery.data ?? null}
+          sessionLoading={aiSessionDetailQuery.isLoading}
           orchDetail={orchDetailQuery.data ?? null}
           orchLoading={orchDetailQuery.isLoading}
           chatDetail={chatDetailQuery.data ?? null}
@@ -547,6 +620,8 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ variant = 'fulls
           actionError={actionError}
           reportSavedTitle={reportSavedTitle}
           onPickStarter={(starter) => setPrompt(starter)}
+          onResolveApproval={handleResolveApproval}
+          onRequestCommit={handleRequestCommit}
           onApprovePlan={handleApprovePlan}
           onCommitRun={handleCommitRun}
           onReworkRun={handleReworkRun}

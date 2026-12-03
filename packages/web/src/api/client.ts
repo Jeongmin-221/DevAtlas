@@ -1,4 +1,11 @@
 import type {
+  AiApproval,
+  AiMessage,
+  AiRun,
+  AiRunEvent,
+  AiSession,
+  AiSessionMode,
+  AiTask,
   WorkSession,
   CreateWorkSessionInput,
   UpdateWorkSessionInput,
@@ -48,6 +55,38 @@ import type {
   WorkspaceChatTurn,
   WorldGrowthEvent,
 } from '@devatlas/shared';
+
+export interface ActiveSessionRobotRun {
+  run: AiRun;
+  sessionTitle: string;
+  tasks: AiTask[];
+}
+
+export interface RecentFinishedSessionRobotRun {
+  id: string;
+  sessionId: string;
+  projectId: string;
+  title: string;
+  tool: OrchestrationTool;
+  status: 'completed' | 'failed' | 'cancelled';
+  finishedAt: string | null;
+  tasks: Array<{
+    id: string;
+    taskKey: string;
+    title: string;
+    tool: OrchestrationTool;
+    status: OrchestrationTaskStatus;
+  }>;
+}
+
+export interface AiSessionDetailResponse {
+  session: AiSession;
+  messages: AiMessage[];
+  runs: AiRun[];
+  tasks: AiTask[];
+  approvals: AiApproval[];
+  events: AiRunEvent[];
+}
 
 export interface RecentFinishedOrchestration {
   id: string;
@@ -284,6 +323,7 @@ export const api = {
     sessions: () =>
       request<{
         projects: WorkspaceProjectSummary[];
+        sessions?: AiSession[];
         runs: OrchestrationRun[];
         chats: WorkspaceChat[];
         tools: OrchestrationTool[];
@@ -338,6 +378,86 @@ export const api = {
     getTurnPatch: (projectRef: string, chatId: string, jobId: string) =>
       request<{ patch: string; baseCommit: string | null }>(
         `/api/v1/projects/${encodeURIComponent(projectRef)}/workspace-chats/${encodeURIComponent(chatId)}/turns/${encodeURIComponent(jobId)}/patch`,
+      ),
+  },
+  aiSessions: {
+    list: (projectRef: string) =>
+      request<{
+        sessions: AiSession[];
+        tools: OrchestrationTool[];
+        supportedModels: Record<OrchestrationTool, readonly OrchestrationModelOption[]>;
+        settings: OrchestrationSettings;
+        canRun: boolean;
+      }>(`/api/v1/projects/${encodeURIComponent(projectRef)}/ai-sessions`),
+    create: (
+      projectRef: string,
+      input: { title?: string; mode?: AiSessionMode; preferredTool?: OrchestrationTool | null; preferredModel?: string | null },
+    ) =>
+      request<{ session: AiSession }>(`/api/v1/projects/${encodeURIComponent(projectRef)}/ai-sessions`, {
+        method: 'POST',
+        body: JSON.stringify(input),
+      }),
+    get: (projectRef: string, sessionId: string) =>
+      request<AiSessionDetailResponse>(
+        `/api/v1/projects/${encodeURIComponent(projectRef)}/ai-sessions/${encodeURIComponent(sessionId)}`,
+      ),
+    rename: (projectRef: string, sessionId: string, title: string) =>
+      request<{ session: AiSession }>(
+        `/api/v1/projects/${encodeURIComponent(projectRef)}/ai-sessions/${encodeURIComponent(sessionId)}`,
+        { method: 'PATCH', body: JSON.stringify({ title }) },
+      ),
+    delete: (projectRef: string, sessionId: string) =>
+      request<{ deleted: boolean }>(
+        `/api/v1/projects/${encodeURIComponent(projectRef)}/ai-sessions/${encodeURIComponent(sessionId)}`,
+        { method: 'DELETE' },
+      ),
+    sendMessage: (
+      projectRef: string,
+      sessionId: string,
+      input: {
+        content: string;
+        requestId?: string;
+        mode?: AiSessionMode;
+        tool?: OrchestrationTool;
+        model?: string;
+        verifyCommand?: string;
+      },
+    ) =>
+      request<{ userMessage: AiMessage; run: AiRun; queued: boolean }>(
+        `/api/v1/projects/${encodeURIComponent(projectRef)}/ai-sessions/${encodeURIComponent(sessionId)}/messages`,
+        { method: 'POST', body: JSON.stringify(input) },
+      ),
+    cancel: (projectRef: string, sessionId: string) =>
+      request<{ cancelled: boolean }>(
+        `/api/v1/projects/${encodeURIComponent(projectRef)}/ai-sessions/${encodeURIComponent(sessionId)}/cancel`,
+        { method: 'POST', body: '{}' },
+      ),
+    requestCommit: (projectRef: string, sessionId: string) =>
+      request<{ approval: AiApproval; run: AiRun }>(
+        `/api/v1/projects/${encodeURIComponent(projectRef)}/ai-sessions/${encodeURIComponent(sessionId)}/request-commit`,
+        { method: 'POST', body: '{}' },
+      ),
+    resolveApproval: (
+      projectRef: string,
+      sessionId: string,
+      approvalId: string,
+      input: { decision: 'approve' | 'reject'; note?: string; commitMessage?: string },
+    ) =>
+      request<{ approval: AiApproval; run: AiRun | null }>(
+        `/api/v1/projects/${encodeURIComponent(projectRef)}/ai-sessions/${encodeURIComponent(sessionId)}/approvals/${encodeURIComponent(approvalId)}`,
+        { method: 'POST', body: JSON.stringify(input) },
+      ),
+    getWorkingPatch: (projectRef: string, sessionId: string) =>
+      request<{ baseCommit: string | null; patch: string; patchTruncated: boolean; changedFiles: string[]; branchName: string | null }>(
+        `/api/v1/projects/${encodeURIComponent(projectRef)}/ai-sessions/${encodeURIComponent(sessionId)}/working-patch`,
+      ),
+    getRunPatch: (projectRef: string, sessionId: string, runId: string) =>
+      request<{ patch: string; patchTruncated: boolean; baseCommit: string | null }>(
+        `/api/v1/projects/${encodeURIComponent(projectRef)}/ai-sessions/${encodeURIComponent(sessionId)}/runs/${encodeURIComponent(runId)}/patch`,
+      ),
+    getTaskPatch: (projectRef: string, sessionId: string, runId: string, taskId: string) =>
+      request<{ patch: string; changedFiles: string[] }>(
+        `/api/v1/projects/${encodeURIComponent(projectRef)}/ai-sessions/${encodeURIComponent(sessionId)}/runs/${encodeURIComponent(runId)}/tasks/${encodeURIComponent(taskId)}/patch`,
       ),
   },
   devices: {
@@ -422,6 +542,8 @@ export const api = {
       request<{
         runs: Array<{ run: OrchestrationRun; tasks: OrchestrationTask[] }>;
         recentFinished?: RecentFinishedOrchestration[];
+        sessionRuns?: ActiveSessionRobotRun[];
+        recentFinishedSessionRuns?: RecentFinishedSessionRobotRun[];
       }>('/api/v1/orchestrations/active'),
     list: (projectRef: string) =>
       request<{ runs: OrchestrationRun[]; tools: OrchestrationTool[]; canRun: boolean; settings: OrchestrationSettings }>(

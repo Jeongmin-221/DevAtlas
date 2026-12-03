@@ -63,33 +63,38 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   }, [prompt]);
 
   const isExistingChat = activeSession?.kind === 'chat';
+  const isUnifiedSession = activeSession?.kind === 'session';
   const lockedTool: OrchestrationTool | null = isExistingChat ? activeSession.chat?.tool ?? null : null;
   const effectiveTool: OrchestrationTool | null = lockedTool ?? (mode === 'orchestration' ? null : mode);
   const modelsForTool = effectiveTool ? supportedModels[effectiveTool] ?? SUPPORTED_ORCHESTRATION_MODELS[effectiveTool] : [];
 
   const isModeAvailable =
     mode === 'orchestration'
-      ? availableTools.includes(settings.roles.planner.tool) && availableTools.includes(settings.roles.mainWorker.tool)
+      ? availableTools.includes(settings.roles.supervisor.tool) ||
+        (availableTools.includes(settings.roles.planner.tool) && availableTools.includes(settings.roles.mainWorker.tool))
       : availableTools.includes(mode);
 
+  // 통합 세션에서는 실행 중이거나 승인 대기 중에도 후속 메시지를 계속 입력·대기열 전송할 수 있다.
   const canSend =
     Boolean(prompt.trim()) &&
     canRunProject &&
     !isSubmitting &&
-    !isExecuting &&
+    (isUnifiedSession || !isExecuting) &&
     (isExistingChat ? (lockedTool ? availableTools.includes(lockedTool) : false) : isModeAvailable);
 
   const placeholder = !canRunProject
     ? '이 프로젝트는 홈서버 실행 허용 목록에 등록되지 않았습니다.'
-    : isExecuting
-      ? '실행 중입니다. 중단하려면 오른쪽 중지 버튼을 누르세요.'
-      : isExistingChat
-        ? `${lockedTool} 세션을 이어서 지시하세요… (Enter 전송, Shift+Enter 줄바꿈)`
-        : activeSession?.kind === 'orchestration'
-          ? '새 오케스트레이션 또는 단일 AI 작업을 지시하세요…'
-          : mode === 'orchestration'
-            ? '무엇을 개발할까요? Planner가 먼저 계획을 세우고 승인 후 실행합니다…'
-            : `${mode}에게 작업을 지시하세요… (Enter 전송, Shift+Enter 줄바꿈)`;
+    : isUnifiedSession && isExecuting
+      ? '실행 중에도 후속 메시지를 보낼 수 있습니다 (완료 후 자동 실행)…'
+      : isExecuting
+        ? '실행 중입니다. 중단하려면 오른쪽 중지 버튼을 누르세요.'
+        : isUnifiedSession
+          ? '이어서 질문하거나 수정·재작업·커밋을 지시하세요… (Enter 전송, Shift+Enter 줄바꿈)'
+          : isExistingChat
+            ? `${lockedTool} 세션을 이어서 지시하세요… (Enter 전송, Shift+Enter 줄바꿈)`
+            : mode === 'orchestration'
+              ? '질문, 프로젝트 분석, 코드 수정, 개발 작업을 자유롭게 입력해 주세요…'
+              : `${mode}에게 작업을 지시하세요… (Enter 전송, Shift+Enter 줄바꿈)`;
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -119,7 +124,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
             ref={textareaRef}
             rows={1}
             value={prompt}
-            disabled={!canRunProject || isExecuting}
+            disabled={!canRunProject || (!isUnifiedSession && isExecuting)}
             onChange={(e) => onPromptChange(e.target.value)}
             onKeyDown={handleKeyDown}
             placeholder={placeholder}
@@ -141,7 +146,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                   onChange={(e) => onModeChange(e.target.value as WorkspaceComposerMode)}
                   className="h-7 max-w-[205px] cursor-pointer rounded-lg border border-transparent bg-[var(--bg-2)] px-2 text-[12px] font-medium text-[var(--fg)] hover:border-[var(--line-2)] focus:border-[var(--accent)] focus:outline-none"
                 >
-                  <option value="orchestration">멀티 에이전트 오케스트레이션</option>
+                  <option value="orchestration">자동 (Supervisor · 오케스트레이션)</option>
                   {SINGLE_AI_TOOLS.map((tool) => {
                     const ready = availableTools.includes(tool);
                     return (
@@ -197,34 +202,37 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
               )}
             </div>
 
-            {/* 전송 ↔ 중단 버튼 */}
-            {isExecuting ? (
-              <button
-                type="button"
-                onClick={onCancel}
-                aria-label="실행 중단"
-                title="실행 중단"
-                className="flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full bg-[var(--err)] px-3 text-[12px] font-medium text-white transition-opacity hover:opacity-90"
-              >
-                <Square size={12} fill="currentColor" />
-                <span>중단</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                disabled={!canSend}
-                onClick={onSubmit}
-                aria-label="전송"
-                title="전송 (Enter)"
-                className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors ${
-                  canSend
-                    ? 'cursor-pointer bg-[var(--accent)] text-[var(--on-accent)] hover:bg-[var(--accent-2)]'
-                    : 'cursor-not-allowed bg-[var(--bg-3)] text-[var(--fg-3)]'
-                }`}
-              >
-                <ArrowUp size={16} />
-              </button>
-            )}
+            {/* 전송 및 중단 버튼 (통합 세션 실행 중에는 중단 + 대기열 전송 둘 다 지원) */}
+            <div className="flex shrink-0 items-center gap-1.5">
+              {isExecuting ? (
+                <button
+                  type="button"
+                  onClick={onCancel}
+                  aria-label="실행 중단"
+                  title="실행 중단"
+                  className="flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full bg-[var(--err)] px-3 text-[12px] font-medium text-white transition-opacity hover:opacity-90"
+                >
+                  <Square size={12} fill="currentColor" />
+                  <span>중단</span>
+                </button>
+              ) : null}
+              {(!isExecuting || isUnifiedSession) ? (
+                <button
+                  type="button"
+                  disabled={!canSend}
+                  onClick={onSubmit}
+                  aria-label="전송"
+                  title={isExecuting ? '대기열에 추가 (Enter)' : '전송 (Enter)'}
+                  className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors ${
+                    canSend
+                      ? 'cursor-pointer bg-[var(--accent)] text-[var(--on-accent)] hover:bg-[var(--accent-2)]'
+                      : 'cursor-not-allowed bg-[var(--bg-3)] text-[var(--fg-3)]'
+                  }`}
+                >
+                  <ArrowUp size={16} />
+                </button>
+              ) : null}
+            </div>
           </div>
         </div>
       </div>

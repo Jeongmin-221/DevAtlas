@@ -201,8 +201,10 @@ export function registerWorkspaceChatRoutes(
       .prepare(`${chatSelectSql} ORDER BY updated_at DESC, c.id ASC LIMIT 160`)
       .all() as unknown as ChatRow[];
     const runs = core.orchestration.listAllRuns(160);
+    const sessions = core.aiSessions.listSessions(undefined, 160);
     return {
       projects: projectSummaries,
+      sessions,
       runs,
       chats: chatRows.map(mapChatRow),
       tools,

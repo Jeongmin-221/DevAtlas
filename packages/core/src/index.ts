@@ -19,3 +19,4 @@ export * from './services/work-session-service.js';
 export * from './services/knowledge-graph.js';
 export * from './services/git-activity-service.js';
 export * from './services/orchestration-service.js';
+export * from './services/ai-session-service.js';

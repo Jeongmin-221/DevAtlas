@@ -207,27 +207,52 @@ function validatePlanWithRoleSettings(
   });
 }
 
-function parseReviewOutput(text: string): { verdict: OrchestrationReviewVerdict; summary: string } {
+function parseReviewOutput(
+  text: string,
+  opts: { verifyOk?: boolean; hasChanges?: boolean; expectCodeChanges?: boolean; failedTaskCount?: number } = {},
+): { verdict: OrchestrationReviewVerdict; summary: string } {
   const parsed = tryExtractJsonObject(text);
+  let verdict: OrchestrationReviewVerdict = 'changes_requested';
+  let summary = text.trim().slice(0, 4000) || '(리뷰 요약 없음)';
+
   if (parsed && typeof parsed === 'object') {
     const obj = parsed as Record<string, unknown>;
     const rawVerdict = typeof obj.verdict === 'string' ? obj.verdict.toLowerCase().trim() : '';
-    const verdict: OrchestrationReviewVerdict =
-      rawVerdict === 'approved' || rawVerdict === 'approve' || rawVerdict === 'pass'
+    const fulfilled = obj.requestFulfilled !== false;
+    verdict =
+      fulfilled && (rawVerdict === 'approved' || rawVerdict === 'approve' || rawVerdict === 'pass')
         ? 'approved'
         : 'changes_requested';
-    const summary =
-      typeof obj.summary === 'string' && obj.summary.trim()
-        ? obj.summary.trim().slice(0, 4000)
-        : text.trim().slice(0, 4000);
-    return { verdict, summary };
+    if (typeof obj.summary === 'string' && obj.summary.trim()) {
+      summary = obj.summary.trim().slice(0, 4000);
+    }
+    if (Array.isArray(obj.missingItems) && obj.missingItems.length > 0) {
+      const missing = obj.missingItems.filter((x): x is string => typeof x === 'string' && x.trim().length > 0).slice(0, 5);
+      if (missing.length > 0 && verdict === 'changes_requested') {
+        summary = `${summary}\n미충족 항목: ${missing.join(' / ')}`.slice(0, 4000);
+      }
+    }
+  } else {
+    const lowered = text.toLowerCase();
+    const clearlyApproved = /\bapproved\b|승인\s*권고|요청.*충족/.test(lowered);
+    const clearlyRejected = /\b(changes_requested|reject|fail|unfulfilled|미충족|문제|수정\s*필요|실패|해결하지\s*못)\b/.test(lowered);
+    verdict = clearlyApproved && !clearlyRejected ? 'approved' : 'changes_requested';
   }
-  const lowered = text.toLowerCase();
-  const verdict: OrchestrationReviewVerdict =
-    /\b(changes_requested|reject|fail|문제|수정 필요|실패)\b/.test(lowered) && !/\bapproved\b/.test(lowered)
-      ? 'changes_requested'
-      : 'approved';
-  return { verdict, summary: text.trim().slice(0, 4000) || '(리뷰 요약 없음)' };
+
+  if (opts.verifyOk === false) {
+    verdict = 'changes_requested';
+  }
+  if ((opts.failedTaskCount ?? 0) > 0) {
+    verdict = 'changes_requested';
+  }
+  if (opts.expectCodeChanges && opts.hasChanges === false) {
+    verdict = 'changes_requested';
+    if (!summary.includes('변경')) {
+      summary = `요청된 코드 변경사항이 생성되지 않았습니다. ${summary}`.slice(0, 4000);
+    }
+  }
+
+  return { verdict, summary };
 }
 
 export class OrchestrationEngine {
@@ -865,16 +890,20 @@ export class OrchestrationEngine {
 
       const reviewPrompt = [
         'You are the DevAtlas Reviewer Agent. STRICT READ-ONLY: DO NOT modify any files.',
-        'Review the worker outputs, integrated git diff, and test verification output against the goal.',
+        'Critically evaluate whether the worker outputs and git diff ACTUALLY FULFILL the user goal (do NOT approve merely because commands exited 0).',
+        'If the user requested code edits but no code diff was produced, or if key requirements remain unresolved or tests failed, you MUST set "requestFulfilled": false and "verdict": "changes_requested".',
         'Return ONLY a JSON object with this exact schema:',
         '{',
         '  "verdict": "approved" | "changes_requested",',
-        '  "summary": "concise Korean review summary highlighting correctness, risks, and test status"',
+        '  "requestFulfilled": true | false,',
+        '  "summary": "concise Korean review summary evaluating actual user request fulfillment, correctness, and test status",',
+        '  "missingItems": ["optional list of unresolved user requirements"]',
         '}',
         '',
         `Goal: ${run.goal}`,
         `Test Command: ${latestRun.verifyCommand ?? '(none)'}`,
         `Test Passed: ${verified.verifyOk ? 'YES' : 'NO'}`,
+        `Code Changes Produced: ${verified.hasChanges ? 'YES' : 'NO'}`,
         verified.verifyOutput ? `\n--- Test Output ---\n${verified.verifyOutput.slice(0, 4000)}\n--- End Test Output ---` : '',
         '\n--- Worker Summaries ---',
         ...completedTasks.map((t) => `- [${t.taskKey}] ${t.title} (${t.tool}/${t.model ?? 'default'}): ${(t.summary ?? '').slice(0, 400)}`),
@@ -897,7 +926,13 @@ export class OrchestrationEngine {
 
       if (this.cancelledRuns.has(runId)) return;
 
-      const review = parseReviewOutput(reviewRes.summary);
+      const expectCodeChanges = latestTasks.some((t) => t.role === 'implement' || t.role === 'test');
+      const review = parseReviewOutput(reviewRes.summary, {
+        verifyOk: verified.verifyOk,
+        hasChanges: verified.hasChanges,
+        expectCodeChanges,
+        failedTaskCount: failedTasks.length,
+      });
       this.core.orchestration.appendEvent(runId, {
         level: review.verdict === 'approved' ? 'success' : 'warn',
         phase: 'reviewed',
@@ -924,6 +959,31 @@ export class OrchestrationEngine {
           ? `${failedTasks.length}개 워커가 실패했습니다. 변경 내용을 확인한 뒤 승인 또는 재작업을 선택해 주세요.`
           : null;
 
+      // 변경된 파일이 없고 검증·리뷰도 통과했다면 불필요한 커밋 승인을 요구하지 않고 바로 완료 처리한다.
+      if (!verified.hasChanges && verified.verifyOk && failedTasks.length === 0 && review.verdict === 'approved') {
+        const now = new Date().toISOString();
+        this.core.orchestration.updateRun(runId, {
+          status: 'completed',
+          baseCommit: verified.baseCommit,
+          branchName: null,
+          commitSha: null,
+          patchText: '',
+          patchTruncated: false,
+          verifyOutput: verified.verifyOutput || null,
+          reviewVerdict: review.verdict,
+          reviewSummary: review.summary,
+          summary: finalSummary,
+          errorMessage: null,
+          finishedAt: now,
+        });
+        this.core.orchestration.appendEvent(runId, {
+          level: 'success',
+          phase: 'completed',
+          message: '변경된 파일이 없어 커밋 승인 없이 작업을 완료했습니다.',
+        });
+        return;
+      }
+
       this.core.orchestration.updateRun(runId, {
         status: 'awaiting_final_approval',
         baseCommit: verified.baseCommit,
@@ -939,7 +999,9 @@ export class OrchestrationEngine {
       this.core.orchestration.appendEvent(runId, {
         level: 'info',
         phase: 'awaiting_final_approval',
-        message: '사용자 최종 승인 대기 중입니다. Diff와 검토 결과를 확인한 뒤 [로컬 브랜치에 커밋 승인]을 눌러야 저장소에 반영됩니다.',
+        message: verified.hasChanges
+          ? '사용자 최종 승인 대기 중입니다. Diff와 검토 결과를 확인한 뒤 [로컬 브랜치에 커밋 승인]을 눌러야 저장소에 반영됩니다.'
+          : '변경된 파일이 없으나 검토 의견 또는 경고가 있어 확인이 필요합니다.',
       });
     } catch (error) {
       if (this.cancelledRuns.has(runId) || error instanceof RunCancelledError) return;

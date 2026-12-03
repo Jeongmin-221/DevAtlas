@@ -24,15 +24,18 @@ import {
   Square,
   Terminal,
 } from 'lucide-react';
-import { api, type WorkspaceProjectSummary } from '../../api/client';
+import { api, type AiSessionDetailResponse, type WorkspaceProjectSummary } from '../../api/client';
 import { ActivityDisclosure, DiffViewer } from './ActivityDisclosure';
+import { AiSessionThread } from './AiSessionThread';
 import { isOrchestrationExecuting } from './workspace-session-model';
 
 interface ConversationThreadProps {
   projects: WorkspaceProjectSummary[];
   selectedProject: WorkspaceProjectSummary | null;
   onSelectProject: (projectId: string) => void;
-  activeKind: 'new' | 'orchestration' | 'chat';
+  activeKind: 'new' | 'session' | 'orchestration' | 'chat';
+  sessionDetail: AiSessionDetailResponse | null;
+  sessionLoading: boolean;
   orchDetail: {
     run: OrchestrationRun;
     tasks: OrchestrationTask[];
@@ -48,6 +51,8 @@ interface ConversationThreadProps {
   actionError: string | null;
   reportSavedTitle: string | null;
   onPickStarter: (prompt: string) => void;
+  onResolveApproval: (approvalId: string, decision: 'approve' | 'reject', note?: string) => Promise<void>;
+  onRequestCommit: () => Promise<void>;
   onApprovePlan: (run: OrchestrationRun) => Promise<void>;
   onCommitRun: (run: OrchestrationRun) => Promise<void>;
   onReworkRun: (run: OrchestrationRun, feedback?: string) => Promise<void>;
@@ -210,6 +215,8 @@ export const ConversationThread: React.FC<ConversationThreadProps> = ({
   selectedProject,
   onSelectProject,
   activeKind,
+  sessionDetail,
+  sessionLoading,
   orchDetail,
   orchLoading,
   chatDetail,
@@ -218,6 +225,8 @@ export const ConversationThread: React.FC<ConversationThreadProps> = ({
   actionError,
   reportSavedTitle,
   onPickStarter,
+  onResolveApproval,
+  onRequestCommit,
   onApprovePlan,
   onCommitRun,
   onReworkRun,
@@ -229,11 +238,13 @@ export const ConversationThread: React.FC<ConversationThreadProps> = ({
   const [reworkFeedback, setReworkFeedback] = useState('');
 
   const scrollKey =
-    activeKind === 'orchestration'
-      ? `${orchDetail?.run.id}:${orchDetail?.run.status}:${orchDetail?.tasks.length}:${orchDetail?.events.length}`
-      : activeKind === 'chat'
-        ? `${chatDetail?.chat.id}:${chatDetail?.turns.length}:${chatDetail?.turns[chatDetail.turns.length - 1]?.answer?.length ?? 0}`
-        : 'new';
+    activeKind === 'session'
+      ? `${sessionDetail?.session.id}:${sessionDetail?.messages.length}:${sessionDetail?.messages[sessionDetail.messages.length - 1]?.content.length ?? 0}:${sessionDetail?.approvals.length}`
+      : activeKind === 'orchestration'
+        ? `${orchDetail?.run.id}:${orchDetail?.run.status}:${orchDetail?.tasks.length}:${orchDetail?.events.length}`
+        : activeKind === 'chat'
+          ? `${chatDetail?.chat.id}:${chatDetail?.turns.length}:${chatDetail?.turns[chatDetail.turns.length - 1]?.answer?.length ?? 0}`
+          : 'new';
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
@@ -297,7 +308,37 @@ export const ConversationThread: React.FC<ConversationThreadProps> = ({
     );
   }
 
-  // 2. 단일 AI 대화 스레드 (Antigravity / Codex)
+  // 1.5 통합 대화 세션 (Session / Message / Run / Task / Approval)
+  if (activeKind === 'session') {
+    if (sessionLoading && !sessionDetail) {
+      return (
+        <div className="flex min-h-0 flex-1 items-center justify-center text-[13px] text-[var(--fg-3)]">
+          <Loader2 size={16} className="mr-2 animate-spin" /> 대화 세션을 불러오는 중…
+        </div>
+      );
+    }
+    if (!sessionDetail) {
+      return (
+        <div className="flex min-h-0 flex-1 items-center justify-center text-[13px] text-[var(--fg-3)]">
+          대화 세션을 찾을 수 없습니다.
+        </div>
+      );
+    }
+    return (
+      <div className="min-h-0 flex-1 overflow-y-auto px-4 sm:px-6">
+        <AiSessionThread
+          detail={sessionDetail}
+          actionBusy={actionBusy}
+          actionError={actionError}
+          onResolveApproval={onResolveApproval}
+          onRequestCommit={onRequestCommit}
+        />
+        <div ref={bottomRef} className="h-4" />
+      </div>
+    );
+  }
+
+  // 2. 단일 AI 대화 스레드 (Antigravity / Codex · 레거시 호환)
   if (activeKind === 'chat') {
     if (chatLoading && !chatDetail) {
       return (

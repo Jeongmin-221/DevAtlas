@@ -67,10 +67,12 @@ export function registerOrchestrationRoutes(
     }
   });
 
-  // 전역 활성 오케스트레이션 + 최근 종료 결과 조회 (3D 오피스/월드맵 선박 실시간 동기화용)
+  // 전역 활성 오케스트레이션 + 대화 세션 개발 작업 + 최근 종료 결과 조회 (3D 오피스/월드맵 선박 실시간 동기화용)
   app.get('/api/v1/orchestrations/active', { preHandler: requireScope(core, 'read') }, async () => ({
     runs: core.orchestration.listActiveRuns(),
     recentFinished: core.orchestration.listRecentlyFinishedRuns(180),
+    sessionRuns: core.aiSessions.listActiveRobotRuns(),
+    recentFinishedSessionRuns: core.aiSessions.listRecentlyFinishedRobotRuns(180),
   }));
 
   // 프로젝트별 오케스트레이션 목록 + 실행 가능 상태

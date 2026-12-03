@@ -608,4 +608,136 @@ export const MIGRATIONS: Migration[] = [
       ALTER TABLE orchestration_runs ADD COLUMN title TEXT;
     `,
   },
+  {
+    version: 18,
+    name: 'ai_conversation_sessions_v1',
+    sql: `
+      CREATE TABLE IF NOT EXISTS ai_sessions (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        title TEXT NOT NULL,
+        mode TEXT NOT NULL DEFAULT 'auto' CHECK(mode IN ('auto', 'single')),
+        preferred_tool TEXT CHECK(preferred_tool IS NULL OR preferred_tool IN ('Codex', 'Claude Code', 'Antigravity')),
+        preferred_model TEXT,
+        provider_sessions_json TEXT NOT NULL DEFAULT '{}',
+        context_summary TEXT,
+        working_base_commit TEXT,
+        working_patch_text TEXT,
+        working_patch_truncated INTEGER NOT NULL DEFAULT 0,
+        working_changed_files_json TEXT NOT NULL DEFAULT '[]',
+        working_branch_name TEXT,
+        last_commit_sha TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_ai_sessions_project_updated
+        ON ai_sessions(project_id, updated_at DESC);
+
+      CREATE TABLE IF NOT EXISTS ai_messages (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL REFERENCES ai_sessions(id) ON DELETE CASCADE,
+        role TEXT NOT NULL CHECK(role IN ('user', 'assistant', 'system')),
+        content TEXT NOT NULL,
+        run_id TEXT,
+        metadata_json TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_ai_messages_session_created
+        ON ai_messages(session_id, created_at ASC);
+
+      CREATE TABLE IF NOT EXISTS ai_runs (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL REFERENCES ai_sessions(id) ON DELETE CASCADE,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        user_message_id TEXT NOT NULL REFERENCES ai_messages(id) ON DELETE CASCADE,
+        assistant_message_id TEXT,
+        request_id TEXT,
+        intent TEXT NOT NULL DEFAULT 'chat' CHECK(intent IN ('chat', 'project_explain', 'code_analysis', 'small_edit', 'dev_task', 'complex_dev', 'commit_request', 'rework')),
+        execution_mode TEXT NOT NULL DEFAULT 'direct_answer' CHECK(execution_mode IN ('direct_answer', 'readonly_research', 'single_worker', 'multi_agent', 'commit_flow')),
+        status TEXT NOT NULL DEFAULT 'queued' CHECK(status IN ('queued', 'routing', 'running', 'awaiting_approval', 'verifying', 'reviewing', 'completed', 'failed', 'cancelled')),
+        tool TEXT CHECK(tool IS NULL OR tool IN ('Codex', 'Claude Code', 'Antigravity')),
+        model TEXT,
+        is_write_operation INTEGER NOT NULL DEFAULT 0,
+        dispatches_robot INTEGER NOT NULL DEFAULT 0,
+        plan_json TEXT,
+        summary TEXT,
+        streaming_text TEXT,
+        changed_files_json TEXT NOT NULL DEFAULT '[]',
+        patch_text TEXT,
+        patch_truncated INTEGER NOT NULL DEFAULT 0,
+        base_commit TEXT,
+        verify_command TEXT,
+        verify_output TEXT,
+        review_verdict TEXT CHECK(review_verdict IS NULL OR review_verdict IN ('approved', 'changes_requested')),
+        review_summary TEXT,
+        error_message TEXT,
+        started_at TEXT,
+        finished_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_ai_runs_session_created
+        ON ai_runs(session_id, created_at ASC);
+      CREATE INDEX IF NOT EXISTS idx_ai_runs_project_status
+        ON ai_runs(project_id, status, updated_at DESC);
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_ai_runs_session_request
+        ON ai_runs(session_id, request_id)
+        WHERE request_id IS NOT NULL;
+
+      CREATE TABLE IF NOT EXISTS ai_tasks (
+        id TEXT PRIMARY KEY,
+        run_id TEXT NOT NULL REFERENCES ai_runs(id) ON DELETE CASCADE,
+        session_id TEXT NOT NULL REFERENCES ai_sessions(id) ON DELETE CASCADE,
+        task_key TEXT NOT NULL,
+        title TEXT NOT NULL,
+        role TEXT NOT NULL CHECK(role IN ('research', 'implement', 'test', 'review')),
+        tool TEXT NOT NULL CHECK(tool IN ('Codex', 'Claude Code', 'Antigravity')),
+        model TEXT,
+        prompt TEXT NOT NULL,
+        owned_paths_json TEXT NOT NULL DEFAULT '[]',
+        depends_on_json TEXT NOT NULL DEFAULT '[]',
+        status TEXT NOT NULL DEFAULT 'queued' CHECK(status IN ('queued', 'running', 'completed', 'failed', 'skipped', 'cancelled')),
+        summary TEXT,
+        error_message TEXT,
+        changed_files_json TEXT NOT NULL DEFAULT '[]',
+        patch_text TEXT,
+        started_at TEXT,
+        finished_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_ai_tasks_run_created
+        ON ai_tasks(run_id, created_at ASC);
+
+      CREATE TABLE IF NOT EXISTS ai_approvals (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL REFERENCES ai_sessions(id) ON DELETE CASCADE,
+        run_id TEXT NOT NULL REFERENCES ai_runs(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL CHECK(kind IN ('plan_execution', 'git_commit')),
+        status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'approved', 'rejected', 'superseded', 'expired')),
+        title TEXT NOT NULL,
+        summary TEXT NOT NULL,
+        payload_json TEXT NOT NULL DEFAULT '{}',
+        decision_note TEXT,
+        resolved_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_ai_approvals_session_status
+        ON ai_approvals(session_id, status, created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS ai_run_events (
+        id TEXT PRIMARY KEY,
+        run_id TEXT NOT NULL REFERENCES ai_runs(id) ON DELETE CASCADE,
+        session_id TEXT NOT NULL REFERENCES ai_sessions(id) ON DELETE CASCADE,
+        task_id TEXT,
+        level TEXT NOT NULL DEFAULT 'info' CHECK(level IN ('info', 'warn', 'error', 'success')),
+        phase TEXT NOT NULL,
+        message TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_ai_run_events_run_created
+        ON ai_run_events(run_id, created_at ASC);
+    `,
+  },
 ];

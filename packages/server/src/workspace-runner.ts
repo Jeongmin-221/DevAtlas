@@ -1,5 +1,5 @@
 import { execFile, spawn } from 'node:child_process';
-import { open, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { access, copyFile, open, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { constants, existsSync, readFileSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -335,14 +335,33 @@ async function runIsolated(
 }
 
 
-async function runCodex(ctx: IsolatedRun, authHome: string, codexBin = OFFICIAL_CODEX_BIN): Promise<string> {
+async function runCodex(
+  ctx: IsolatedRun,
+  authHome: string,
+  codexBin = OFFICIAL_CODEX_BIN,
+): Promise<{ summary: string; cliSessionId: string | null }> {
   const { temp, checkout, root } = ctx;
   const runtime = path.join(temp, 'runtime');
   await mkdir(runtime, { mode: 0o700 });
+
+  // CODEX_HOME이 읽기 전용(ProtectHome=read-only 등)인 환경에서도 안전하게 실행되도록
+  // 쓰기 가능 여부를 확인하고, 읽기 전용이면 temp 내 격리 codex-home으로 auth.json만 복사한다.
+  let effectiveCodexHome = authHome;
+  let codexHomeWritable = false;
+  try {
+    await access(authHome, constants.W_OK);
+    codexHomeWritable = true;
+  } catch {
+    const tempCodexHome = path.join(temp, 'codex-home');
+    await mkdir(tempCodexHome, { mode: 0o700 });
+    await copyFile(path.join(authHome, 'auth.json'), path.join(tempCodexHome, 'auth.json'));
+    effectiveCodexHome = tempCodexHome;
+  }
+
   const env = {
     PATH: '/usr/local/bin:/usr/bin:/bin',
     HOME: temp,
-    CODEX_HOME: authHome,
+    CODEX_HOME: effectiveCodexHome,
     XDG_RUNTIME_DIR: runtime,
   };
   const permissions = ctx.readOnly
@@ -361,37 +380,65 @@ async function runCodex(ctx: IsolatedRun, authHome: string, codexBin = OFFICIAL_
   try {
     await exec(codexBin, [...policy, 'sandbox', '-P', 'devatlas', '--', '/bin/sh', '-eu', '-c',
       ctx.readOnly
-        ? 'test ! -w .git/config; test ! -r "$1"; test ! -e "$2"; test ! -r "$3"'
-        : 'test -w .; test ! -w .git/config; test ! -r "$1"; test ! -e "$2"; test ! -r "$3"',
-      'workspace-sandbox-check', path.join(authHome, 'auth.json'), root, `/proc/${process.pid}/environ`,
+        ? 'test ! -w .git/config; test ! -r "$1"; test ! -r "$2"; test ! -e "$3"; test ! -r "$4"'
+        : 'test -w .; test ! -w .git/config; test ! -r "$1"; test ! -r "$2"; test ! -e "$3"; test ! -r "$4"',
+      'workspace-sandbox-check',
+      path.join(authHome, 'auth.json'),
+      path.join(effectiveCodexHome, 'auth.json'),
+      root,
+      `/proc/${process.pid}/environ`,
     ], { cwd: checkout, env, timeout: 15_000, maxBuffer: maxOutput });
   } catch {
     throw new Error('Codex 샌드박스 격리 검사를 통과하지 못했습니다.');
   }
-  if (ctx.onUpdate) return runCodexConversation(ctx, env, policy, codexBin);
+  const validResumeId =
+    codexHomeWritable &&
+    typeof ctx.resumeSessionId === 'string' &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(ctx.resumeSessionId.trim())
+      ? ctx.resumeSessionId.trim()
+      : null;
+
+  if (ctx.onUpdate) {
+    return runCodexConversation(ctx, env, policy, codexBin, codexHomeWritable ? validResumeId : null, codexHomeWritable);
+  }
   const result = path.join(temp, 'result');
   await mkdir(result, { mode: 0o700 });
-  const args = [
-    ...policy, 'exec', '--strict-config', '--ephemeral', '--ignore-user-config', '--ignore-rules',
-    '-o', path.join(result, 'message'), '-',
-  ];
-  const updates = await runJson(codexBin, [...args.slice(0, -1), '--json', '-'], ctx, env, 'Codex');
+  const baseExecArgs = validResumeId
+    ? [...policy, 'exec', 'resume', '--strict-config', '--ignore-user-config', '--ignore-rules', '--json', '-o', path.join(result, 'message'), validResumeId, '-']
+    : [...policy, 'exec', '--strict-config', ...(codexHomeWritable ? [] : ['--ephemeral']), '--ignore-user-config', '--ignore-rules', '--json', '-o', path.join(result, 'message'), '-'];
+
+  let runOut: { summary: string; cliSessionId: string | null };
+  try {
+    runOut = await runJson(codexBin, baseExecArgs, ctx, env, 'Codex');
+  } catch (err) {
+    if (validResumeId && !(err instanceof QuotaExceededError) && !(err instanceof RunCancelledError)) {
+      const freshArgs = [
+        ...policy, 'exec', '--strict-config', '--ignore-user-config', '--ignore-rules', '--json',
+        '-o', path.join(result, 'message'), '-',
+      ];
+      runOut = await runJson(codexBin, freshArgs, ctx, env, 'Codex');
+    } else {
+      throw err;
+    }
+  }
   const output = await open(path.join(result, 'message'), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
 
   try {
     if (!(await output.stat()).isFile()) throw new Error('Codex 결과 파일을 읽을 수 없습니다.');
     const buffer = Buffer.alloc(maxOutput);
     const { bytesRead } = await output.read(buffer, 0, buffer.length);
-    return buffer.subarray(0, bytesRead).toString('utf8') || updates;
+    return {
+      summary: buffer.subarray(0, bytesRead).toString('utf8') || runOut.summary,
+      cliSessionId: codexHomeWritable ? (runOut.cliSessionId ?? validResumeId) : null,
+    };
   } finally {
     await output.close();
   }
-
 }
 
 async function runJson(
   command: string, args: string[], ctx: IsolatedRun, env: NodeJS.ProcessEnv, tool: WorkspaceTool,
-): Promise<string> {
+): Promise<{ summary: string; cliSessionId: string | null }> {
   return new Promise((resolve, reject) => {
     if (ctx.signal?.aborted) {
       reject(new RunCancelledError());
@@ -401,6 +448,7 @@ async function runJson(
       cwd: ctx.checkout, env, stdio: ['pipe', 'pipe', 'pipe'], timeout: 15 * 60_000, killSignal: 'SIGKILL',
     });
     let text = '';
+    let cliSessionId: string | null = null;
     let stderrText = '';
     let failed = false;
     let failureDetail = '';
@@ -429,6 +477,9 @@ async function runJson(
       if (!line.startsWith('{') || line.length > 1024 * 1024) return;
       try {
         const event = JSON.parse(line);
+        if (event.type === 'thread.started' && typeof event.thread_id === 'string' && event.thread_id.trim()) {
+          cliSessionId = event.thread_id.trim();
+        }
         if (event.type === 'turn.failed' || event.type === 'error') {
           failed = true;
           const msg = event.error?.message ?? event.message;
@@ -454,7 +505,7 @@ async function runJson(
         return;
       }
       if (code === 0 && !failed) {
-        resolve(text);
+        resolve({ summary: text, cliSessionId });
         return;
       }
       const diag = sanitizeSensitiveOutput(`${failureDetail} ${stderrText}`.trim());
@@ -473,7 +524,14 @@ async function runJson(
   });
 }
 
-function runCodexConversation(ctx: IsolatedRun, env: NodeJS.ProcessEnv, policy: string[], codexBin = OFFICIAL_CODEX_BIN): Promise<string> {
+function runCodexConversation(
+  ctx: IsolatedRun,
+  env: NodeJS.ProcessEnv,
+  policy: string[],
+  codexBin = OFFICIAL_CODEX_BIN,
+  resumeThreadId: string | null = null,
+  persistThread = false,
+): Promise<{ summary: string; cliSessionId: string | null }> {
   return new Promise((resolve, reject) => {
     if (ctx.signal?.aborted) {
       reject(new RunCancelledError());
@@ -486,6 +544,7 @@ function runCodexConversation(ctx: IsolatedRun, env: NodeJS.ProcessEnv, policy: 
     let completed = false;
     let cancelled = false;
     let threadId: string | undefined;
+    let triedResume = false;
     let bytes = 0;
     let stopTimer: ReturnType<typeof setTimeout> | undefined;
     const messages = new Map<string, string>();
@@ -507,6 +566,11 @@ function runCodexConversation(ctx: IsolatedRun, env: NodeJS.ProcessEnv, policy: 
     const send = (frame: Record<string, unknown>) => {
       if (!child.stdin.destroyed && !child.stdin.writableEnded) child.stdin.write(JSON.stringify(frame) + '\n');
     };
+    const startFreshThread = () => {
+      send({ id: 2, method: 'thread/start', params: {
+        cwd: ctx.checkout, ephemeral: !persistThread, permissions: 'devatlas', approvalPolicy: 'never', serviceName: 'devatlas',
+      } });
+    };
     child.stdin.on('error', () => finish(new Error('Codex 입력 연결이 종료되었습니다.')));
     child.stdout.on('data', (data: Buffer) => {
       bytes += data.length;
@@ -520,16 +584,31 @@ function runCodexConversation(ctx: IsolatedRun, env: NodeJS.ProcessEnv, policy: 
         if (event.method && event.id !== undefined) {
           send({ id: event.id, error: { code: -32601, message: 'This workspace does not accept approval requests.' } });
         } else if (event.error && event.id !== undefined) {
+          if (event.id === 2 && triedResume) {
+            triedResume = false;
+            startFreshThread();
+            return;
+          }
           finish(new Error('Codex 세션을 시작하지 못했습니다. 홈서버 인증과 권한 설정을 확인해 주세요.'));
         } else if (event.id === 1) {
           send({ method: 'initialized', params: {} });
-          send({ id: 2, method: 'thread/start', params: {
-            cwd: ctx.checkout, ephemeral: true, permissions: 'devatlas', approvalPolicy: 'never', serviceName: 'devatlas',
-          } });
+          if (resumeThreadId) {
+            triedResume = true;
+            send({ id: 2, method: 'thread/resume', params: {
+              threadId: resumeThreadId, cwd: ctx.checkout, permissions: 'devatlas', approvalPolicy: 'never',
+            } });
+          } else {
+            startFreshThread();
+          }
         } else if (event.id === 2) {
           const profile = event.result?.activePermissionProfile?.id;
           const id = event.result?.thread?.id;
           if (profile !== 'devatlas' || event.result?.approvalPolicy !== 'never' || typeof id !== 'string') {
+            if (triedResume) {
+              triedResume = false;
+              startFreshThread();
+              return;
+            }
             finish(new Error('Codex 작업에 요청한 격리 권한을 적용하지 못했습니다.'));
             return;
           }
@@ -564,7 +643,7 @@ function runCodexConversation(ctx: IsolatedRun, env: NodeJS.ProcessEnv, policy: 
       clearTimeout(stopTimer);
       if (cancelled) reject(new RunCancelledError());
       else if (failure) reject(failure);
-      else if (completed) resolve(combined());
+      else if (completed) resolve({ summary: combined(), cliSessionId: persistThread ? (threadId ?? null) : null });
       else reject(new Error('Codex 작업이 중단되었거나 실행 시간을 초과했습니다.'));
     });
     send({ id: 1, method: 'initialize', params: {
@@ -576,7 +655,7 @@ function runCodexConversation(ctx: IsolatedRun, env: NodeJS.ProcessEnv, policy: 
 async function runClaudeCode(
   ctx: IsolatedRun,
   cfg: { bin: string; configDir: string },
-): Promise<string> {
+): Promise<{ summary: string; cliSessionId: string | null }> {
   const { temp, checkout } = ctx;
   const runtime = path.join(temp, 'runtime');
   await mkdir(runtime, { mode: 0o700 });
@@ -587,6 +666,11 @@ async function runClaudeCode(
     XDG_RUNTIME_DIR: runtime,
     CLAUDE_CONFIG_DIR: cfg.configDir,
   };
+  const validResumeId =
+    typeof ctx.resumeSessionId === 'string' &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(ctx.resumeSessionId.trim())
+      ? ctx.resumeSessionId.trim()
+      : null;
 
   return new Promise((resolve, reject) => {
     if (ctx.signal?.aborted) {
@@ -595,6 +679,7 @@ async function runClaudeCode(
     }
     const args = [
       '-p',
+      ...(validResumeId ? ['--resume', validResumeId] : []),
       ...(ctx.model ? ['--model', ctx.model] : []),
       '--output-format', 'stream-json',
       '--verbose',
@@ -609,6 +694,7 @@ async function runClaudeCode(
     });
     let text = '';
     let resultText = '';
+    let cliSessionId: string | null = validResumeId;
     let stderrText = '';
     let failed = false;
     let cancelled = false;
@@ -637,6 +723,9 @@ async function runClaudeCode(
       if (!line.startsWith('{') || line.length > 1024 * 1024) return;
       try {
         const event = JSON.parse(line) as Record<string, unknown>;
+        if (typeof event.session_id === 'string' && event.session_id.trim()) {
+          cliSessionId = event.session_id.trim();
+        }
         if (event.type === 'assistant' && event.message && typeof event.message === 'object') {
           const content = (event.message as { content?: unknown[] }).content;
           if (Array.isArray(content)) {
@@ -672,7 +761,7 @@ async function runClaudeCode(
         return;
       }
       if (code === 0 && !failed) {
-        resolve(resultText || text);
+        resolve({ summary: resultText || text, cliSessionId });
         return;
       }
       const diag = sanitizeSensitiveOutput(`${resultText} ${stderrText}`.trim());
@@ -951,8 +1040,8 @@ export async function verifyPatchesInIsolation(input: VerifyPatchesInput): Promi
  * 대상 저장소의 작업 트리를 건드리지 않고 새 로컬 브랜치(devatlas/orch-...)에만 커밋한다 (원격 Push 금지).
  */
 export async function commitIntegratedPatchToBranch(input: CommitPatchInput): Promise<CommitPatchResult> {
-  if (!/^devatlas\/orch-[a-z0-9._-]+$/i.test(input.branchName)) {
-    throw new Error('허용되지 않은 오케스트레이션 브랜치 이름입니다.');
+  if (!/^devatlas\/(?:orch|sess)-[a-z0-9._-]+$/i.test(input.branchName)) {
+    throw new Error('허용되지 않은 DevAtlas 작업 브랜치 이름입니다.');
   }
   if (!input.patch.trim()) {
     throw new Error('커밋할 변경 패치가 없습니다.');

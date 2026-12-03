@@ -1014,6 +1014,214 @@ export const WorkspaceChatTurnSchema = z.object({
 });
 export type WorkspaceChatTurn = z.infer<typeof WorkspaceChatTurnSchema>;
 
+// --- Unified Conversation-First AI Workspace Sessions (Session / Message / Run / Task / Approval) ---
+export const AiSessionModeSchema = z.enum(['auto', 'single']);
+export type AiSessionMode = z.infer<typeof AiSessionModeSchema>;
+
+export const AiProviderResumeModeSchema = z.enum(['cli_native', 'context_replay']);
+export type AiProviderResumeMode = z.infer<typeof AiProviderResumeModeSchema>;
+
+export const AiProviderSessionStateSchema = z.object({
+  cliSessionId: z.string().nullable(),
+  resumeMode: AiProviderResumeModeSchema,
+  updatedAt: z.string(),
+});
+export type AiProviderSessionState = z.infer<typeof AiProviderSessionStateSchema>;
+
+export const AiRunIntentSchema = z.enum([
+  'chat',
+  'project_explain',
+  'code_analysis',
+  'small_edit',
+  'dev_task',
+  'complex_dev',
+  'commit_request',
+  'rework',
+]);
+export type AiRunIntent = z.infer<typeof AiRunIntentSchema>;
+
+export const AiExecutionModeSchema = z.enum([
+  'direct_answer',
+  'readonly_research',
+  'single_worker',
+  'multi_agent',
+  'commit_flow',
+]);
+export type AiExecutionMode = z.infer<typeof AiExecutionModeSchema>;
+
+export const AiRunStatusSchema = z.enum([
+  'queued',
+  'routing',
+  'running',
+  'awaiting_approval',
+  'verifying',
+  'reviewing',
+  'completed',
+  'failed',
+  'cancelled',
+]);
+export type AiRunStatus = z.infer<typeof AiRunStatusSchema>;
+
+export const AiApprovalKindSchema = z.enum(['plan_execution', 'git_commit']);
+export type AiApprovalKind = z.infer<typeof AiApprovalKindSchema>;
+
+export const AiApprovalStatusSchema = z.enum(['pending', 'approved', 'rejected', 'superseded', 'expired']);
+export type AiApprovalStatus = z.infer<typeof AiApprovalStatusSchema>;
+
+export const AiMessageRoleSchema = z.enum(['user', 'assistant', 'system']);
+export type AiMessageRole = z.infer<typeof AiMessageRoleSchema>;
+
+export const AiSessionSchema = z.object({
+  id: z.string(),
+  projectId: z.string(),
+  title: z.string(),
+  mode: AiSessionModeSchema,
+  preferredTool: OrchestrationToolSchema.nullable().default(null),
+  preferredModel: z.string().nullable().default(null),
+  providerSessions: z.record(z.string(), AiProviderSessionStateSchema).default({}),
+  contextSummary: z.string().nullable().default(null),
+  workingBaseCommit: z.string().nullable().default(null),
+  hasWorkingPatch: z.boolean().default(false),
+  workingPatchTruncated: z.boolean().default(false),
+  workingChangedFiles: z.array(z.string()).default([]),
+  workingBranchName: z.string().nullable().default(null),
+  lastCommitSha: z.string().nullable().default(null),
+  latestRunStatus: AiRunStatusSchema.nullable().default(null),
+  activeRunCount: z.number().int().nonnegative().default(0),
+  queuedRunCount: z.number().int().nonnegative().default(0),
+  pendingApprovalCount: z.number().int().nonnegative().default(0),
+  messageCount: z.number().int().nonnegative().default(0),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type AiSession = z.infer<typeof AiSessionSchema>;
+
+export const AiMessageSchema = z.object({
+  id: z.string(),
+  sessionId: z.string(),
+  role: AiMessageRoleSchema,
+  content: z.string(),
+  runId: z.string().nullable().default(null),
+  metadata: z.record(z.string(), z.unknown()).default({}),
+  createdAt: z.string(),
+});
+export type AiMessage = z.infer<typeof AiMessageSchema>;
+
+export const AiRunSchema = z.object({
+  id: z.string(),
+  sessionId: z.string(),
+  projectId: z.string(),
+  userMessageId: z.string(),
+  assistantMessageId: z.string().nullable().default(null),
+  requestId: z.string().nullable().default(null),
+  intent: AiRunIntentSchema,
+  executionMode: AiExecutionModeSchema,
+  status: AiRunStatusSchema,
+  tool: OrchestrationToolSchema.nullable().default(null),
+  model: z.string().nullable().default(null),
+  isWriteOperation: z.boolean().default(false),
+  dispatchesRobot: z.boolean().default(false),
+  plan: OrchestrationPlanSchema.nullable().default(null),
+  summary: z.string().nullable().default(null),
+  streamingText: z.string().nullable().default(null),
+  changedFiles: z.array(z.string()).default([]),
+  hasPatch: z.boolean().default(false),
+  patchTruncated: z.boolean().default(false),
+  baseCommit: z.string().nullable().default(null),
+  verifyCommand: z.string().nullable().default(null),
+  verifyOutput: z.string().nullable().default(null),
+  reviewVerdict: OrchestrationReviewVerdictSchema.nullable().default(null),
+  reviewSummary: z.string().nullable().default(null),
+  errorMessage: z.string().nullable().default(null),
+  startedAt: z.string().nullable().default(null),
+  finishedAt: z.string().nullable().default(null),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type AiRun = z.infer<typeof AiRunSchema>;
+
+export const AiTaskSchema = z.object({
+  id: z.string(),
+  runId: z.string(),
+  sessionId: z.string(),
+  taskKey: z.string(),
+  title: z.string(),
+  role: OrchestrationTaskRoleSchema,
+  tool: OrchestrationToolSchema,
+  model: z.string().nullable().default(null),
+  prompt: z.string(),
+  ownedPaths: z.array(z.string()).default([]),
+  dependsOn: z.array(z.string()).default([]),
+  status: OrchestrationTaskStatusSchema,
+  summary: z.string().nullable().default(null),
+  errorMessage: z.string().nullable().default(null),
+  changedFiles: z.array(z.string()).default([]),
+  hasPatch: z.boolean().default(false),
+  startedAt: z.string().nullable().default(null),
+  finishedAt: z.string().nullable().default(null),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type AiTask = z.infer<typeof AiTaskSchema>;
+
+export const AiApprovalSchema = z.object({
+  id: z.string(),
+  sessionId: z.string(),
+  runId: z.string(),
+  kind: AiApprovalKindSchema,
+  status: AiApprovalStatusSchema,
+  title: z.string(),
+  summary: z.string(),
+  payload: z.record(z.string(), z.unknown()).default({}),
+  decisionNote: z.string().nullable().default(null),
+  resolvedAt: z.string().nullable().default(null),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type AiApproval = z.infer<typeof AiApprovalSchema>;
+
+export const AiRunEventSchema = z.object({
+  id: z.string(),
+  runId: z.string(),
+  sessionId: z.string(),
+  taskId: z.string().nullable().default(null),
+  level: OrchestrationEventLevelSchema,
+  phase: z.string(),
+  message: z.string(),
+  createdAt: z.string(),
+});
+export type AiRunEvent = z.infer<typeof AiRunEventSchema>;
+
+export const CreateAiSessionInputSchema = z.object({
+  title: z.string().trim().min(1).max(200).optional(),
+  mode: AiSessionModeSchema.default('auto'),
+  preferredTool: OrchestrationToolSchema.nullable().optional(),
+  preferredModel: z.string().trim().min(1).max(120).nullable().optional(),
+});
+export type CreateAiSessionInput = z.infer<typeof CreateAiSessionInputSchema>;
+
+export const SendAiMessageInputSchema = z.object({
+  content: z.string().trim().min(1).max(12000),
+  requestId: z.string().trim().min(1).max(120).optional(),
+  mode: AiSessionModeSchema.optional(),
+  tool: OrchestrationToolSchema.optional(),
+  model: z.string().trim().min(1).max(120).optional(),
+  verifyCommand: z.string().trim().max(300).optional(),
+});
+export type SendAiMessageInput = z.infer<typeof SendAiMessageInputSchema>;
+
+export const RenameAiSessionInputSchema = z.object({
+  title: z.string().trim().min(1).max(200),
+});
+export type RenameAiSessionInput = z.infer<typeof RenameAiSessionInputSchema>;
+
+export const ResolveAiApprovalInputSchema = z.object({
+  decision: z.enum(['approve', 'reject']),
+  note: z.string().trim().max(2000).optional(),
+  commitMessage: z.string().trim().max(500).optional(),
+});
+export type ResolveAiApprovalInput = z.infer<typeof ResolveAiApprovalInputSchema>;
+
 // --- Per-Device Authentication ---
 export const DeviceRoleSchema = z.enum(['admin', 'member']);
 export type DeviceRole = z.infer<typeof DeviceRoleSchema>;

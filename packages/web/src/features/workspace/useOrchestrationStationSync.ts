@@ -1,7 +1,13 @@
 import { useEffect, useRef } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import type { OrchestrationRun, OrchestrationTask, OrchestrationTaskStatus, WorkspaceChat } from '@devatlas/shared';
-import { api, type RecentFinishedOrchestration, type WorkspaceRun } from '../../api/client';
+import {
+  api,
+  type ActiveSessionRobotRun,
+  type RecentFinishedOrchestration,
+  type RecentFinishedSessionRobotRun,
+  type WorkspaceRun,
+} from '../../api/client';
 import { useStationStore } from './station-store';
 
 export type StationDepartureResolution =
@@ -31,7 +37,34 @@ export function resolveStationDeparture(
   activeRuns: ReadonlyArray<{ run: OrchestrationRun; tasks: OrchestrationTask[] }>,
   recentFinished: ReadonlyArray<RecentFinishedOrchestration>,
   chats: ReadonlyArray<WorkspaceChat> = [],
+  activeSessionRuns: ReadonlyArray<ActiveSessionRobotRun> = [],
+  recentFinishedSessionRuns: ReadonlyArray<RecentFinishedSessionRobotRun> = [],
 ): StationDepartureResolution {
+  if (oldKey.startsWith('sess:')) {
+    const parts = oldKey.split(':');
+    const runId = parts[2];
+    const taskId = parts[3];
+    if (!runId) return { action: 'remove' };
+    const activeEntry = activeSessionRuns.find((entry) => entry.run.id === runId);
+    if (activeEntry) {
+      if (!taskId) return { action: 'remove' };
+      const task = activeEntry.tasks.find((t) => t.id === taskId);
+      if (!task) return { action: 'remove' };
+      const mapped = mapTaskFinalStatus(task.status);
+      return mapped ? { action: 'update', status: mapped } : { action: 'remove' };
+    }
+    const finished = recentFinishedSessionRuns.find((entry) => entry.id === runId);
+    if (finished) {
+      if (taskId) {
+        const task = finished.tasks.find((t) => t.id === taskId);
+        const mapped = task ? mapTaskFinalStatus(task.status) : null;
+        if (mapped) return { action: 'update', status: mapped };
+      }
+      return { action: 'update', status: mapRunFinalStatus(finished.status) };
+    }
+    return { action: 'remove' };
+  }
+
   if (oldKey.startsWith('chat:')) {
     const chatId = oldKey.slice('chat:'.length);
     const chat = chats.find((c) => c.id === chatId);
@@ -90,7 +123,7 @@ export function useOrchestrationStationSync(enabled: boolean): void {
     queryFn: () => api.orchestration.listActive(),
     enabled,
     refetchInterval: (query) => {
-      const count = query.state.data?.runs?.length ?? 0;
+      const count = (query.state.data?.runs?.length ?? 0) + (query.state.data?.sessionRuns?.length ?? 0);
       return count > 0 ? 3000 : 10000;
     },
     staleTime: 2000,
@@ -113,6 +146,8 @@ export function useOrchestrationStationSync(enabled: boolean): void {
     const store = useStationStore.getState();
     const currentKeys = new Set<string>();
     const recentFinished = data.recentFinished ?? [];
+    const sessionRuns = data.sessionRuns ?? [];
+    const recentFinishedSessionRuns = data.recentFinishedSessionRuns ?? [];
     const chats = sessionsData?.chats ?? [];
 
     for (const { run, tasks } of data.runs) {
@@ -158,7 +193,35 @@ export function useOrchestrationStationSync(enabled: boolean): void {
       }
     }
 
-    // 실행 중인 단일 AI 대화(Antigravity / Codex)도 작업 로봇 파견 연출에 연동
+    // 실제 개발 작업(dispatchesRobot = true)만 작업 로봇 파견 연출에 연동 (단순 대화·질문은 제외)
+    for (const { run, sessionTitle, tasks } of sessionRuns) {
+      const activeTasks = tasks.filter((t) => t.status === 'running' || t.status === 'queued');
+      if (activeTasks.length > 0) {
+        for (const task of activeTasks) {
+          const key = `sess:${run.sessionId}:${run.id}:${task.id}`;
+          currentKeys.add(key);
+          store.upsertRun({
+            sessionId: key,
+            projectId: run.projectId,
+            title: `[${task.taskKey}] ${task.title}`,
+            tool: task.tool,
+            status: task.status === 'running' ? 'running' : 'queued',
+          });
+        }
+      } else if (run.tool) {
+        const key = `sess:${run.sessionId}:${run.id}`;
+        currentKeys.add(key);
+        store.upsertRun({
+          sessionId: key,
+          projectId: run.projectId,
+          title: sessionTitle.slice(0, 36),
+          tool: run.tool,
+          status: run.status === 'queued' ? 'queued' : 'running',
+        });
+      }
+    }
+
+    // 실행 중인 레거시 단일 AI 대화도 호환 유지
     for (const chat of chats) {
       if (chat.latestStatus !== 'queued' && chat.latestStatus !== 'running') continue;
       const key = `chat:${chat.id}`;
@@ -177,7 +240,14 @@ export function useOrchestrationStationSync(enabled: boolean): void {
       if (!currentKeys.has(oldKey)) {
         const existing = store.runs[oldKey];
         if (!existing) continue;
-        const resolution = resolveStationDeparture(oldKey, data.runs, recentFinished, chats);
+        const resolution = resolveStationDeparture(
+          oldKey,
+          data.runs,
+          recentFinished,
+          chats,
+          sessionRuns,
+          recentFinishedSessionRuns,
+        );
         if (resolution.action === 'update') {
           store.upsertRun({ ...existing, status: resolution.status });
         } else {

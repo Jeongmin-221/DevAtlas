@@ -1,7 +1,7 @@
 import type { SettingsSection, WorkspaceView } from '../stores/workspace';
 
 export type WorkspaceSessionRouteRef = {
-  kind: 'orchestration' | 'chat';
+  kind: 'session' | 'orchestration' | 'chat';
   id: string;
 };
 
@@ -111,6 +111,7 @@ export function parseAppUrl(pathname: string, search = ''): ParsedRoute {
 
   // /workspace
   // /workspace/:projectSlug
+  // /workspace/:projectSlug/sessions/:sessionId
   // /workspace/:projectSlug/orchestrations/:runId
   // /workspace/:projectSlug/chats/:chatId
   if (s0 === 'workspace') {
@@ -123,12 +124,12 @@ export function parseAppUrl(pathname: string, search = ''): ParsedRoute {
         workspaceProjectSlug: s1,
       });
     }
-    if (segments.length === 4 && s1 && s3 && (s2 === 'orchestrations' || s2 === 'chats')) {
+    if (segments.length === 4 && s1 && s3 && (s2 === 'sessions' || s2 === 'orchestrations' || s2 === 'chats')) {
       return baseRoute({
         workspaceOpen: true,
         workspaceProjectSlug: s1,
         workspaceSession: {
-          kind: s2 === 'orchestrations' ? 'orchestration' : 'chat',
+          kind: s2 === 'sessions' ? 'session' : s2 === 'orchestrations' ? 'orchestration' : 'chat',
           id: s3,
         },
       });
@@ -274,7 +275,12 @@ export function formatAppRoute(state: RouteStateSnapshot): string {
     if (!state.workspaceProjectSlug) return '/workspace';
     const base = `/workspace/${encodeSeg(state.workspaceProjectSlug)}`;
     if (state.workspaceSession) {
-      const seg = state.workspaceSession.kind === 'orchestration' ? 'orchestrations' : 'chats';
+      const seg =
+        state.workspaceSession.kind === 'session'
+          ? 'sessions'
+          : state.workspaceSession.kind === 'orchestration'
+            ? 'orchestrations'
+            : 'chats';
       return `${base}/${seg}/${encodeSeg(state.workspaceSession.id)}`;
     }
     return base;
