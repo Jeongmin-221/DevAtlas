@@ -33,6 +33,9 @@ describe('DevAtlas end-to-end dogfooding & single-server SPA serving', () => {
       artifactsDir: path.join(dataDir, 'projects'), projectsBaseDir: null, authMode: 'disabled',
     });
     const app = await createServerApp(core);
+    const { code } = core.devices.createEnrollmentCode({ label: 'Dogfood Test', role: 'admin', createdBy: 'test' });
+    const enrolled = core.devices.enrollWithCode({ code, name: 'Dogfood Test' });
+    const headers = { cookie: `devatlas_device=${enrolled.deviceToken}` };
     try {
       for (const [slug, name, config] of [
         ['arena', 'Original Arena', { solarGroup: 'arena', solarGroupName: 'minecraft shorts' }],
@@ -41,10 +44,10 @@ describe('DevAtlas end-to-end dogfooding & single-server SPA serving', () => {
         ['hidden', 'Hidden', { hideFromSolarSystem: true }],
         ['solo', 'Solo', {}],
       ] as const) {
-        const registered = await app.inject({ method: 'POST', url: '/api/v1/projects', payload: { slug, name, config, rootPath: dataDir } });
+        const registered = await app.inject({ method: 'POST', url: '/api/v1/projects', headers, payload: { slug, name, config, rootPath: dataDir } });
         expect(registered.statusCode).toBe(201);
       }
-      const display = await app.inject({ method: 'GET', url: '/api/v1/solar-system' });
+      const display = await app.inject({ method: 'GET', url: '/api/v1/solar-system', headers });
       expect(display.statusCode).toBe(200);
       const planets = display.json<{ planets: SolarDisplayPlanet[] }>().planets;
       expect(planets.map((p) => p.project.name).sort()).toEqual(['Solo', 'minecraft shorts']);
@@ -54,10 +57,10 @@ describe('DevAtlas end-to-end dogfooding & single-server SPA serving', () => {
       });
       expect(group?.members?.[0]?.project.name).toBe('Original Arena');
       expect(group?.members?.map((member) => member.project.slug).sort()).toEqual(['arena', 'library', 'server']);
-      const raw = await app.inject({ method: 'GET', url: '/api/v1/solar-system?view=projects' });
+      const raw = await app.inject({ method: 'GET', url: '/api/v1/solar-system?view=projects', headers });
       expect(raw.statusCode).toBe(200);
       expect(raw.json().planets).toHaveLength(5);
-      const projects = await app.inject({ method: 'GET', url: '/api/v1/projects' });
+      const projects = await app.inject({ method: 'GET', url: '/api/v1/projects', headers });
       expect(projects.json().projects).toHaveLength(5);
     } finally {
       await app.close();
