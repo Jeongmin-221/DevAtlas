@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
@@ -48,18 +48,25 @@ import { createSceneLighting } from './scene-lighting';
 import {
   buildCodeCityLayout,
   buildCodeCityScene,
+  edgeRelation,
   resolveCodeCityConnections,
+  toFileCanonicalKey,
+  type CityLink,
   type BuildingConnection,
   type CodeBuildingSpot,
   type CodeCityScene,
   type CodeDistrict,
   type CodePick,
+  type CodeRoleResolver,
+  CONNECTION_RELATION_META,
   shortDistrictName,
   spotRole,
 } from './code-city';
+import { analyzedRole, buildCodeInsight, type CodeInsight, type SymbolInfo } from './code-insight';
+import { FeatureFilter, FileDataFlow, RelationLegend, RoleEvidence, SymbolExplorer } from './CodeInsightSections';
 import { buildStreetMesh } from './map-scene';
 import { readStoredTimeOfDayMode, TIME_OF_DAY_STORAGE_KEY, type TimeOfDayMode } from '../code-world/world-environment';
-import { CODE_ROLES, CODE_ROLE_META, type CodeRole } from '../code-world/code-role';
+import { CODE_ROLES, CODE_ROLE_META, UNCLASSIFIED_META, classifyCodeRole, type CodeRole } from '../code-world/code-role';
 
 type GraphicsQuality = 'high' | 'mobile';
 
@@ -188,7 +195,15 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
   const [focusDistrict, setFocusDistrict] = useState<string | null>(null);
   /** 범례에서 고른 역할 지구 (그 역할 건물만 밝게) */
   const [focusRole, setFocusRole] = useState<CodeRole | null>(null);
-  useEffect(() => setFocusRole(null), [analysisId]);
+  /** 기능 축 선택 (로그인 등): 관련 건물 · 관계만 강조 */
+  const [focusFeature, setFocusFeature] = useState<string | null>(null);
+  /** 함수 · 클래스 선택: 호출 대상 · 호출자 탐색 */
+  const [focusSymbol, setFocusSymbol] = useState<string | null>(null);
+  useEffect(() => {
+    setFocusRole(null);
+    setFocusFeature(null);
+    setFocusSymbol(null);
+  }, [analysisId]);
   const [districtLabels, setDistrictLabels] = useState<Array<{ key: string; name: string; title: string; role: CodeRole; color: string; x: number; y: number }>>([]);
   const [portLabel, setPortLabel] = useState<{ label: string; title: string; x: number; y: number } | null>(null);
 
@@ -235,9 +250,11 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
       else if (showViewOptions) setShowViewOptions(false);
       else if (listedFile) setListedFile(null);
       else if (analysisPort) setAnalysisPort(null);
+      else if (focusSymbol) setFocusSymbol(null);
       else if (codePick) setCodePick(null);
       else if (focusDistrict) setFocusDistrict(null);
       else if (focusRole) setFocusRole(null);
+      else if (focusFeature) setFocusFeature(null);
       else if (analysisId) setAnalysisId(null);
       else if (showAddService) setShowAddService(false);
       else if (selectedSatelliteId) setSelectedSatelliteId(null);
@@ -247,7 +264,7 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
     }
     window.addEventListener('keydown', onEscape);
     return () => window.removeEventListener('keydown', onEscape);
-  }, [showFinder, showViewOptions, showAddService, selectedSatelliteId, selectedPlanetId, listedFile, analysisPort, codePick, focusDistrict, focusRole, analysisId]);
+  }, [showFinder, showViewOptions, showAddService, selectedSatelliteId, selectedPlanetId, listedFile, analysisPort, codePick, focusDistrict, focusRole, focusFeature, focusSymbol, analysisId]);
 
   // 외부 서비스 추가 폼 상태
   const [svcName, setSvcName] = useState('');
@@ -373,11 +390,21 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
     () => new Map((analysisDescriptionsData?.descriptions ?? []).map((d) => [d.canonicalKey, d])),
     [analysisDescriptionsData],
   );
+  // 분석기 판정(역할 · 기능 · 함수 호출 · 데이터 흐름) 색인 — 스냅샷당 한 번
+  const insight = useMemo(() => buildCodeInsight(analysisGraphData?.graph), [analysisGraphData]);
+  const roleOfFileKey = useCallback(
+    (fileKey: string, filePath?: string): CodeRole | null => {
+      const analyzed = analyzedRole(insight, fileKey);
+      return analyzed !== undefined ? analyzed : classifyCodeRole(filePath ?? fileKey.replace(/^file:/, ''));
+    },
+    [insight],
+  );
+  const resolveRole = useCallback((file: PersistedBuilding) => analyzedRole(insight, file.canonicalKey), [insight]);
   const codeLayout = useMemo(() => {
     const continent = layout?.continents.find((c) => c.projectId === analysisId);
     const world = codeWorldData?.world;
-    return continent && world ? buildCodeCityLayout(continent, world) : null;
-  }, [layout, analysisId, codeWorldData]);
+    return continent && world ? buildCodeCityLayout(continent, world, resolveRole) : null;
+  }, [layout, analysisId, codeWorldData, resolveRole]);
 
   const activeBuildingPick = useMemo<CodePick | null>(() => {
     if (listedFile && codeLayout) {
@@ -391,6 +418,12 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
     return codePick;
   }, [listedFile, codeLayout, codePick]);
 
+  // 고른 파일 안의 함수 · 클래스 (함수 단위 호출 탐색)
+  const pickedFileKey = listedFile?.canonicalKey ?? (codePick?.kind === 'file' ? codePick.building.canonicalKey : null);
+  useEffect(() => {
+    if (focusSymbol && insight.symbolByKey.get(focusSymbol)?.fileKey !== pickedFileKey) setFocusSymbol(null);
+  }, [pickedFileKey, focusSymbol, insight]);
+
   const codeConnections = useMemo(
     () =>
       codeLayout && analysisGraphData?.graph
@@ -399,10 +432,41 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
             analysisGraphData.graph.edges,
             activeBuildingPick,
             listedFile,
+            { symbolKey: focusSymbol, roleOfFile: (k) => roleOfFileKey(k) },
           )
         : [],
-    [codeLayout, analysisGraphData, activeBuildingPick, listedFile],
+    [codeLayout, analysisGraphData, activeBuildingPick, listedFile, focusSymbol, roleOfFileKey],
   );
+
+  // 기능 선택: 그 기능 파일들 사이의 관계만 길로 그린다 (건물 쌍마다 한 줄)
+  const featureFileKeys = useMemo(() => (focusFeature ? insight.filesByFeature.get(focusFeature) ?? null : null), [focusFeature, insight]);
+  const featureLinks = useMemo<CityLink[]>(() => {
+    if (!featureFileKeys || !codeLayout || !analysisGraphData?.graph) return [];
+    const spotOf = new Map<string, CodeBuildingSpot>();
+    for (const b of codeLayout.buildings) {
+      for (const f of b.kind === 'file' ? [b.building] : b.files) spotOf.set(f.canonicalKey, b);
+    }
+    const pairs = new Map<string, CityLink>();
+    for (const edge of analysisGraphData.graph.edges) {
+      if (edge.kind === 'contains') continue;
+      const src = toFileCanonicalKey(edge.sourceKey);
+      const dst = toFileCanonicalKey(edge.targetKey);
+      if (!src || !dst || src === dst || !featureFileKeys.has(src) || !featureFileKeys.has(dst)) continue;
+      const from = spotOf.get(src);
+      const to = spotOf.get(dst);
+      if (!from || !to || from === to) continue;
+      const id = `${from.tileKey}:${from.x}>${to.tileKey}:${to.x}`;
+      const reverse = `${to.tileKey}:${to.x}>${from.tileKey}:${from.x}`;
+      const relation = edgeRelation(edge, roleOfFileKey(dst), roleOfFileKey(src));
+      const existing = pairs.get(id) ?? pairs.get(reverse);
+      if (existing) {
+        if (pairs.has(reverse) && existing.direction === 'out') existing.direction = 'both';
+        continue;
+      }
+      pairs.set(id, { from, to, direction: 'out', relation, inferred: edge.resolution === 'heuristic' });
+    }
+    return [...pairs.values()].slice(0, 80);
+  }, [featureFileKeys, codeLayout, analysisGraphData, roleOfFileKey]);
 
   const startAnalysis = (projectId: string) => {
     const planet = planets.find(({ summary }) => summary.projectId === projectId);
@@ -1255,15 +1319,35 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
     };
   }, [codeLayout, analysisId, canRender3d, mapPack, layout, effectiveQuality]);
 
-  // 고른 건물 · 구역 · 연결 도로(노란색) 강조
+  // 함수 단위 탐색: 다른 파일의 함수로 넘어가면 그 건물을 고르고, 지나온 함수는 trail에 쌓는다
+  const [symbolTrail, setSymbolTrail] = useState<string[]>([]);
+  const goToSymbol = (symbolKey: string | null, fileKey: string) => {
+    if (codeLayout && fileKey !== pickedFileKey) {
+      const spot = codeLayout.buildings.find((b) =>
+        b.kind === 'file' ? b.building.canonicalKey === fileKey : b.files.some((f) => f.canonicalKey === fileKey));
+      if (spot) {
+        setCodePick(spot);
+        setListedFile(spot.kind === 'group' ? spot.files.find((f) => f.canonicalKey === fileKey) ?? null : null);
+        setAnalysisPort(null);
+      }
+    }
+    setFocusSymbol(symbolKey && insight.symbolByKey.has(symbolKey) ? symbolKey : null);
+  };
+
+  // 고른 건물 · 구역 · 역할 · 기능 강조와 관계 길 (색 = 관계 종류, 화살표 = 방향, 점선 = 추론)
   useEffect(() => {
-    sceneRefs.current?.codeCity?.highlight(
-      activeBuildingPick,
-      focusDistrict,
-      codeConnections.map((c) => c.target),
+    const from = activeBuildingPick && activeBuildingPick.kind !== 'library' ? activeBuildingPick : null;
+    const links: CityLink[] = from
+      ? codeConnections.map((c) => ({ from, to: c.target, direction: c.direction, relation: c.relation, inferred: c.inferred }))
+      : featureLinks;
+    sceneRefs.current?.codeCity?.highlight({
+      pick: activeBuildingPick,
+      districtKey: focusDistrict,
       focusRole,
-    );
-  }, [activeBuildingPick, focusDistrict, focusRole, codeLayout, codeConnections]);
+      focusFileKeys: featureFileKeys,
+      links,
+    });
+  }, [activeBuildingPick, focusDistrict, focusRole, codeLayout, codeConnections, featureLinks, featureFileKeys]);
 
   // 분석 모드: 대륙 항구 위치 이름표 앵커 유지
   useEffect(() => {
@@ -2017,6 +2101,27 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
                 onClearPick={() => { setCodePick(null); setAnalysisPort(null); setListedFile(null); }}
                 onClearPortPick={() => setAnalysisPort(null)}
                 onSelectListedFile={(next) => { setAnalysisPort(null); setListedFile(next); }}
+                insight={insight}
+                resolveRole={resolveRole}
+                focusFeature={focusFeature}
+                onFocusFeature={(key) => {
+                  setCodePick(null); setAnalysisPort(null); setListedFile(null); setFocusDistrict(null); setFocusRole(null);
+                  setFocusFeature(key);
+                }}
+                focusSymbol={focusSymbol}
+                symbolTrail={symbolTrail}
+                onFocusSymbol={(key) => { setSymbolTrail([]); setFocusSymbol(key); }}
+                onOpenSymbol={(symbol) => {
+                  if (focusSymbol) setSymbolTrail((t) => [...t, focusSymbol].slice(-20));
+                  goToSymbol(symbol.key, symbol.fileKey);
+                }}
+                onSymbolBack={() => {
+                  const prev = symbolTrail[symbolTrail.length - 1];
+                  if (!prev) { setFocusSymbol(null); return; }
+                  setSymbolTrail((t) => t.slice(0, -1));
+                  const info = insight.symbolByKey.get(prev);
+                  if (info) goToSymbol(prev, info.fileKey);
+                }}
                 onJumpConnection={(target, targetFileKey) => {
                   setCodePick(target);
                   if (target.kind === 'group' && targetFileKey) {
@@ -2323,6 +2428,15 @@ const AnalysisPanel: React.FC<{
   onClearPortPick: () => void;
   onSelectListedFile: (file: PersistedBuilding | null) => void;
   onJumpConnection: (target: CodeBuildingSpot, targetFileKey?: string) => void;
+  insight: CodeInsight;
+  resolveRole: CodeRoleResolver;
+  focusFeature: string | null;
+  onFocusFeature: (key: string | null) => void;
+  focusSymbol: string | null;
+  symbolTrail: ReadonlyArray<string>;
+  onFocusSymbol: (key: string | null) => void;
+  onOpenSymbol: (symbol: SymbolInfo) => void;
+  onSymbolBack: () => void;
   analyzing: boolean;
   onAnalyze: () => void;
   onFocusPort: () => void;
@@ -2351,6 +2465,15 @@ const AnalysisPanel: React.FC<{
   onClearPortPick,
   onSelectListedFile,
   onJumpConnection,
+  insight,
+  resolveRole,
+  focusFeature,
+  onFocusFeature,
+  focusSymbol,
+  symbolTrail,
+  onFocusSymbol,
+  onOpenSymbol,
+  onSymbolBack,
   analyzing,
   onAnalyze,
   onClose,
@@ -2381,16 +2504,25 @@ const AnalysisPanel: React.FC<{
     : null;
   const fileOverview = CodeOverviewSchema.safeParse(nodeInspect.data?.node?.metadata.codeOverview).data;
   const total = districts.reduce((s, d) => s + d.files.length, 0);
-  const roleCounts = useMemo(() => {
+  const [unclassifiedCount, roleCounts] = useMemo(() => {
     const counts = new Map<CodeRole, number>();
+    let none = 0;
     for (const d of districts) {
       for (const f of d.files) {
-        const role = spotRole(f);
+        const role = spotRole(f, resolveRole);
         if (role) counts.set(role, (counts.get(role) ?? 0) + 1);
+        else none += 1;
       }
     }
-    return CODE_ROLES.filter((r) => counts.has(r)).map((role) => ({ role, count: counts.get(role)! }));
-  }, [districts]);
+    return [none, CODE_ROLES.filter((r) => counts.has(r)).map((role) => ({ role, count: counts.get(role)! }))] as const;
+  }, [districts, resolveRole]);
+  const [sourceLine, setSourceLine] = useState<number | null>(null);
+  useEffect(() => setSourceLine(null), [file?.id]);
+  const previewRef = useRef<HTMLPreElement | null>(null);
+  useEffect(() => {
+    if (!showPreview || !sourceLine || !previewRef.current) return;
+    previewRef.current.querySelector(`[data-line="${sourceLine}"]`)?.scrollIntoView({ block: 'center' });
+  }, [showPreview, sourceLine, preview.data]);
   const district = pick ? districts.find((d) => d.key === pick.districtKey) : selectedDistrict;
   const dirLabel = (dir: 'out' | 'in' | 'both') => (dir === 'both' ? '↔' : dir === 'out' ? '→' : '←');
   const projectOverviewText = useMemo(() => {
@@ -2471,6 +2603,8 @@ const AnalysisPanel: React.FC<{
               {buildingCount > 0 ? ` · 건물 ${buildingCount}` : ''}
             </div>
           </section>
+
+          <FeatureFilter insight={insight} focusFeature={focusFeature} onFocusFeature={onFocusFeature} />
 
           {portPick && !pick && !listedFile ? (() => {
             const matchedSat = portPick.satId
@@ -2553,6 +2687,19 @@ const AnalysisPanel: React.FC<{
                   <X className="h-3.5 w-3.5" />
                 </button>
               </div>
+              <RoleEvidence
+                assessment={insight.roleByFile.get(file.canonicalKey)}
+                fallbackPathRole={CODE_ROLE_META[classifyCodeRole(file.filePath)].district}
+              />
+              {(insight.featuresByFile.get(file.canonicalKey) ?? []).length > 0 && (
+                <div className="flex flex-wrap gap-1">
+                  {insight.featuresByFile.get(file.canonicalKey)!.map((f) => (
+                    <button key={f.key} type="button" className="badge" style={{ height: 18, fontSize: 10.5 }} title={f.source === 'name' ? '경로 · 이름 근거' : '의존 관계로 추론'} onClick={() => onFocusFeature(f.key)}>
+                      {f.label}{f.source === 'dependency' ? ' · 추론' : ''}
+                    </button>
+                  ))}
+                </div>
+              )}
 
               <div className="rounded-md bg-[var(--bg-2)] px-2.5 py-2">
                 <div className="mb-1 flex items-center gap-1.5">
@@ -2587,10 +2734,11 @@ const AnalysisPanel: React.FC<{
 
               <div className="rounded-md border border-[var(--line)]/80 px-2.5 py-2">
                 <div className="mb-1 flex items-center gap-1.5">
-                  <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: '#facc15' }} />
-                  <span className="sec m-0 flex-1">연결된 건물 {connections.length}곳</span>
-                  {connections.length > 0 && <span className="dim text-[10.5px]">노란 길 표시</span>}
+                  <span className="sec m-0 flex-1">
+                    {focusSymbol ? `${insight.symbolByKey.get(focusSymbol)?.name ?? '함수'}와 연결된 건물` : '연결된 건물'} {connections.length}곳
+                  </span>
                 </div>
+                {connections.length > 0 && <RelationLegend relations={connections.map((c) => c.relation)} />}
                 {connections.length === 0 ? (
                   <p className="dim m-0 text-[11.5px]">도시 내 다른 건물과 직접 연결된 정적 참조가 없습니다.</p>
                 ) : (
@@ -2609,9 +2757,11 @@ const AnalysisPanel: React.FC<{
                           className="ni h-auto min-h-7 w-full items-center gap-1.5 px-1.5 py-1 text-left"
                           onClick={() => onJumpConnection(conn.target, primaryFile?.canonicalKey)}
                         >
-                          <span className="mono shrink-0 text-[11px]" style={{ color: '#facc15' }}>{dirLabel(conn.direction)}</span>
+                          <span className="mono shrink-0 text-[11px]" style={{ color: CONNECTION_RELATION_META[conn.relation].color }}>{dirLabel(conn.direction)}</span>
                           <span className="min-w-0 flex-1 truncate text-[11.5px]">{label}</span>
-                          <span className="dim shrink-0 text-[10.5px]">{conn.kinds[0] ?? ''}</span>
+                          <span className="dim shrink-0 text-[10.5px]">
+                            {CONNECTION_RELATION_META[conn.relation].label.replace(' (추론)', '')}{conn.inferred ? ' · 추론' : ''}
+                          </span>
                         </button>
                       );
                     })}
@@ -2621,6 +2771,18 @@ const AnalysisPanel: React.FC<{
                   </div>
                 )}
               </div>
+
+              <SymbolExplorer
+                insight={insight}
+                fileKey={file.canonicalKey}
+                focusSymbol={focusSymbol}
+                trail={symbolTrail}
+                onFocusSymbol={onFocusSymbol}
+                onOpenSymbol={onOpenSymbol}
+                onBack={onSymbolBack}
+                onShowSource={(line) => { setSourceLine(line); setShowPreview(true); }}
+              />
+              <FileDataFlow insight={insight} fileKey={file.canonicalKey} />
 
               <div className="grid grid-cols-3 gap-1.5 text-center text-[11.5px]">
                 <div className="rounded-md bg-[var(--bg-2)] py-1">
@@ -2641,12 +2803,26 @@ const AnalysisPanel: React.FC<{
                 {showPreview ? '미리보기 닫기' : '파일 미리보기'}
               </button>
               {showPreview && (
-                <pre className="m-0 max-h-72 overflow-auto rounded-md bg-[#0f1724] p-2 text-[11px] leading-snug text-[#e2e8f0]">
+                <pre ref={previewRef} className="m-0 max-h-72 overflow-auto rounded-md bg-[#0f1724] p-2 text-[11px] leading-snug text-[#e2e8f0]">
                   {preview.isLoading
                     ? '불러오는 중…'
                     : preview.error
                       ? `미리보기를 열 수 없어요: ${preview.error instanceof Error ? preview.error.message : String(preview.error)}`
-                      : `${preview.data?.content ?? ''}${preview.data?.truncated ? `\n… (전체 ${preview.data.totalLines}줄 중 일부)` : ''}`}
+                      : (() => {
+                          const focusedSym = focusSymbol ? insight.symbolByKey.get(focusSymbol) : null;
+                          const from = sourceLine ?? 0;
+                          const to = focusedSym?.startLine === sourceLine ? focusedSym?.endLine ?? from : from;
+                          return (
+                            <>
+                              {(preview.data?.content ?? '').split('\n').map((text, i) => (
+                                <div key={i} data-line={i + 1} style={i + 1 >= from && i + 1 <= to ? { background: 'rgba(250, 204, 21, 0.16)' } : undefined}>
+                                  <span className="select-none pr-2 text-[#64748b]">{String(i + 1).padStart(4, ' ')}</span>{text}
+                                </div>
+                              ))}
+                              {preview.data?.truncated ? `… (전체 ${preview.data.totalLines}줄 중 일부)` : null}
+                            </>
+                          );
+                        })()}
                 </pre>
               )}
             </div>
@@ -2690,6 +2866,14 @@ const AnalysisPanel: React.FC<{
                   <span className="dim text-[11.5px] tabular-nums">{count}</span>
                 </button>
               ))}
+              {unclassifiedCount > 0 && (
+                <div className="flex items-center gap-2 px-2 text-[12px]" title="정적 근거가 모자라 지구를 정하지 않은 파일 (작업장 건물)">
+                  <span className="h-2.5 w-2.5 shrink-0 rounded-sm" style={{ background: UNCLASSIFIED_META.color }} />
+                  <span className="font-semibold">{UNCLASSIFIED_META.district}</span>
+                  <span className="dim min-w-0 flex-1 truncate">{UNCLASSIFIED_META.meaning}</span>
+                  <span className="dim text-[11.5px] tabular-nums">{unclassifiedCount}</span>
+                </div>
+              )}
             </div>
           )}
 

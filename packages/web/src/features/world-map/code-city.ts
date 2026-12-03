@@ -84,19 +84,48 @@ export interface CityRoadNode {
   neighbors: Array<{ key: string; cost: number }>;
 }
 
+/**
+ * 연결 종류 (색): 참조(import · export · 상속) / 함수 호출 / 데이터 접근(데이터 지구 파일 사용) / API 요청(경로 대조 추론)
+ * 방향은 화살표로: out = 고른 쪽이 상대를 참조 · 호출, in = 상대가 고른 쪽을 참조 · 호출
+ */
+export type ConnectionRelation = 'import' | 'call' | 'data' | 'api';
+
+export const CONNECTION_RELATION_META: Record<ConnectionRelation, { label: string; color: string }> = {
+  import: { label: '참조 (import)', color: '#facc15' },
+  call: { label: '함수 호출', color: '#fb7185' },
+  data: { label: '데이터 접근', color: '#a78bfa' },
+  api: { label: 'API 요청 (추론)', color: '#22d3ee' },
+};
+
 export interface BuildingConnectionFile {
   canonicalKey: string;
   filePath: string;
   name: string;
   direction: 'out' | 'in' | 'both';
   kinds: CodeEdgeKind[];
+  relation: ConnectionRelation;
+  /** 모든 근거가 추론(heuristic)이면 true */
+  inferred: boolean;
 }
 
 export interface BuildingConnection {
   target: CodeBuildingSpot;
   direction: 'out' | 'in' | 'both';
   kinds: CodeEdgeKind[];
+  relation: ConnectionRelation;
+  inferred: boolean;
   files: BuildingConnectionFile[];
+}
+
+const RELATION_RANK: Record<ConnectionRelation, number> = { api: 3, data: 2, call: 1, import: 0 };
+const strongerRelation = (a: ConnectionRelation, b: ConnectionRelation) => (RELATION_RANK[b] > RELATION_RANK[a] ? b : a);
+
+/** 엣지 하나의 연결 종류: API 추론 > 데이터 지구 파일과의 관계 > 함수 호출 > 참조 */
+export function edgeRelation(edge: CodeEdge, otherRole: CodeRole | null | undefined, selfRole: CodeRole | null | undefined): ConnectionRelation {
+  if (edge.kind === 'depends_on' && edge.metadata?.flow === 'api') return 'api';
+  if (otherRole === 'data' || selfRole === 'data') return 'data';
+  if (edge.kind === 'calls') return 'call';
+  return 'import';
 }
 
 export interface CodeLibrarySpot {
@@ -261,6 +290,11 @@ export function resolveCodeCityConnections(
   edges: ReadonlyArray<CodeEdge>,
   pick: CodePick | null,
   activeFile?: PersistedBuilding | null,
+  options: {
+    /** 함수 · 클래스 하나를 고르면 그 심볼의 호출 · 데이터 흐름 엣지만 따라간다 */
+    symbolKey?: string | null;
+    roleOfFile?: (fileKey: string) => CodeRole | null | undefined;
+  } = {},
 ): BuildingConnection[] {
   if (!edges.length) return [];
 
@@ -292,34 +326,37 @@ export function resolveCodeCityConnections(
   }
   if (!sourceFileKeys.size) return [];
 
+  type FileEntry = { file: PersistedBuilding; direction: 'out' | 'in' | 'both'; kinds: Set<CodeEdgeKind>; relation: ConnectionRelation; inferred: boolean };
   const byTarget = new Map<
     CodeBuildingSpot,
-    {
-      direction: 'out' | 'in' | 'both';
-      kinds: Set<CodeEdgeKind>;
-      files: Map<string, { file: PersistedBuilding; direction: 'out' | 'in' | 'both'; kinds: Set<CodeEdgeKind> }>;
-    }
+    { direction: 'out' | 'in' | 'both'; kinds: Set<CodeEdgeKind>; relation: ConnectionRelation; inferred: boolean; files: Map<string, FileEntry> }
   >();
 
-  const record = (otherKey: string, dir: 'out' | 'in', kind: CodeEdgeKind) => {
-    if (sourceFileKeys.has(otherKey)) return;
+  const record = (otherKey: string, selfKey: string, dir: 'out' | 'in', edge: CodeEdge) => {
+    if (!options.symbolKey && sourceFileKeys.has(otherKey)) return;
     const targetSpot = buildingByFileKey.get(otherKey);
     const targetFile = fileByKey.get(otherKey);
     if (!targetSpot || !targetFile || targetSpot === sourceSpot) return;
+    const relation = edgeRelation(edge, options.roleOfFile?.(otherKey), options.roleOfFile?.(selfKey));
+    const inferred = edge.resolution === 'heuristic';
     let entry = byTarget.get(targetSpot);
     if (!entry) {
-      entry = { direction: dir, kinds: new Set([kind]), files: new Map() };
+      entry = { direction: dir, kinds: new Set([edge.kind]), relation, inferred, files: new Map() };
       byTarget.set(targetSpot, entry);
     } else {
       entry.direction = mergeDirection(entry.direction, dir);
-      entry.kinds.add(kind);
+      entry.kinds.add(edge.kind);
+      entry.relation = strongerRelation(entry.relation, relation);
+      entry.inferred &&= inferred;
     }
     const existingFile = entry.files.get(otherKey);
     if (!existingFile) {
-      entry.files.set(otherKey, { file: targetFile, direction: dir, kinds: new Set([kind]) });
+      entry.files.set(otherKey, { file: targetFile, direction: dir, kinds: new Set([edge.kind]), relation, inferred });
     } else {
       existingFile.direction = mergeDirection(existingFile.direction, dir);
-      existingFile.kinds.add(kind);
+      existingFile.kinds.add(edge.kind);
+      existingFile.relation = strongerRelation(existingFile.relation, relation);
+      existingFile.inferred &&= inferred;
     }
   };
 
@@ -327,9 +364,17 @@ export function resolveCodeCityConnections(
     if (edge.kind === 'contains') continue;
     const src = toFileCanonicalKey(edge.sourceKey);
     const dst = toFileCanonicalKey(edge.targetKey);
-    if (!src || !dst || src === dst) continue;
-    if (sourceFileKeys.has(src)) record(dst, 'out', edge.kind);
-    else if (sourceFileKeys.has(dst)) record(src, 'in', edge.kind);
+    if (!src || !dst) continue;
+    if (options.symbolKey) {
+      // 함수 단위: 같은 파일 안 호출은 도시에 길을 그리지 않는다 (패널 목록에서 내부 호출로 보여 준다)
+      if (src === dst) continue;
+      if (edge.sourceKey === options.symbolKey) record(dst, src, 'out', edge);
+      else if (edge.targetKey === options.symbolKey) record(src, dst, 'in', edge);
+      continue;
+    }
+    if (src === dst) continue;
+    if (sourceFileKeys.has(src)) record(dst, src, 'out', edge);
+    else if (sourceFileKeys.has(dst)) record(src, dst, 'in', edge);
   }
 
   return [...byTarget.entries()]
@@ -337,12 +382,16 @@ export function resolveCodeCityConnections(
       target,
       direction: entry.direction,
       kinds: [...entry.kinds],
-      files: [...entry.files.values()].map(({ file, direction, kinds }) => ({
+      relation: entry.relation,
+      inferred: entry.inferred,
+      files: [...entry.files.values()].map(({ file, direction, kinds, relation, inferred }) => ({
         canonicalKey: file.canonicalKey,
         filePath: file.filePath,
         name: file.name,
         direction,
         kinds: [...kinds],
+        relation,
+        inferred,
       })),
     }))
     .sort((a, b) => {
@@ -434,9 +483,14 @@ function roleModel(role: Exclude<CodeRole, 'ui'>, i: number): PropName {
  * 파일 역할. 보조 파일(테스트·스크립트 등)은 역할이 분명할 때만 그 지구로 보내고,
  * 일반 코드·화면으로 판정되면 null(기존 작업장 건물)로 둔다.
  */
-export function spotRole(file: PersistedBuilding): CodeRole | null {
+/** 분석기 판정 (undefined = 그 파일의 분석 근거 없음 → 경로 규칙으로 대신) */
+export type CodeRoleResolver = (file: PersistedBuilding) => CodeRole | null | undefined;
+
+export function spotRole(file: PersistedBuilding, resolve?: CodeRoleResolver): CodeRole | null {
   // 문서·라이선스는 코드 역할이 없다
   if (/\.(md|mdx|rst|txt|adoc)$/i.test(file.filePath) || /(^|\/)(license|licence|notice)[^/]*$/i.test(file.filePath)) return null;
+  const analyzed = resolve?.(file);
+  if (analyzed !== undefined) return analyzed;
   const role = classifyCodeRole(file.filePath);
   return file.isAuxiliary && (role === 'service' || role === 'ui') ? null : role;
 }
@@ -448,12 +502,12 @@ export function shortDistrictName(name: string): string {
   return last === '기타' && parts.length > 1 ? `${parts[parts.length - 2]} 기타` : last;
 }
 
-function rolesOf(files: PersistedBuilding[]): CodeRole[] {
-  return files.flatMap((f) => spotRole(f) ?? []);
+function rolesOf(files: PersistedBuilding[], resolve?: CodeRoleResolver): CodeRole[] {
+  return files.flatMap((f) => spotRole(f, resolve) ?? []);
 }
 
-function modelFor(file: PersistedBuilding, i: number): PropName {
-  const role = spotRole(file);
+function modelFor(file: PersistedBuilding, i: number, resolve?: CodeRoleResolver): PropName {
+  const role = spotRole(file, resolve);
   if (!role) return WORKSHOP_MODELS[i % WORKSHOP_MODELS.length]!;
   if (role !== 'ui') return roleModel(role, i);
   if (file.level === 3) return 'commercial/building-skyscraper-a';
@@ -566,30 +620,49 @@ function splitDistrict(district: DistrictContent, limit: number): DistrictConten
   return result.length > 1 ? result : [district];
 }
 
-export function buildCodeCityLayout(continent: ContinentModel, world: PersistedCodeWorld): CodeCityLayout | null {
+/** 항상 항구 옆에 서는 중앙정부 구역 키 (프로젝트 최상단 · 진입점) */
+export const CENTRAL_DISTRICT_KEY = 'central';
+
+export function buildCodeCityLayout(
+  continent: ContinentModel,
+  world: PersistedCodeWorld,
+  resolveRole?: CodeRoleResolver,
+): CodeCityLayout | null {
   const tiles = new Map(continent.land.map((t) => [key(t.q, t.r), t]));
   const top = (t: PlacedTile) => (t.elevation ?? 0) + LAND_TILE_HEIGHT;
 
+  const bySize = (a: PersistedBuilding, b: PersistedBuilding) => Number(a.isAuxiliary) - Number(b.isAuxiliary) || b.lineCount - a.lineCount;
+  // 중앙정부 = 프로젝트 폴더 최상단: 루트에 바로 있는 파일 + 진입점(엔트리) 파일. 파일이 없어도 구역은 항상 세운다.
+  const isCentral = (file: PersistedBuilding) => !file.filePath.includes('/') || spotRole(file, resolveRole) === 'entry';
+  const centralFiles: PersistedBuilding[] = [];
   // 국가(최상위 폴더)별 파일 (보조 파일은 뒤로, 큰 파일부터)
   const sourceDistricts = Object.values(world.countries)
     .map((country) => {
-      const files = Object.values(country.cities).flatMap((city) => Object.values(city.buildings));
-      files.sort((a, b) => Number(a.isAuxiliary) - Number(b.isAuxiliary) || b.lineCount - a.lineCount);
+      const all = Object.values(country.cities).flatMap((city) => Object.values(city.buildings));
+      const files = all.filter((f) => {
+        if (!isCentral(f)) return true;
+        centralFiles.push(f);
+        return false;
+      });
+      files.sort(bySize);
       return { key: country.key, name: country.name, files };
     })
     .filter((c) => c.files.length > 0)
     .sort((a, b) => b.files.length - a.files.length);
-  if (sourceDistricts.length === 0) return null;
+  if (sourceDistricts.length === 0 && centralFiles.length === 0) return null;
+  centralFiles.sort(bySize);
   let remainingDistricts = MAX_EXTRA_DISTRICTS;
-  const countries = sourceDistricts.flatMap((district) => {
-    const children = splitDistrict(district, Math.min(4, remainingDistricts + 1));
-    remainingDistricts -= children.length - 1;
-    return children.map((child) => ({ ...child, units: groupBuildings(child.files) }));
-  });
-  const districtRoles = countries.map((country) => dominantCodeRole(rolesOf(country.files)));
-  // 항구 입구는 중앙정부(엔트리) 구역이 차지한다 (없으면 가장 큰 구역). 도서관 한 채도 그 자리에.
-  const entryIdx = districtRoles.indexOf('entry');
-  const portIdx = entryIdx >= 0 ? entryIdx : 0;
+  const countries = [
+    { key: CENTRAL_DISTRICT_KEY, name: '중앙정부', files: centralFiles, units: groupBuildings(centralFiles) },
+    ...sourceDistricts.flatMap((district) => {
+      const children = splitDistrict(district, Math.min(4, remainingDistricts + 1));
+      remainingDistricts -= children.length - 1;
+      return children.map((child) => ({ ...child, units: groupBuildings(child.files) }));
+    }),
+  ];
+  const districtRoles = countries.map((country, i) => (i === 0 ? 'entry' : dominantCodeRole(rolesOf(country.files, resolveRole))));
+  // 항구 입구는 중앙정부 구역이 차지한다. 프로젝트 도서관 한 채도 그 자리에.
+  const portIdx = 0;
   const requiredLots = countries.map(({ units }, i) => (i === portIdx ? 1 : 0) + Math.ceil(units.length / SLOTS.length));
 
   // Grow compact neighborhoods from separate seeds. A tile adjacent to a
@@ -727,10 +800,10 @@ export function buildCodeCityLayout(continent: ContinentModel, world: PersistedC
       const { tile, slot } = spots[k]!;
       const file = unit.kind === 'file' ? unit.building : null;
       const members = unit.kind === 'file' ? [unit.building] : unit.files;
-      const memberRoles = rolesOf(members);
+      const memberRoles = rolesOf(members, resolveRole);
       const unitRole = dominantCodeRole(memberRoles);
       const allAuxiliary = memberRoles.length === 0;
-      const model: PropName = file ? modelFor(file, k)
+      const model: PropName = file ? modelFor(file, k, resolveRole)
         : allAuxiliary ? WORKSHOP_MODELS[(i + k) % WORKSHOP_MODELS.length]!
           : unitRole !== 'ui' ? roleModel(unitRole, k)
             : k % 2 === 0 ? 'commercial/building-k' : 'commercial/building-c';
@@ -780,18 +853,102 @@ export function buildCodeCityLayout(continent: ContinentModel, world: PersistedC
   };
 }
 
+/** 도시에 그릴 관계 한 줄: from(고른 쪽) → to(상대), 화살표는 direction 쪽으로 */
+export interface CityLink {
+  from: CodeBuildingSpot;
+  to: CodeBuildingSpot;
+  direction: 'out' | 'in' | 'both';
+  relation: ConnectionRelation;
+  inferred: boolean;
+}
+
+export interface CityHighlight {
+  pick: CodePick | null;
+  districtKey: string | null;
+  focusRole?: CodeRole | null;
+  /** 기능 선택 등: 이 파일들을 가진 건물만 밝게 */
+  focusFileKeys?: ReadonlySet<string> | null;
+  links?: ReadonlyArray<CityLink>;
+}
+
 export interface CodeCityScene {
   root: THREE.Group;
   pick: (hit: THREE.Intersection) => CodePick | null;
   pickables: THREE.Object3D[];
   /** 선택 · 구역 · 연결 도로 강조 (고른 건물은 노란 테두리, 연결 길은 노란 하이라이트) */
-  highlight: (
-    pick: CodePick | null,
-    districtKey: string | null,
-    connectedTargets?: ReadonlyArray<CodeBuildingSpot>,
-    /** 범례에서 고른 역할: 다른 역할 건물은 흐리게 */
-    focusRole?: CodeRole | null,
-  ) => void;
+  highlight: (state: CityHighlight) => void;
+}
+
+type PathPoint = { x: number; y: number; z: number };
+
+/** 꺾인 직선을 일정 길이 점선 조각들로 자른다 (추론 관계 표시) */
+export function dashPath(path: ReadonlyArray<PathPoint>, dash: number, gap: number): PathPoint[][] {
+  const out: PathPoint[][] = [];
+  let current: PathPoint[] = [path[0]!];
+  let on = true;
+  let left = dash;
+  for (let i = 1; i < path.length; i += 1) {
+    let a = path[i - 1]!;
+    const b = path[i]!;
+    let seg = Math.hypot(b.x - a.x, b.z - a.z);
+    while (seg > 1e-6) {
+      const step = Math.min(left, seg);
+      const k = step / seg;
+      const p = { x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k, z: a.z + (b.z - a.z) * k };
+      if (on) current.push(p);
+      seg -= step;
+      left -= step;
+      a = p;
+      if (left <= 1e-6) {
+        if (on && current.length > 1) out.push(current);
+        on = !on;
+        left = on ? dash : gap;
+        current = [p];
+      }
+    }
+  }
+  if (on && current.length > 1) out.push(current);
+  return out;
+}
+
+/** 길 위 방향 화살표 (평평한 삼각형). out: 경로 방향, in: 반대, both: 번갈아 양쪽 */
+function buildArrowMesh(paths: ReadonlyArray<{ path: ReadonlyArray<PathPoint>; direction: 'out' | 'in' | 'both' }>): THREE.Mesh | null {
+  const vertices: number[] = [];
+  for (const { path, direction } of paths) {
+    const lengths = [0];
+    for (let i = 1; i < path.length; i += 1) {
+      lengths.push(lengths[i - 1]! + Math.hypot(path[i]!.x - path[i - 1]!.x, path[i]!.z - path[i - 1]!.z));
+    }
+    const total = lengths[lengths.length - 1]!;
+    let n = 0;
+    for (let d = Math.min(0.38, total / 2); d < total - 0.18; d += 0.55, n += 1) {
+      let i = 1;
+      while (i < lengths.length - 1 && lengths[i]! < d) i += 1;
+      const a = path[i - 1]!;
+      const b = path[i]!;
+      const segLen = Math.max(1e-6, lengths[i]! - lengths[i - 1]!);
+      const k = (d - lengths[i - 1]!) / segLen;
+      const x = a.x + (b.x - a.x) * k;
+      const z = a.z + (b.z - a.z) * k;
+      const y = a.y + (b.y - a.y) * k + 0.05;
+      let dx = (b.x - a.x) / segLen;
+      let dz = (b.z - a.z) / segLen;
+      if (direction === 'in' || (direction === 'both' && n % 2 === 1)) { dx = -dx; dz = -dz; }
+      const px = -dz;
+      const pz = dx;
+      vertices.push(
+        x + dx * 0.09, y, z + dz * 0.09,
+        x - dx * 0.06 + px * 0.065, y, z - dz * 0.06 + pz * 0.065,
+        x - dx * 0.06 - px * 0.065, y, z - dz * 0.06 - pz * 0.065,
+      );
+    }
+  }
+  if (!vertices.length) return null;
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
+  const mesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ color: '#ffffff', side: THREE.DoubleSide, depthWrite: false, transparent: true, opacity: 0.98 }));
+  mesh.renderOrder = 8;
+  return mesh;
 }
 
 /** 육각 칸 윗면 (구역 색 바닥) */
@@ -975,13 +1132,6 @@ export function buildCodeCityScene(
     return mesh;
   };
 
-  const placementByPick = new Map<CodePick, Placement>();
-  for (const { placements } of meshes) {
-    for (const p of placements) {
-      if (!placementByPick.has(p.pick)) placementByPick.set(p.pick, p);
-    }
-  }
-
   const meshIndex = new Map(meshes.map((m) => [m.mesh, m.placements]));
   return {
     root,
@@ -990,84 +1140,78 @@ export function buildCodeCityScene(
       const placements = meshIndex.get(hit.object as THREE.InstancedMesh);
       return placements && hit.instanceId !== undefined ? placements[hit.instanceId]?.pick ?? null : null;
     },
-    highlight: (pick, districtKey, connectedTargets = [], focusRole = null) => {
+    highlight: ({ pick, districtKey, focusRole = null, focusFileKeys = null, links = [] }) => {
       clearConnections();
-      const connectedSet = new Set<CodePick>(connectedTargets);
+      const linked = new Set<CodePick>();
+      for (const l of links) {
+        linked.add(l.to);
+        linked.add(l.from);
+      }
+      const spotFiles = (p: CodePick) => (p.kind === 'file' ? [p.building.canonicalKey] : p.kind === 'group' ? p.files.map((f) => f.canonicalKey) : []);
       let target: Placement | null = null;
       for (const { mesh, placements } of meshes) {
         placements.forEach((p, i) => {
-          const isConnected = connectedSet.has(p.pick);
           const isPicked = Boolean(pick && p.pick === pick);
-          const tint = isPicked
-            ? '#ffffff'
-            : isConnected
-              ? '#fef08a'
-              : (districtKey && p.districtKey !== districtKey) || (focusRole && (p.pick.kind === 'library' || p.pick.role !== focusRole))
-                ? '#7b828c'
-                : '#ffffff';
+          const isLinked = linked.has(p.pick) && !isPicked;
+          const dimmed = (districtKey && p.districtKey !== districtKey)
+            || (focusRole && (p.pick.kind === 'library' || p.pick.role !== focusRole))
+            || (focusFileKeys && !spotFiles(p.pick).some((k) => focusFileKeys.has(k)));
+          const tint = isPicked ? '#ffffff' : isLinked ? '#fff7c2' : dimmed ? '#6b7280' : '#ffffff';
           mesh.setColorAt(i, color.set(tint));
           if (isPicked) target = p;
         });
         if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
       }
       const t = target as Placement | null;
-      if (!t) {
-        marker.visible = false;
-        return;
+      marker.visible = Boolean(t);
+      if (t) {
+        marker.position.copy(t.pos).setY(t.pos.y - 0.01);
+        const w = Math.max(t.size.x, t.size.z) + 0.08;
+        marker.scale.set(w, t.size.y + 0.08, w);
       }
-      marker.visible = true;
-      marker.position.copy(t.pos).setY(t.pos.y - 0.01);
-      const w = Math.max(t.size.x, t.size.z) + 0.08;
-      marker.scale.set(w, t.size.y + 0.08, w);
+      if (!links.length) return;
 
-      if (pick && pick.kind !== 'library' && connectedTargets.length > 0) {
-        const paths = connectedTargets.map((dest) => findCityRoadPath(layout, pick, dest));
-        const halo = buildRibbonMesh(paths, 0.125, 0.024, '#f59e0b', 0.45, 5);
-        const road = buildRibbonMesh(paths, 0.075, 0.034, '#fde047', 0.96, 6);
+      // 관계 종류별(색) · 확정/추론(실선/점선)으로 길을 모아 그린다. 길은 육각 타일 중심을 잇는 꺾인 직선.
+      type Path = Array<{ x: number; y: number; z: number }>;
+      const groups = new Map<string, { relation: ConnectionRelation; inferred: boolean; paths: Path[] }>();
+      const arrowPaths: Array<{ path: Path; direction: CityLink['direction'] }> = [];
+      for (const link of links) {
+        const path = findCityRoadPath(layout, link.from, link.to);
+        if (path.length < 2) continue;
+        const gk = `${link.relation}:${link.inferred}`;
+        const g = groups.get(gk) ?? { relation: link.relation, inferred: link.inferred, paths: [] };
+        if (link.inferred) g.paths.push(...dashPath(path, 0.16, 0.12));
+        else g.paths.push(path);
+        groups.set(gk, g);
+        arrowPaths.push({ path, direction: link.direction });
+      }
+      // 점선은 조각마다 따로 그린다
+      for (const g of groups.values()) {
+        const segments = g.paths;
+        const hex = CONNECTION_RELATION_META[g.relation].color;
+        const halo = buildRibbonMesh(segments, 0.12, 0.024, '#0f172a', 0.35, 5);
+        const road = buildRibbonMesh(segments, 0.07, 0.034, hex, 0.97, 6);
         if (halo) connectionGroup.add(halo);
         if (road) connectionGroup.add(road);
-
-        // 연결된 도착 건물 바닥 노란 링 + 은은한 테두리
-        const ringGeo = new THREE.RingGeometry(0.19, 0.27, 24);
-        ringGeo.rotateX(-Math.PI / 2);
-        const ringMat = new THREE.MeshBasicMaterial({
-          color: '#facc15',
-          transparent: true,
-          opacity: 0.92,
-          depthWrite: false,
-          side: THREE.DoubleSide,
-        });
-        const boxGeo = new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0);
-        const boxMat = new THREE.MeshBasicMaterial({
-          color: '#facc15',
-          wireframe: true,
-          transparent: true,
-          opacity: 0.72,
-        });
-        let addedAny = false;
-        for (const dest of connectedTargets) {
-          const destPlacement = placementByPick.get(dest);
-          const ring = new THREE.Mesh(ringGeo, ringMat);
-          ring.position.set(dest.x, dest.base + 0.036, dest.z);
-          ring.renderOrder = 7;
-          connectionGroup.add(ring);
-
-          if (destPlacement) {
-            const box = new THREE.Mesh(boxGeo, boxMat);
-            box.position.set(destPlacement.pos.x, destPlacement.pos.y - 0.005, destPlacement.pos.z);
-            const dw = Math.max(destPlacement.size.x, destPlacement.size.z) + 0.05;
-            box.scale.set(dw, destPlacement.size.y + 0.05, dw);
-            connectionGroup.add(box);
-          }
-          addedAny = true;
-        }
-        if (!addedAny) {
-          ringGeo.dispose();
-          ringMat.dispose();
-          boxGeo.dispose();
-          boxMat.dispose();
-        }
       }
+      const arrows = buildArrowMesh(arrowPaths);
+      if (arrows) connectionGroup.add(arrows);
+
+      // 상대 건물 바닥 링 (관계 색)
+      const ringGeo = new THREE.RingGeometry(0.19, 0.26, 24);
+      ringGeo.rotateX(-Math.PI / 2);
+      const seen = new Set<CodeBuildingSpot>();
+      for (const link of links) {
+        if (seen.has(link.to)) continue;
+        seen.add(link.to);
+        const ring = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({
+          color: CONNECTION_RELATION_META[link.relation].color, transparent: true, opacity: 0.92, depthWrite: false, side: THREE.DoubleSide,
+        }));
+        ring.position.set(link.to.x, link.to.base + 0.036, link.to.z);
+        ring.renderOrder = 7;
+        connectionGroup.add(ring);
+      }
+      if (!seen.size) ringGeo.dispose();
     },
   };
 }

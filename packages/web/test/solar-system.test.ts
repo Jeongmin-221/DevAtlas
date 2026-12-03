@@ -94,8 +94,10 @@ describe('Solar System & External Service Satellites model', () => {
     const models = buildSolarSystemRenderModels({ satelliteGroupThreshold: 4, planets: [planet] });
     const [island] = buildWorldMapLayout(models).continents;
     const city = buildCodeCityLayout(island!, world);
-    expect(city?.districts.map(({ files }) => files.length)).toEqual([28, 4, 4, 4, 4, 2, 1]);
-    expect(city?.districts.slice(1, 4).map(({ name }) => name)).toEqual(['category:1 · routes', 'category:1 · ui', 'category:1 · test']);
+    // 중앙정부(프로젝트 최상단 · 진입점)는 파일이 없어도 항상 맨 앞 · 항구 자리에 선다
+    expect(city?.districts[0]).toMatchObject({ key: 'central', name: '중앙정부', role: 'entry' });
+    expect(city?.districts.map(({ files }) => files.length)).toEqual([0, 28, 4, 4, 4, 4, 2, 1]);
+    expect(city?.districts.slice(2, 5).map(({ name }) => name)).toEqual(['category:1 · routes', 'category:1 · ui', 'category:1 · test']);
     expect(city?.libraries).toHaveLength(1);
     expect(city?.buildings).toHaveLength(20);
     const groups = city!.buildings.filter(({ kind }) => kind === 'group');
@@ -111,7 +113,7 @@ describe('Solar System & External Service Satellites model', () => {
       q === island!.port.city.q && r === island!.port.city.r,
     ) }, world);
     expect(constrained?.buildings).toHaveLength(0);
-    expect(constrained?.districts.map(({ files }) => files.length)).toEqual([28, 4, 4, 4, 4, 2, 1]);
+    expect(constrained?.districts.map(({ files }) => files.length)).toEqual([0, 28, 4, 4, 4, 4, 2, 1]);
     const separation = new Map(city!.districts.flatMap((district) => district.cells.map(({ x, z }) => {
       const { q, r } = worldToHex(x, z);
       return [`${q},${r}`, district.key] as const;
