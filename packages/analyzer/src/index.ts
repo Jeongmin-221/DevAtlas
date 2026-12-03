@@ -4,6 +4,7 @@ import { FallbackFileAnalyzer } from './languages/fallback-analyzer.js';
 import { PythonAnalyzer } from './languages/python-analyzer.js';
 import { TypeScriptAnalyzer } from './languages/typescript-analyzer.js';
 import { scanProjectWorkspace } from './scanner.js';
+import { annotateRolesAndFeatures } from './role-classifier.js';
 import { detectExternalServices } from './service-detector.js';
 import type {
   AnalyzedEdge,
@@ -20,6 +21,7 @@ export * from './categorizer.js';
 export * from './classifier.js';
 export * from './service-detector.js';
 export * from './scanner.js';
+export * from './role-classifier.js';
 
 export function createDefaultAnalyzers(): LanguageAnalyzer[] {
   return [new TypeScriptAnalyzer(), new PythonAnalyzer(), new FallbackFileAnalyzer()];
@@ -159,6 +161,10 @@ export async function analyzeCodebase(
     report(pct, `${analyzer.id} 분석 완료 (${completedFiles}/${allFiles.length})`);
   }
 
+  report(88, '파일 역할 · 기능 분류 중 (정적 근거)...');
+  // 역할(기술 축) · 기능(서비스 축) 판정과 API 요청 → 엔드포인트 추론 엣지 (LLM 없음)
+  const roleAnalysis = annotateRolesAndFeatures(allFiles, nodeMap, rawEdges);
+
   report(90, '의존성 그래프 정규화 및 집계 중...');
 
   // 3. 유효한 노드를 가리키는 엣지만 남기고 중복 엣지 가중치 집계
@@ -207,6 +213,9 @@ export async function analyzeCodebase(
     symbols: nodes.filter((n) => ['class', 'interface', 'function', 'method'].includes(n.kind)).length,
     imports: edges.filter((e) => e.kind === 'imports').length,
     calls: edges.filter((e) => e.kind === 'calls').length,
+    codeRoles: roleAnalysis.roleCounts,
+    codeFeatures: roleAnalysis.features,
+    apiLinks: roleAnalysis.apiLinks,
     warnings,
     classification: {
       executableCode: executableCodeCount,

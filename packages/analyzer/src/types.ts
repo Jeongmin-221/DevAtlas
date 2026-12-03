@@ -104,6 +104,9 @@ export interface AnalyzerResult {
     symbols: number;
     imports: number;
     calls: number;
+    codeRoles?: Partial<Record<string, number>>;
+    codeFeatures?: Array<{ key: string; label: string; fileCount: number; roles: Partial<Record<string, number>> }>;
+    apiLinks?: number;
     warnings: string[];
     classification: {
       executableCode: number;

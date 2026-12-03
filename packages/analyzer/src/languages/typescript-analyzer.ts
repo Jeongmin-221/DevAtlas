@@ -251,6 +251,100 @@ function codeOverview(
   return documentation || facts.length ? { documentation, facts } : undefined;
 }
 
+const HTTP_METHODS = new Set(['get', 'post', 'put', 'patch', 'delete', 'head', 'options']);
+const HTTP_CLIENTS = /^(fetch|request|apiRequest|requestJson|axios|ky|got|\$fetch|http|api|client)$/;
+const SQL_TEXT = /^\s*(select|insert\s+into|update\s+\w+\s+set|delete\s+from|create\s+(table|index|view)|alter\s+table|with\s+\w+\s+as)\b/i;
+const DB_METHODS = new Set(['prepare', 'query', 'exec', 'execute', 'run', 'transaction', 'findMany', 'findUnique', 'findFirst', 'insertOne', 'insertMany', 'updateOne', 'deleteOne', 'aggregate']);
+
+/** 템플릿 경로 `/api/v1/projects/${slug}/graph` → `/api/v1/projects/:param/graph` */
+function staticPath(node: ts.Expression | undefined): string | null {
+  if (!node) return null;
+  let text: string | null = null;
+  if (ts.isStringLiteralLike(node)) text = node.text;
+  else if (ts.isTemplateExpression(node)) {
+    text = node.head.text + node.templateSpans.map((span) => `:param${span.literal.text}`).join('');
+  }
+  if (!text) return null;
+  const clean = text.split('?')[0]!;
+  return /^\/[\w\-./:*${}]*$/.test(clean) ? clean.replace(/\/+$/, '') || '/' : null;
+}
+
+function methodFromInit(node: ts.Expression | undefined): string | null {
+  if (!node || !ts.isObjectLiteralExpression(node)) return null;
+  for (const prop of node.properties) {
+    if (ts.isPropertyAssignment(prop) && ts.isIdentifier(prop.name) && prop.name.text === 'method' && ts.isStringLiteralLike(prop.initializer)) {
+      return prop.initializer.text.toUpperCase();
+    }
+  }
+  return null;
+}
+
+/** 파일 · 함수 본문의 역할 근거 (정적 AST만, 실행 순서는 추정하지 않는다) */
+export interface TsCodeSignals {
+  jsx: number;
+  routes: string[];
+  requests: string[];
+  sqlStrings: number;
+  dbCalls: number;
+  testCalls: number;
+  listen: boolean;
+  renderRoot: boolean;
+  argv: boolean;
+  envReads: number;
+  schemaDefs: number;
+}
+
+export function collectTsSignals(root: ts.Node, source: ts.SourceFile, stopAtFunctions = false): TsCodeSignals {
+  const signals: TsCodeSignals = {
+    jsx: 0, routes: [], requests: [], sqlStrings: 0, dbCalls: 0, testCalls: 0,
+    listen: false, renderRoot: false, argv: false, envReads: 0, schemaDefs: 0,
+  };
+  const pushUnique = (list: string[], value: string) => {
+    if (list.length < 40 && !list.includes(value)) list.push(value);
+  };
+  const visit = (node: ts.Node) => {
+    if (stopAtFunctions && node !== root && (ts.isFunctionLike(node) || ts.isClassLike(node))) return;
+    if (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node) || ts.isJsxFragment(node)) signals.jsx += 1;
+    if (ts.isStringLiteralLike(node) && SQL_TEXT.test(node.text)) signals.sqlStrings += 1;
+    if (ts.isPropertyAccessExpression(node)) {
+      const text = node.getText(source);
+      if (text === 'process.argv') signals.argv = true;
+      if (text.startsWith('process.env.') || text === 'import.meta.env') signals.envReads += 1;
+    }
+    if (ts.isCallExpression(node)) {
+      const callee = node.expression;
+      const args = node.arguments;
+      if (ts.isPropertyAccessExpression(callee)) {
+        const method = callee.name.text;
+        const owner = callee.expression;
+        const ownerName = ts.isIdentifier(owner) ? owner.text : ts.isPropertyAccessExpression(owner) ? owner.name.text : '';
+        const firstPath = staticPath(args[0]);
+        if (HTTP_METHODS.has(method) && firstPath && args.length > 1 && !HTTP_CLIENTS.test(ownerName)) {
+          pushUnique(signals.routes, `${method.toUpperCase()} ${firstPath}`);
+        } else if (HTTP_METHODS.has(method) && firstPath && HTTP_CLIENTS.test(ownerName)) {
+          pushUnique(signals.requests, `${method.toUpperCase()} ${firstPath}`);
+        }
+        if (method === 'listen') signals.listen = true;
+        if ((method === 'render' && /ReactDOM/.test(owner.getText(source))) || method === 'mount' && /createApp/.test(owner.getText(source))) signals.renderRoot = true;
+        if (DB_METHODS.has(method) && args[0] && ts.isStringLiteralLike(args[0]) && SQL_TEXT.test(args[0].text)) signals.dbCalls += 1;
+        if (DB_METHODS.has(method) && /^(db|database|prisma|knex|pool|conn|connection|client|tx|trx|repo|repository|collection|model)$/i.test(ownerName)) signals.dbCalls += 1;
+        if (/^z$/.test(ownerName) && method === 'object') signals.schemaDefs += 1;
+      } else if (ts.isIdentifier(callee)) {
+        const name = callee.text;
+        if (name === 'createRoot' || name === 'hydrateRoot') signals.renderRoot = true;
+        if (/^(describe|it|test|suite|beforeEach|afterEach|beforeAll|afterAll)$/.test(name)) signals.testCalls += 1;
+        if (HTTP_CLIENTS.test(name)) {
+          const path = staticPath(args[0]);
+          if (path) pushUnique(signals.requests, `${methodFromInit(args[1]) ?? 'GET'} ${path}`);
+        }
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(root);
+  return signals;
+}
+
 export class TypeScriptAnalyzer implements LanguageAnalyzer {
   public readonly id = 'typescript';
 
@@ -306,8 +400,14 @@ export class TypeScriptAnalyzer implements LanguageAnalyzer {
         signature: null,
         exported: false,
         contentHash: file.contentHash,
-        metadata: { sizeBytes: file.sizeBytes, codeOverview: codeOverview(sourceFile, sourceFile) },
+        metadata: {
+          sizeBytes: file.sizeBytes,
+          codeOverview: codeOverview(sourceFile, sourceFile),
+          signals: { ...collectTsSignals(sourceFile, sourceFile), shebang: file.content.startsWith('#!') },
+        },
       });
+      const fileNode = nodes[nodes.length - 1]!;
+      const externalImports = new Set<string>();
 
       const info: ParsedFileInfo = {
         file,
@@ -332,6 +432,7 @@ export class TypeScriptAnalyzer implements LanguageAnalyzer {
             aliases,
             workspacePkgMap,
           );
+          if (!targetPath && !specifier.startsWith('.')) externalImports.add(specifier);
           if (targetPath) {
             edges.push({
               sourceKey: fileKey,
@@ -564,9 +665,28 @@ export class TypeScriptAnalyzer implements LanguageAnalyzer {
           }
         }
       }
+      if (externalImports.size) fileNode.metadata = { ...fileNode.metadata, externalImports: [...externalImports].slice(0, 60) };
     }
 
     // Pass 2: 정적 확인 가능한 상속(extends/implements) 및 함수 호출(calls) 해석
+    const nodeByKey = new Map(nodes.map((n) => [n.canonicalKey, n]));
+    // 함수 · 메서드 본문 단위 데이터 근거 (API 요청 · 엔드포인트 · SQL/DB 접근)
+    const attachSymbolSignals = (info: ParsedFileInfo, key: string, body: ts.Node) => {
+      const node = nodeByKey.get(key);
+      if (!node) return;
+      const sig = collectTsSignals(body, info.sourceFile, true);
+      const flow = {
+        ...(sig.routes.length ? { routes: sig.routes } : {}),
+        ...(sig.requests.length ? { requests: sig.requests } : {}),
+        ...(sig.sqlStrings || sig.dbCalls ? { dbAccess: sig.sqlStrings + sig.dbCalls } : {}),
+      };
+      if (Object.keys(flow).length) node.metadata = { ...node.metadata, dataFlow: flow };
+    };
+    const argText = (arg: ts.Expression) => showExpression(arg)?.slice(0, 48) ?? '…';
+    const callMeta = (info: ParsedFileInfo, call: ts.CallExpression) => ({
+      line: info.sourceFile.getLineAndCharacterOfPosition(call.getStart(info.sourceFile)).line + 1,
+      ...(call.arguments.length ? { args: call.arguments.slice(0, 4).map(argText) } : {}),
+    });
     const resolveSymbolReference = (
       info: ParsedFileInfo,
       identName: string,
@@ -603,6 +723,7 @@ export class TypeScriptAnalyzer implements LanguageAnalyzer {
                 targetKey: resolved.key,
                 kind: 'calls',
                 resolution: resolved.resolution,
+                metadata: callMeta(info, node),
               });
             }
           }
@@ -617,6 +738,7 @@ export class TypeScriptAnalyzer implements LanguageAnalyzer {
                   targetKey: methodKey,
                   kind: 'calls',
                   resolution: 'exact',
+                  metadata: callMeta(info, node),
                 });
               }
             } else if (ts.isIdentifier(expr.expression)) {
@@ -629,6 +751,7 @@ export class TypeScriptAnalyzer implements LanguageAnalyzer {
                     targetKey: targetSym,
                     kind: 'calls',
                     resolution: 'resolved_import',
+                    metadata: callMeta(info, node),
                   });
                 }
               }
@@ -639,6 +762,7 @@ export class TypeScriptAnalyzer implements LanguageAnalyzer {
       };
 
       visit(bodyNode);
+      attachSymbolSignals(info, callerKey, bodyNode);
     };
 
     for (const info of parsedByPath.values()) {
